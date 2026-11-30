@@ -1,0 +1,64 @@
+"""Checks of the command-line options. No models are loaded."""
+import os
+import sys
+
+import pytest
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import backend as b  # noqa: E402
+import cli  # noqa: E402
+
+
+def parse(*argv):
+    return cli.build_parser().parse_args(list(argv))
+
+
+def test_preset_then_explicit_slider_wins():
+    params = cli.params_from_args(parse("x.jpg", "--preset", "small_animal", "--vinyl-strength", "0.9"))
+    assert params.inflation == b.SUBJECT_PRESETS["small_animal"][0]
+    assert params.vinyl_strength == 0.9
+
+
+def test_quality_steps_valve_and_tint():
+    params = cli.params_from_args(parse(
+        "x.jpg", "--quality", "best", "--valve", "0.2,0.99", "--tint", "#ff8000", "--seed", "5",
+    ))
+    assert params.steps == b.QUALITY_STEPS["best"]
+    assert params.manual_valve and params.valve_xy == (0.2, 0.95)  # clamped like the GUI
+    assert params.tint_rgb == (255, 128, 0) and params.seed == 5
+
+
+def test_from_png_settings_are_the_starting_point(tmp_path):
+    saved = b.MorphParams(seed=99, subject="cat", inflation=0.3, vinyl_style="metallic")
+    path = tmp_path / "earlier.png"
+    b.save_png_with_metadata(Image.new("RGB", (4, 4)), str(path), saved)
+    md = b.read_png_metadata(str(path))
+    params = cli.params_from_args(parse("x.jpg", "--seed", "1"), md)
+    assert params.subject == "cat" and params.inflation == 0.3 and params.vinyl_style == "metallic"
+    assert params.seed == 1  # an explicit option still wins
+
+
+@pytest.mark.parametrize("bad", ["1.5", "-0.1"])
+def test_out_of_range_sliders_are_refused(bad):
+    with pytest.raises(SystemExit):
+        parse("x.jpg", "--puffiness", bad)
+
+
+def test_output_paths(tmp_path):
+    photo = str(tmp_path / "dog.jpg")
+    assert cli.output_path(photo, None, many=False) == str(tmp_path / "dog_pooltoy.png")
+    assert cli.output_path(photo, "out.png", many=False) == "out.png"
+    assert cli.output_path(photo, str(tmp_path), many=True) == str(tmp_path / "dog_pooltoy.png")
+
+
+def test_folder_input_lists_only_photos(tmp_path):
+    for name in ("b.png", "a.jpg", "notes.txt"):
+        (tmp_path / name).write_bytes(b"")
+    assert [os.path.basename(p) for p in cli.collect_photos(str(tmp_path))] == ["a.jpg", "b.png"]
+
+
+def test_list_devices_runs(capsys):
+    assert cli.main(["--list-devices"]) == 0
+    assert "cpu" in capsys.readouterr().out

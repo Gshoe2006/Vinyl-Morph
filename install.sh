@@ -54,6 +54,10 @@ cat > "$APP_DIR/run.sh" <<EOF
 #!/usr/bin/env bash
 cd "$APP_DIR"
 source "$VENV_DIR/bin/activate"
+if [ "\${1:-}" = "--cli" ]; then
+    shift
+    exec python3 "$APP_DIR/cli.py" "\$@"
+fi
 exec python3 "$APP_DIR/app.py" "\$@"
 EOF
 chmod +x "$APP_DIR/run.sh"

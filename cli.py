@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Command-line Vinyl-Morph: morph a photo (or a folder of photos) without the GUI.
+
+Examples:
+    python3 cli.py robin.jpg --subject robin --preset small_animal --seed 42
+    python3 cli.py photos/ --quality fast --background transparent
+    python3 cli.py cat.jpg --from-png earlier_result.png   # reuse a result's settings
+"""
+import argparse
+import dataclasses
+import os
+import sys
+import time
+from typing import List, Optional
+
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+VINYL_STYLES = ["natural", "tinted", "translucent", "glitter", "metallic", "beachball"]
+BG_MODES = ["original", "studio", "transparent"]
+
+
+def _unit(value: str) -> float:
+    v = float(value)
+    if not 0.0 <= v <= 1.0:
+        raise argparse.ArgumentTypeError("must be between 0 and 1")
+    return v
+
+
+def _tint(value: str):
+    v = value.lstrip("#")
+    if len(v) != 6:
+        raise argparse.ArgumentTypeError("use a hex colour like #00afff")
+    try:
+        return tuple(int(v[i:i + 2], 16) for i in (0, 2, 4))
+    except ValueError:
+        raise argparse.ArgumentTypeError("use a hex colour like #00afff")
+
+
+def _valve(value: str):
+    try:
+        x, y = (float(p) for p in value.split(","))
+    except ValueError:
+        raise argparse.ArgumentTypeError("use two numbers from 0 to 1, like 0.7,0.75")
+    return (min(0.95, max(0.05, x)), min(0.95, max(0.05, y)))
+
+
+def build_parser() -> argparse.ArgumentParser:
+    from backend import OUTPUT_SIZE_GENERATION, OUTPUT_SIZE_ORIGINAL, QUALITY_STEPS, SUBJECT_PRESETS
+
+    p = argparse.ArgumentParser(
+        prog="vinyl-morph-cli",
+        description="Morph photos into glossy inflatable pooltoys from the command line.",
+    )
+    p.add_argument("input", nargs="?", help="a photo, or a folder of photos")
+    p.add_argument("-o", "--output", help="output PNG, or folder for several photos "
+                   "(default: <name>_pooltoy.png next to each photo)")
+    p.add_argument("--list-devices", action="store_true", help="list devices and exit")
+    p.add_argument("--from-png", metavar="RESULT.png",
+                   help="start from the settings saved in an earlier Vinyl-Morph result")
+
+    look = p.add_argument_group("look")
+    look.add_argument("--preset", choices=sorted(SUBJECT_PRESETS),
+                      help="set Puffiness and Vinyl Strength for a kind of subject")
+    look.add_argument("--puffiness", type=_unit, help="0-1: depth blur and silhouette spread")
+    look.add_argument("--vinyl-strength", type=_unit, help="0-1: how much of the photo is repainted")
+    look.add_argument("--gloss", type=_unit)
+    look.add_argument("--seams", type=_unit, help="seam prominence, 0-1")
+    look.add_argument("--finish", choices=VINYL_STYLES)
+    look.add_argument("--tint", type=_tint, help="tint colour, e.g. #00afff")
+    look.add_argument("--background", choices=BG_MODES)
+    look.add_argument("--subject", help='what is in the photo, e.g. "white puppy"')
+    look.add_argument("--valve", type=_valve, metavar="X,Y",
+                      help="place the valve at a point, 0-1 across and down")
+
+    gen = p.add_argument_group("generation")
+    gen.add_argument("--seed", type=int, help="-1 for random")
+    gen.add_argument("--quality", choices=list(QUALITY_STEPS))
+    gen.add_argument("--steps", type=int, help="override the step count")
+    gen.add_argument("--preview", action="store_true", help="small, fast draft")
+    gen.add_argument("--lora", help="pooltoy LoRA .safetensors")
+    gen.add_argument("--lora-scale", type=float)
+    gen.add_argument("--sd15-base", help="SD 1.5 checkpoint for SD 1.5 LoRAs")
+
+    out = p.add_argument_group("output")
+    out.add_argument("--output-size", choices=[OUTPUT_SIZE_ORIGINAL, OUTPUT_SIZE_GENERATION])
+    out.add_argument("--edge-softness", type=float, help="cut-out edge blur in pixels (default 1)")
+
+    dev = p.add_argument_group("device")
+    dev.add_argument("--device", default="auto", help='"auto", "cpu", or "cuda:0", "cuda:1"...')
+    dev.add_argument("--low-memory", action="store_true",
+                     help="bfloat16 on CPU (about half the RAM); layer offload on GPU")
+    return p
+
+
+def params_from_args(args, base_metadata: Optional[dict] = None):
+    from backend import MorphParams, QUALITY_STEPS, SUBJECT_PRESETS
+
+    params = MorphParams()
+    if base_metadata:
+        known = {f.name for f in dataclasses.fields(MorphParams)} - {"subject_mask", "preview"}
+        values = {k: v for k, v in base_metadata.items() if k in known}
+        for key in ("valve_xy", "tint_rgb"):
+            if key in values:
+                values[key] = tuple(values[key])
+        params = dataclasses.replace(params, **values)
+
+    changes = {}
+    if args.preset:
+        changes["inflation"], changes["vinyl_strength"] = SUBJECT_PRESETS[args.preset]
+    for arg, field_name in (
+        ("puffiness", "inflation"), ("vinyl_strength", "vinyl_strength"), ("gloss", "gloss"),
+        ("seams", "seam_prominence"), ("finish", "vinyl_style"), ("tint", "tint_rgb"),
+        ("background", "bg_mode"), ("subject", "subject"), ("seed", "seed"),
+        ("lora", "lora_path"), ("lora_scale", "lora_scale"), ("sd15_base", "sd15_base"),
+        ("output_size", "output_size"), ("edge_softness", "edge_softness"),
+    ):
+        value = getattr(args, arg)
+        if value is not None:
+            changes[field_name] = value
+    if args.valve is not None:
+        changes["manual_valve"], changes["valve_xy"] = True, args.valve
+    if args.quality:
+        changes["steps"] = QUALITY_STEPS[args.quality]
+    if args.steps:
+        changes["steps"] = args.steps
+    changes["preview"] = args.preview
+    return dataclasses.replace(params, **changes)
+
+
+def collect_photos(path: str) -> List[str]:
+    if os.path.isdir(path):
+        return sorted(
+            os.path.join(path, n) for n in os.listdir(path)
+            if n.lower().endswith(IMAGE_EXTENSIONS) and os.path.isfile(os.path.join(path, n))
+        )
+    return [path]
+
+
+def output_path(photo: str, output: Optional[str], many: bool) -> str:
+    stem = os.path.splitext(os.path.basename(photo))[0]
+    if output and (many or os.path.isdir(output)):
+        return os.path.join(output, f"{stem}_pooltoy.png")
+    if output:
+        return output
+    return os.path.join(os.path.dirname(photo) or ".", f"{stem}_pooltoy.png")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    from backend import (
+        InflatoEngine, MorphCancelled, list_devices, read_png_metadata, save_png_with_metadata,
+    )
+
+    if args.list_devices:
+        for key, label in list_devices():
+            print(f"{key:10} {label}")
+        return 0
+    if not args.input:
+        parser.error("give a photo or a folder (or --list-devices)")
+    if not os.path.exists(args.input):
+        parser.error(f"not found: {args.input}")
+
+    base_metadata = None
+    if args.from_png:
+        base_metadata = read_png_metadata(args.from_png)
+        if base_metadata is None:
+            parser.error(f"{args.from_png} has no saved Vinyl-Morph settings")
+
+    try:
+        params = params_from_args(args, base_metadata)
+    except (TypeError, ValueError) as exc:
+        parser.error(f"bad settings: {exc}")
+    photos = collect_photos(args.input)
+    if not photos:
+        parser.error(f"no PNG, JPG or WEBP photos in {args.input}")
+    many = len(photos) > 1
+    if many and args.output:
+        os.makedirs(args.output, exist_ok=True)
+
+    from PIL import Image
+
+    engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
+    print(f"Device: {engine.device_label()}", flush=True)
+    failed = 0
+    for photo in photos:
+        start = time.time()
+        print(f"{os.path.basename(photo)}:", flush=True)
+        try:
+            img = Image.open(photo).convert("RGB")
+            result = engine.morph(
+                img, params,
+                status_cb=lambda m: print(f"  {m}", flush=True),
+                step_cb=lambda s, n: print(f"  step {s}/{n}", end="\r", flush=True),
+            )
+        except MorphCancelled:
+            return 130
+        except Exception as exc:  # keep going with the rest of a folder
+            failed += 1
+            print(f"\n  failed: {exc}", file=sys.stderr, flush=True)
+            continue
+        out = output_path(photo, args.output, many)
+        save_png_with_metadata(result, out, params)
+        print(f"\n  saved {out} in {time.time() - start:.0f}s", flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)

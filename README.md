@@ -19,6 +19,13 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it.
 - **More finishes:** Glitter Vinyl, Metallic Foil and Beach-Ball Stripes, alongside Natural, Tinted and Translucent.
 - **Remembers your settings** (sliders, finish, LoRA, tags, base model) in `~/.config/vinyl-morph/settings.json`.
+- **Puffiness and Vinyl Strength:** two sliders instead of one. Puffiness sets how rounded the toy is (lower keeps beaks, eyes and thin legs); Vinyl Strength sets how much of the photo is repainted as glossy vinyl. The defaults give the same result as the old Inflation slider.
+- **Presets:** *Small animal*, *Pet* and *Person* set both sliders in one step. *Small animal* comes from test runs on a robin photo; the other two are starting points.
+- **Edit Mask:** see the cut-out before morphing and paint parts in or out of it with a brush.
+- **Quick Preview:** four small, fast drafts with different seeds. Pick one and click **Morph!** to render it at full quality.
+- **Settings travel with your results:** exported and batch PNGs record the settings that made them. Open or drop one onto the app to restore those settings.
+- **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, keep results at the sharper **generation size**, and set the cut-out's **edge softness**.
+- **Command line:** morph photos or whole folders without the window (see below).
 
 ## Install on CachyOS / Arch Linux (recommended)
 
@@ -62,8 +69,30 @@ source .venv/bin/activate
 python3 app.py
 ```
 
+## Command Line
+
+```bash
+./run.sh --cli robin.jpg --subject robin --preset small_animal --seed 42
+./run.sh --cli photos/ --quality fast --background transparent -o results/
+./run.sh --cli cat.jpg --from-png earlier_result.png   # reuse a result's settings
+./run.sh --cli --list-devices
+```
+
+With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
+
+## Tests
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest
+```
+
+The tests check the settings logic, PNG metadata and the command line. They download no models.
+
 ## Hardware Notes
-- **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, edit `backend.py` to use `self.pipe.enable_sequential_cpu_offload()`.
+- **Choosing a device:** Preferences lists the CPU and each GPU PyTorch can see. Automatic uses the first GPU, or the CPU if there is none.
+- **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, turn on **Low memory mode** in Preferences; it offloads layer by layer (slower, least VRAM).
+- **CPU only:** SDXL in full precision needs about 14 GB of RAM. **Low memory mode** runs it in bfloat16, which needs about half that; on a 4-core CPU a Fast morph took about 3 minutes in testing.
 - **AMD GPU (ROCm):** Run `./install.sh --rocm` to install ROCm PyTorch wheels automatically.
 - **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
 - **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.

@@ -69,7 +69,7 @@ if [ -n "$installed_torch" ] && [ "$installed_torch" != "$TORCH_PKG" ] && [[ " $
     TORCH_PKG="$installed_torch"
 fi
 
-if [ "$BACKEND" = rocm ]; then
+if [ "$BACKEND" = rocm ] && ! pacman -Qq "$TORCH_PKG" >/dev/null 2>&1; then
     echo "      Note: ROCm PyTorch pulls in the full ROCm stack (roughly 9 GB to download, 27 GB installed)."
 fi
 

@@ -1,0 +1,521 @@
+import math
+from dataclasses import dataclass
+from typing import Callable, Optional, Tuple
+
+import numpy as np
+import torch
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
+from rembg import new_session, remove
+from transformers import DPTForDepthEstimation, DPTImageProcessor
+from diffusers import (
+    AutoencoderKL,
+    ControlNetModel,
+    DPMSolverMultistepScheduler,
+    StableDiffusionXLControlNetImg2ImgPipeline,
+)
+
+
+@dataclass
+class MorphParams:
+    gloss: float = 0.85                           # 0.0 to 1.0
+    inflation: float = 0.75                       # 0.0 to 1.0
+    seam_prominence: float = 0.70                 # 0.0 to 1.0
+    manual_valve: bool = False
+    valve_xy: Tuple[float, float] = (0.72, 0.75)  # Normalized (0..1, 0..1)
+    lora_path: Optional[str] = None
+    lora_scale: float = 0.85
+    isolate_subject: bool = True
+    bg_mode: str = "original"                     # "original", "studio", or "transparent"
+    vinyl_style: str = "natural"                  # "natural", "tinted", or "translucent"
+    tint_rgb: Tuple[int, int, int] = (0, 175, 255)
+    seed: int = -1
+
+
+@dataclass
+class CachedMorphLayers:
+    orig_size: Tuple[int, int]
+    work_img: Image.Image
+    morphed_studio: Image.Image
+    final_alpha: Optional[Image.Image]
+    vinyl_style: str
+
+
+class InflatoEngine:
+    def __init__(self):
+        self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        self.dtype = torch.float16 if self.device == "cuda" else torch.float32
+        self.rembg_session = None
+        self.depth_processor: Optional[DPTImageProcessor] = None
+        self.depth_model: Optional[DPTForDepthEstimation] = None
+        self.pipe: Optional[StableDiffusionXLControlNetImg2ImgPipeline] = None
+        self._loaded_lora: Optional[str] = None
+        self._cache: Optional[CachedMorphLayers] = None
+
+    def has_cache(self) -> bool:
+        return self._cache is not None
+
+    def clear_cache(self):
+        self._cache = None
+
+    def load_models(self, status_cb: Optional[Callable[[str], None]] = None):
+        def notify(msg: str):
+            if status_cb:
+                status_cb(msg)
+
+        if self.rembg_session is None:
+            notify("Loading rembg subject isolation model (isnet-general-use)...")
+            self.rembg_session = new_session("isnet-general-use")
+
+        if self.pipe is not None:
+            return
+
+        notify("Loading MiDaS depth estimator...")
+        self.depth_processor = DPTImageProcessor.from_pretrained("Intel/dpt-hybrid-midas")
+        self.depth_model = DPTForDepthEstimation.from_pretrained(
+            "Intel/dpt-hybrid-midas",
+            torch_dtype=self.dtype,
+        ).to(self.device)
+
+        notify("Loading SDXL Depth ControlNet & FP16 VAE...")
+        controlnet = ControlNetModel.from_pretrained(
+            "diffusers/controlnet-depth-sdxl-1.0-small",
+            torch_dtype=self.dtype,
+            use_safetensors=True,
+        )
+        vae = AutoencoderKL.from_pretrained(
+            "madebyollin/sdxl-vae-fp16-fix",
+            torch_dtype=self.dtype,
+            use_safetensors=True,
+        )
+
+        notify("Loading SDXL Base 1.0 pipeline...")
+        self.pipe = StableDiffusionXLControlNetImg2ImgPipeline.from_pretrained(
+            "stabilityai/stable-diffusion-xl-base-1.0",
+            controlnet=controlnet,
+            vae=vae,
+            torch_dtype=self.dtype,
+            use_safetensors=True,
+            variant="fp16" if self.device == "cuda" else None,
+        )
+        self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+            self.pipe.scheduler.config, use_karras_sigmas=True
+        )
+
+        if self.device == "cuda":
+            self.pipe.enable_model_cpu_offload()
+            self.pipe.enable_vae_tiling()
+        else:
+            self.pipe.to("cpu")
+
+    @staticmethod
+    def _fit_sdxl_dimensions(img: Image.Image) -> Tuple[int, int]:
+        w, h = img.size
+        scale = math.sqrt((1024 * 1024) / (w * h))
+        new_w = max(512, int(round((w * scale) / 64.0)) * 64)
+        new_h = max(512, int(round((h * scale) / 64.0)) * 64)
+        return new_w, new_h
+
+    def _extract_subject_mask(self, image: Image.Image) -> Image.Image:
+        mask = remove(
+            image,
+            session=self.rembg_session,
+            only_mask=True,
+            post_process_mask=True,
+        )
+        return mask.convert("L") if mask.mode != "L" else mask
+
+    @staticmethod
+    def _dilate_mask(mask: Image.Image, inflation: float) -> Image.Image:
+        radius = int(round(5 + inflation * 16))
+        kernel_size = radius * 2 + 1
+        expanded = mask.filter(ImageFilter.MaxFilter(size=kernel_size))
+        return expanded.filter(ImageFilter.GaussianBlur(radius=4.0))
+
+    @staticmethod
+    def _find_auto_valve_point(mask: Image.Image) -> Tuple[int, int]:
+        arr = np.array(mask) > 128
+        ys, xs = np.where(arr)
+        if len(xs) == 0:
+            return int(mask.width * 0.72), int(mask.height * 0.74)
+
+        y_min, y_max = ys.min(), ys.max()
+        target_y = int(y_min + (y_max - y_min) * 0.70)
+
+        row_xs = np.where(arr[target_y])[0]
+        if len(row_xs) > 0:
+            target_x = int(row_xs.min() + (row_xs.max() - row_xs.min()) * 0.68)
+            return target_x, target_y
+
+        return int(xs.mean()), int(ys.mean())
+
+    @staticmethod
+    def _apply_vinyl_color_prep(
+        subject_img: Image.Image,
+        subject_mask: Optional[Image.Image],
+        studio_bg: Image.Image,
+        vinyl_style: str,
+        tint_rgb: Tuple[int, int, int],
+    ) -> Image.Image:
+        """Tints or lightens the isolated subject prior to img2img while preserving shading."""
+        if vinyl_style == "natural":
+            return subject_img
+
+        lum = subject_img.convert("L")
+        lum_arr = np.array(lum, dtype=np.float32) / 255.0
+        tint_arr = np.array(tint_rgb, dtype=np.float32).reshape((1, 1, 3))
+
+        if vinyl_style == "tinted":
+            shaded_tint = np.clip(
+                tint_arr * (0.35 + 0.85 * lum_arr[:, :, None]), 0, 255
+            ).astype(np.uint8)
+            tinted_pil = Image.fromarray(shaded_tint, mode="RGB")
+            stylized = Image.blend(subject_img, tinted_pil, alpha=0.72)
+        else:
+            high_contrast_lum = np.power(lum_arr, 0.85)
+            clear_tint = np.clip(
+                tint_arr * (0.45 + 0.55 * high_contrast_lum[:, :, None])
+                + 55.0 * np.power(lum_arr[:, :, None], 2.2),
+                0,
+                255,
+            ).astype(np.uint8)
+            tinted_pil = Image.fromarray(clear_tint, mode="RGB")
+            stylized = ImageEnhance.Contrast(tinted_pil).enhance(1.15)
+
+        if subject_mask is not None:
+            soft_mask = subject_mask.filter(ImageFilter.GaussianBlur(radius=1.2))
+            return Image.composite(stylized, studio_bg, soft_mask)
+        return stylized
+
+    @staticmethod
+    def _rgb_to_color_name(rgb: Tuple[int, int, int]) -> str:
+        r, g, b = rgb
+        if max(rgb) - min(rgb) < 28:
+            return "crystal-clear colorless" if max(rgb) > 190 else "smoky gray"
+        palette = [
+            ((255, 60, 60), "cherry red"),
+            ((255, 145, 35), "tangerine orange"),
+            ((255, 225, 55), "sunny yellow"),
+            ((65, 215, 95), "lime green"),
+            ((0, 185, 255), "aqua cyan-blue"),
+            ((45, 95, 255), "cobalt blue"),
+            ((175, 75, 255), "violet purple"),
+            ((255, 95, 195), "bubblegum pink"),
+        ]
+        best_name = "vibrant tinted"
+        best_dist = float("inf")
+        for prgb, name in palette:
+            dist = (r - prgb[0]) ** 2 + (g - prgb[1]) ** 2 + (b - prgb[2]) ** 2
+            if dist < best_dist:
+                best_dist = dist
+                best_name = name
+        return best_name
+
+    def _estimate_puffed_depth(
+        self,
+        subject_on_studio: Image.Image,
+        subject_mask: Optional[Image.Image],
+        inflation: float,
+        valve_px: Optional[Tuple[int, int]],
+    ) -> Image.Image:
+        inputs = self.depth_processor(images=subject_on_studio, return_tensors="pt").to(
+            self.device, dtype=self.dtype
+        )
+        with torch.no_grad():
+            depth = self.depth_model(**inputs).predicted_depth
+
+        depth = torch.nn.functional.interpolate(
+            depth.unsqueeze(1).float(),
+            size=(subject_on_studio.height, subject_on_studio.width),
+            mode="bicubic",
+            align_corners=False,
+        ).squeeze()
+
+        d_min, d_max = depth.min(), depth.max()
+        depth_norm = (
+            ((depth - d_min) / (d_max - d_min + 1e-6) * 235.0 + 20.0)
+            .cpu()
+            .numpy()
+            .astype(np.uint8)
+        )
+        depth_img = Image.fromarray(depth_norm, mode="L")
+
+        if subject_mask is not None:
+            puffed_mask = self._dilate_mask(subject_mask, inflation * 0.55)
+            black_bg = Image.new("L", depth_img.size, 0)
+            depth_img = Image.composite(depth_img, black_bg, puffed_mask)
+
+        blur_radius = 1.5 + (inflation * 7.5)
+        depth_img = depth_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+
+        if valve_px is not None:
+            vx, vy = valve_px
+            r = int(min(subject_on_studio.width, subject_on_studio.height) * 0.048)
+            draw = ImageDraw.Draw(depth_img)
+            draw.ellipse((vx - r, vy - r, vx + r, vy + r), fill=228)
+            draw.ellipse((vx - r // 3, vy - r // 3, vx + r // 3, vy + r // 3), fill=252)
+
+        return Image.merge("RGB", (depth_img, depth_img, depth_img))
+
+    @staticmethod
+    def _stamp_valve_guide(image: Image.Image, valve_px: Tuple[int, int]) -> Image.Image:
+        base = image.convert("RGBA")
+        overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+
+        vx, vy = valve_px
+        r = int(min(base.width, base.height) * 0.05)
+
+        draw.ellipse(
+            (vx - r, vy - r, vx + r, vy + r),
+            fill=(235, 242, 248, 125),
+            outline=(255, 255, 255, 195),
+            width=3,
+        )
+        draw.arc(
+            (vx - int(r * 0.5), vy - int(r * 0.6), vx + int(r * 1.4), vy + int(r * 0.9)),
+            start=15,
+            end=195,
+            fill=(240, 245, 250, 175),
+            width=4,
+        )
+        r_stem = max(6, int(r * 0.38))
+        draw.ellipse(
+            (vx - r_stem, vy - r_stem, vx + r_stem, vy + r_stem),
+            fill=(215, 225, 235, 185),
+            outline=(255, 255, 255, 230),
+            width=2,
+        )
+        draw.ellipse(
+            (vx - r_stem // 2, vy - r_stem // 2, vx - 1, vy - 1),
+            fill=(255, 255, 255, 230),
+        )
+
+        overlay = overlay.filter(ImageFilter.GaussianBlur(radius=0.8))
+        return Image.alpha_composite(base, overlay).convert("RGB")
+
+    def _build_prompts(self, p: MorphParams) -> Tuple[str, str]:
+        color_label = self._rgb_to_color_name(p.tint_rgb)
+
+        if p.vinyl_style == "translucent":
+            material_desc = (
+                f"transparent see-through {color_label} tinted clear inflatable PVC film, "
+                f"hollow translucent beach-ball vinyl walls showing internal air chamber seams and refractions, "
+                f"mirror-gloss specular highlights"
+            )
+        elif p.vinyl_style == "tinted":
+            gloss_prefix = "mirror-gloss wet-look" if p.gloss > 0.65 else "smooth semi-gloss"
+            material_desc = (
+                f"{gloss_prefix} {color_label} color-molded calendered flexible PVC sheeting, "
+                f"crisp studio specular reflections"
+            )
+        else:
+            material_desc = (
+                "mirror-gloss shiny wet-look calendered flexible PVC film, sharp studio specular reflections"
+                if p.gloss > 0.65
+                else "semi-gloss smooth flexible inflatable PVC sheeting, soft specular sheen"
+                if p.gloss > 0.3
+                else "satin-finish flexible inflatable PVC vinyl"
+            )
+
+        inflation_desc = (
+            "tightly over-inflated taut puffy rounded air-filled chambers, plump ballooned proportions, tension wrinkles near joints"
+            if p.inflation > 0.65
+            else "inflated air-filled 3D hollow pool toy proportions, rounded tubular limbs and muzzle"
+            if p.inflation > 0.35
+            else "lightly inflated cushioned flexible PVC pool float surface"
+        )
+
+        seam_desc = (
+            "prominent raised heat-welded outer flange pinch seams along silhouette and centerline, embossed vinyl panel welding"
+            if p.seam_prominence > 0.65
+            else "visible heat-welded PVC pinch seams joining smooth vinyl panels"
+            if p.seam_prominence > 0.3
+            else "subtle flush welded vinyl panel seams"
+        )
+
+        valve_desc = (
+            "clear translucent plastic push-in air inflation valve stem with attached stopper cap integrated at the marked circular flange"
+            if p.manual_valve
+            else "prominent clear translucent plastic pool-toy air inflation valve with tethered stopper plug heat-welded onto the vinyl body"
+        )
+
+        prompt = (
+            f"photorealistic studio product photograph of a single isolated inflatable pool toy morph of the subject "
+            f"centered on a clean solid dark neutral studio backdrop, "
+            f"made of {material_desc}, {inflation_desc}, {seam_desc}, {valve_desc}, "
+            f"printed eyes and features on glossy hollow vinyl, crisp rim lighting"
+        )
+
+        negative_prompt = (
+            "vinyl record, phonograph disc, black grooved record LP, turntable, album cover, "
+            "real fur, hair strands, pores, skin texture, fabric, plushie, stuffed animal, "
+            "cluttered background, scenery, furniture, grass, matte clay, hard rigid plastic, "
+            "metallic, blurry, deformed, watermark, text"
+        )
+        return prompt, negative_prompt
+
+    @staticmethod
+    def _build_translucent_alpha(
+        morphed_studio: Image.Image, solid_alpha: Image.Image
+    ) -> Image.Image:
+        """Modulates alpha so interior clear-vinyl areas are partially see-through while edges, seams, and specular glints remain solid."""
+        mask_f = np.array(solid_alpha, dtype=np.float32) / 255.0
+
+        eroded = solid_alpha.filter(ImageFilter.MinFilter(size=9))
+        rim_f = np.clip(
+            (np.array(solid_alpha, dtype=np.float32) - np.array(eroded, dtype=np.float32)) / 255.0,
+            0.0,
+            1.0,
+        )
+
+        lum_f = np.array(morphed_studio.convert("L"), dtype=np.float32) / 255.0
+        specular_boost = np.power(np.clip((lum_f - 0.55) / 0.45, 0.0, 1.0), 1.4) * 0.42
+
+        translucent_f = mask_f * np.clip(0.56 + 0.38 * rim_f + specular_boost, 0.0, 1.0)
+        return Image.fromarray((translucent_f * 255.0).astype(np.uint8), mode="L")
+
+    def recomposite_cached(self, bg_mode: str) -> Optional[Image.Image]:
+        """Instantly re-composites the last morphed pooltoy onto a new background without re-running SDXL."""
+        if self._cache is None:
+            return None
+
+        c = self._cache
+        if c.final_alpha is None:
+            return c.morphed_studio.resize(c.orig_size, Image.Resampling.LANCZOS)
+
+        effective_alpha = (
+            self._build_translucent_alpha(c.morphed_studio, c.final_alpha)
+            if c.vinyl_style == "translucent" and bg_mode in ("original", "transparent")
+            else c.final_alpha
+        )
+
+        if bg_mode == "original":
+            bg_clean = c.work_img.filter(ImageFilter.GaussianBlur(radius=2.5))
+            composited = Image.composite(c.morphed_studio, bg_clean, effective_alpha)
+            return composited.resize(c.orig_size, Image.Resampling.LANCZOS)
+
+        if bg_mode == "studio":
+            clean_studio = Image.new("RGB", c.morphed_studio.size, (34, 36, 40))
+            composited = Image.composite(c.morphed_studio, clean_studio, c.final_alpha)
+            return composited.resize(c.orig_size, Image.Resampling.LANCZOS)
+
+        rgba_out = c.morphed_studio.convert("RGBA")
+        rgba_out.putalpha(effective_alpha)
+        return rgba_out.resize(c.orig_size, Image.Resampling.LANCZOS)
+
+    def morph(
+        self,
+        source_img: Image.Image,
+        params: MorphParams,
+        status_cb: Optional[Callable[[str], None]] = None,
+        step_cb: Optional[Callable[[int, int], None]] = None,
+    ) -> Image.Image:
+        self.load_models(status_cb=status_cb)
+
+        if params.lora_path != self._loaded_lora:
+            if self._loaded_lora is not None:
+                self.pipe.unload_lora_weights()
+                self._loaded_lora = None
+            if params.lora_path:
+                if status_cb:
+                    status_cb("Loading custom LoRA weights...")
+                self.pipe.load_lora_weights(params.lora_path)
+                self._loaded_lora = params.lora_path
+
+        target_w, target_h = self._fit_sdxl_dimensions(source_img)
+        work_img = source_img.convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+        subject_mask: Optional[Image.Image] = None
+        studio_bg = Image.new("RGB", (target_w, target_h), (38, 40, 44))
+
+        if params.isolate_subject:
+            if status_cb:
+                status_cb("Isolating human/animal silhouette with rembg...")
+            subject_mask = self._extract_subject_mask(work_img)
+            soft_mask = subject_mask.filter(ImageFilter.GaussianBlur(radius=1.2))
+            isolated_subject = Image.composite(work_img, studio_bg, soft_mask)
+        else:
+            isolated_subject = work_img
+
+        styled_subject = self._apply_vinyl_color_prep(
+            isolated_subject,
+            subject_mask,
+            studio_bg,
+            params.vinyl_style,
+            params.tint_rgb,
+        )
+
+        pre_smooth = 1.0 + (params.gloss * 2.5)
+        init_img = styled_subject.filter(ImageFilter.GaussianBlur(radius=pre_smooth))
+
+        if params.manual_valve:
+            valve_px = (
+                int(params.valve_xy[0] * target_w),
+                int(params.valve_xy[1] * target_h),
+            )
+        elif subject_mask is not None:
+            valve_px = self._find_auto_valve_point(subject_mask)
+        else:
+            valve_px = (int(0.73 * target_w), int(0.74 * target_h))
+
+        init_img = self._stamp_valve_guide(init_img, valve_px)
+
+        if status_cb:
+            status_cb("Computing puffed 3D depth map...")
+        depth_img = self._estimate_puffed_depth(
+            isolated_subject, subject_mask, params.inflation, valve_px
+        )
+
+        prompt, neg_prompt = self._build_prompts(params)
+
+        base_strength = 0.65 if params.vinyl_style == "translucent" else 0.62
+        strength = float(np.clip(base_strength + (params.inflation * 0.24), 0.55, 0.89))
+        cn_scale = float(np.clip(0.78 - (params.inflation * 0.25), 0.45, 0.80))
+        total_steps = 30
+
+        generator = None
+        if params.seed >= 0:
+            generator = torch.Generator(device="cpu").manual_seed(params.seed)
+
+        def on_step_end(_pipe, step_idx, _timestep, callback_kwargs):
+            if step_cb:
+                step_cb(step_idx + 1, total_steps)
+            return callback_kwargs
+
+        if status_cb:
+            status_cb("Synthesizing glossy PVC surface, seams & valve...")
+
+        cross_attn_kwargs = {"scale": params.lora_scale} if self._loaded_lora else None
+
+        morphed_studio = self.pipe(
+            prompt=prompt,
+            negative_prompt=neg_prompt,
+            image=init_img,
+            control_image=depth_img,
+            strength=strength,
+            controlnet_conditioning_scale=cn_scale,
+            guidance_scale=8.0,
+            num_inference_steps=total_steps,
+            generator=generator,
+            cross_attention_kwargs=cross_attn_kwargs,
+            callback_on_step_end=on_step_end,
+        ).images[0]
+
+        final_alpha: Optional[Image.Image] = None
+        if params.isolate_subject and subject_mask is not None:
+            if status_cb:
+                status_cb("Extracting morphed pooltoy alpha & caching layers...")
+            morphed_alpha = self._extract_subject_mask(morphed_studio)
+            allowed_region = self._dilate_mask(subject_mask, params.inflation)
+            final_alpha = ImageChops.darker(morphed_alpha, allowed_region)
+            final_alpha = final_alpha.filter(ImageFilter.GaussianBlur(radius=1.0))
+
+        self._cache = CachedMorphLayers(
+            orig_size=source_img.size,
+            work_img=work_img,
+            morphed_studio=morphed_studio,
+            final_alpha=final_alpha,
+            vinyl_style=params.vinyl_style,
+        )
+
+        return self.recomposite_cached(params.bg_mode)

@@ -1,4 +1,5 @@
 import math
+import threading
 from dataclasses import dataclass
 from typing import Callable, Optional, Tuple
 
@@ -29,6 +30,11 @@ class MorphParams:
     vinyl_style: str = "natural"                  # "natural", "tinted", or "translucent"
     tint_rgb: Tuple[int, int, int] = (0, 175, 255)
     seed: int = -1
+    steps: int = 30                               # scheduler steps before img2img strength
+
+
+class MorphCancelled(Exception):
+    """Raised by InflatoEngine.morph when its cancel event is set."""
 
 
 @dataclass
@@ -103,7 +109,8 @@ class InflatoEngine:
 
         if self.device == "cuda":
             self.pipe.enable_model_cpu_offload()
-            self.pipe.enable_vae_tiling()
+            # Pipeline-level enable_vae_tiling() was removed in newer diffusers.
+            self.pipe.vae.enable_tiling()
         else:
             self.pipe.to("cpu")
 
@@ -409,8 +416,14 @@ class InflatoEngine:
         params: MorphParams,
         status_cb: Optional[Callable[[str], None]] = None,
         step_cb: Optional[Callable[[int, int], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> Image.Image:
+        def check_cancel():
+            if cancel_event is not None and cancel_event.is_set():
+                raise MorphCancelled()
+
         self.load_models(status_cb=status_cb)
+        check_cancel()
 
         if params.lora_path != self._loaded_lora:
             if self._loaded_lora is not None:
@@ -459,6 +472,7 @@ class InflatoEngine:
             valve_px = (int(0.73 * target_w), int(0.74 * target_h))
 
         init_img = self._stamp_valve_guide(init_img, valve_px)
+        check_cancel()
 
         if status_cb:
             status_cb("Computing puffed 3D depth map...")
@@ -471,17 +485,23 @@ class InflatoEngine:
         base_strength = 0.65 if params.vinyl_style == "translucent" else 0.62
         strength = float(np.clip(base_strength + (params.inflation * 0.24), 0.55, 0.89))
         cn_scale = float(np.clip(0.78 - (params.inflation * 0.25), 0.45, 0.80))
-        total_steps = 30
+        total_steps = max(1, int(params.steps))
 
         generator = None
         if params.seed >= 0:
             generator = torch.Generator(device="cpu").manual_seed(params.seed)
 
-        def on_step_end(_pipe, step_idx, _timestep, callback_kwargs):
-            if step_cb:
-                step_cb(step_idx + 1, total_steps)
+        def on_step_end(pipe, step_idx, _timestep, callback_kwargs):
+            if cancel_event is not None and cancel_event.is_set():
+                # diffusers skips the remaining denoising steps once this is set.
+                pipe._interrupt = True
+            elif step_cb:
+                # img2img only runs about steps * strength of the steps;
+                # num_timesteps is the count actually being run.
+                step_cb(step_idx + 1, pipe.num_timesteps or total_steps)
             return callback_kwargs
 
+        check_cancel()
         if status_cb:
             status_cb("Synthesizing glossy PVC surface, seams & valve...")
 
@@ -500,6 +520,7 @@ class InflatoEngine:
             cross_attention_kwargs=cross_attn_kwargs,
             callback_on_step_end=on_step_end,
         ).images[0]
+        check_cancel()
 
         final_alpha: Optional[Image.Image] = None
         if params.isolate_subject and subject_mask is not None:

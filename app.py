@@ -1,5 +1,6 @@
 import io
 import os
+import random
 import threading
 from typing import Optional, Tuple
 
@@ -11,7 +12,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
 from PIL import Image
 
-from backend import InflatoEngine, MorphParams
+from backend import InflatoEngine, MorphCancelled, MorphParams
 
 
 BG_MODE_KEYS = ["original", "studio", "transparent"]
@@ -23,6 +24,12 @@ VINYL_STYLE_LABELS = [
     "Tinted Opaque PVC",
     "Translucent Clear PVC",
 ]
+
+QUALITY_KEYS = ["fast", "balanced", "best"]
+QUALITY_LABELS = ["Fast (15 steps)", "Balanced (30 steps)", "Best (45 steps)"]
+QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
+
+SEED_MAX = 2**32 - 1
 
 
 def pil_to_pixbuf(pil_img: Image.Image) -> GdkPixbuf.Pixbuf:
@@ -194,6 +201,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.result_image: Optional[Image.Image] = None
         self.lora_path: Optional[str] = None
         self.is_busy = False
+        self.cancel_event: Optional[threading.Event] = None
 
         self._build_ui()
 
@@ -238,6 +246,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         left_frame = Gtk.Frame()
         self.input_canvas = InteractiveImageCanvas()
         left_frame.set_child(self.input_canvas)
+
+        drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
+        drop_target.connect("drop", self._on_photo_dropped)
+        self.input_canvas.add_controller(drop_target)
         left_col.append(left_frame)
         panels_box.append(left_col)
 
@@ -289,6 +301,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.gloss_scale = self._make_slider(sliders_row, "Material Gloss", 0.85)
         self.inflation_scale = self._make_slider(sliders_row, "Inflation Level", 0.75)
         self.seam_scale = self._make_slider(sliders_row, "Seam Prominence", 0.70)
+        self.lora_scale = self._make_slider(sliders_row, "LoRA Strength", 0.85)
+        self.lora_scale.get_parent().set_visible(False)  # shown once a LoRA is loaded
         rows_box.append(sliders_row)
 
         opts_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
@@ -335,6 +349,37 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         valve_box.append(self.valve_switch)
         valve_box.append(self.valve_hint)
         opts_row.append(valve_box)
+
+        gen_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
+        rows_box.append(gen_row)
+
+        quality_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        quality_box.set_valign(Gtk.Align.CENTER)
+        quality_lbl = Gtk.Label(label="Quality:")
+        self.quality_dropdown = Gtk.DropDown.new_from_strings(QUALITY_LABELS)
+        self.quality_dropdown.set_selected(QUALITY_KEYS.index("balanced"))
+        self.quality_dropdown.set_tooltip_text("Fewer steps finish sooner; more steps add detail")
+        quality_box.append(quality_lbl)
+        quality_box.append(self.quality_dropdown)
+        gen_row.append(quality_box)
+
+        seed_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        seed_box.set_valign(Gtk.Align.CENTER)
+        seed_lbl = Gtk.Label(label="Seed:")
+        self.seed_spin = Gtk.SpinButton.new_with_range(0, SEED_MAX, 1)
+        self.seed_spin.set_digits(0)
+        self.seed_spin.set_width_chars(11)
+        self.seed_spin.set_value(random.randint(0, SEED_MAX))
+        self.seed_spin.set_sensitive(False)
+        self.seed_spin.set_tooltip_text("The same seed and settings give the same result")
+        self.seed_random_check = Gtk.CheckButton(label="Random")
+        self.seed_random_check.set_active(True)
+        self.seed_random_check.set_tooltip_text("Pick a new seed for every morph")
+        self.seed_random_check.connect("toggled", self._on_seed_random_toggled)
+        seed_box.append(seed_lbl)
+        seed_box.append(self.seed_spin)
+        seed_box.append(self.seed_random_check)
+        gen_row.append(seed_box)
 
         self.morph_btn = Gtk.Button(label="Morph!")
         self.morph_btn.add_css_class("suggested-action")
@@ -391,6 +436,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.input_canvas.set_manual_mode(active)
         self.valve_hint.set_label("Click Photo" if active else "Auto")
 
+    def _on_seed_random_toggled(self, check: Gtk.CheckButton):
+        self.seed_spin.set_sensitive(not check.get_active())
+
     def _on_open_clicked(self, _btn):
         dialog = Gtk.FileDialog(title="Select Human or Animal Photo")
         img_filter = Gtk.FileFilter()
@@ -407,17 +455,35 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         try:
             gfile = dialog.open_finish(result)
             if gfile:
-                path = gfile.get_path()
-                self.source_image = Image.open(path).convert("RGB")
-                self.engine.clear_cache()
-                self.result_image = None
-                self.output_canvas.clear()
-                self.save_btn.set_sensitive(False)
-                self.input_canvas.set_pil_image(self.source_image)
-                self.morph_btn.set_sensitive(not self.is_busy)
-                self.status_label.set_label(f"Loaded: {os.path.basename(path)}")
+                self._load_source_photo(gfile.get_path())
         except GLib.Error:
             pass
+
+    def _on_photo_dropped(self, _target: Gtk.DropTarget, value, _x: float, _y: float) -> bool:
+        files = value.get_files()
+        if not files or not files[0].get_path():
+            self.status_label.set_label("Drop a photo file from your computer.")
+            return False
+        return self._load_source_photo(files[0].get_path())
+
+    def _load_source_photo(self, path: str) -> bool:
+        if self.is_busy:
+            self.status_label.set_label("Wait for the current morph to finish, or cancel it.")
+            return False
+        try:
+            image = Image.open(path).convert("RGB")
+        except (OSError, ValueError):
+            self.status_label.set_label(f"Not an image Vinyl-Morph can open: {os.path.basename(path)}")
+            return False
+        self.source_image = image
+        self.engine.clear_cache()
+        self.result_image = None
+        self.output_canvas.clear()
+        self.save_btn.set_sensitive(False)
+        self.input_canvas.set_pil_image(self.source_image)
+        self.morph_btn.set_sensitive(True)
+        self.status_label.set_label(f"Loaded: {os.path.basename(path)}")
+        return True
 
     def _on_lora_clicked(self, _btn):
         dialog = Gtk.FileDialog(title="Select SDXL Pooltoy LoRA (.safetensors)")
@@ -435,6 +501,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             if gfile:
                 self.lora_path = gfile.get_path()
                 self.lora_btn.set_label(f"LoRA: {os.path.basename(self.lora_path)[:18]}")
+                self.lora_scale.get_parent().set_visible(True)
         except GLib.Error:
             pass
 
@@ -455,16 +522,29 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             pass
 
     def _on_morph_clicked(self, _btn):
-        if not self.source_image or self.is_busy:
+        if self.is_busy:
+            self._cancel_morph()
+            return
+        if not self.source_image:
             return
 
+        if self.seed_random_check.get_active():
+            self.seed_spin.set_value(random.randint(0, SEED_MAX))
+        else:
+            self.seed_spin.update()  # commit a value typed without pressing Enter
+        seed = int(self.seed_spin.get_value())
+
         self.is_busy = True
-        self.morph_btn.set_sensitive(False)
+        self.cancel_event = threading.Event()
+        self.morph_btn.set_label("Cancel")
+        self.morph_btn.remove_css_class("suggested-action")
+        self.morph_btn.add_css_class("destructive-action")
         self.save_btn.set_sensitive(False)
         self.progress.set_fraction(0.0)
 
         bg_mode = BG_MODE_KEYS[self.bg_dropdown.get_selected()]
         vinyl_style = VINYL_STYLE_KEYS[self.vinyl_dropdown.get_selected()]
+        quality = QUALITY_KEYS[self.quality_dropdown.get_selected()]
 
         params = MorphParams(
             gloss=self.gloss_scale.get_value(),
@@ -473,22 +553,38 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             manual_valve=self.valve_switch.get_active(),
             valve_xy=self.input_canvas.valve_xy,
             lora_path=self.lora_path,
+            lora_scale=self.lora_scale.get_value(),
             bg_mode=bg_mode,
             vinyl_style=vinyl_style,
             tint_rgb=self._get_selected_tint_rgb(),
+            seed=seed,
+            steps=QUALITY_STEPS[quality],
         )
 
         src_copy = self.source_image.copy()
         thread = threading.Thread(
-            target=self._worker_morph, args=(src_copy, params), daemon=True
+            target=self._worker_morph, args=(src_copy, params, self.cancel_event), daemon=True
         )
         thread.start()
 
-    def _worker_morph(self, src_img: Image.Image, params: MorphParams):
+    def _cancel_morph(self):
+        if self.cancel_event is None or self.cancel_event.is_set():
+            return
+        self.cancel_event.set()
+        self.morph_btn.set_sensitive(False)
+        self.morph_btn.set_label("Cancelling...")
+        self.status_label.set_label("Cancelling after the current step...")
+
+    def _worker_morph(
+        self, src_img: Image.Image, params: MorphParams, cancel_event: threading.Event
+    ):
         def update_status(msg: str):
-            GLib.idle_add(self.status_label.set_label, msg)
+            if not cancel_event.is_set():
+                GLib.idle_add(self.status_label.set_label, msg)
 
         def update_step(step: int, total: int):
+            if cancel_event.is_set():
+                return
             frac = step / float(total)
             GLib.idle_add(self.progress.set_fraction, frac)
             GLib.idle_add(
@@ -501,17 +597,30 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 params,
                 status_cb=update_status,
                 step_cb=update_step,
+                cancel_event=cancel_event,
             )
-            GLib.idle_add(self._on_morph_complete, out_img, params.bg_mode, None)
+            GLib.idle_add(self._on_morph_complete, out_img, params, None)
+        except MorphCancelled:
+            GLib.idle_add(self._on_morph_complete, None, params, "cancelled")
         except Exception as exc:
-            GLib.idle_add(self._on_morph_complete, None, params.bg_mode, str(exc))
+            GLib.idle_add(self._on_morph_complete, None, params, str(exc))
 
     def _on_morph_complete(
-        self, out_img: Optional[Image.Image], bg_mode: str, err: Optional[str]
+        self, out_img: Optional[Image.Image], params: MorphParams, err: Optional[str]
     ):
         self.is_busy = False
+        self.cancel_event = None
+        self.morph_btn.set_label("Morph!")
+        self.morph_btn.remove_css_class("destructive-action")
+        self.morph_btn.add_css_class("suggested-action")
         self.morph_btn.set_sensitive(True)
+        # A cancelled or failed run leaves the previous result (if any) exportable.
+        self.save_btn.set_sensitive(self.result_image is not None)
 
+        if err == "cancelled":
+            self.status_label.set_label("Morph cancelled.")
+            self.progress.set_fraction(0.0)
+            return
         if err:
             self.status_label.set_label(f"Error: {err}")
             self.progress.set_fraction(0.0)
@@ -519,11 +628,14 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         if out_img:
             self.result_image = out_img
-            self.output_canvas.set_result(out_img, is_transparent=(bg_mode == "transparent"))
+            self.output_canvas.set_result(
+                out_img, is_transparent=(params.bg_mode == "transparent")
+            )
             self.save_btn.set_sensitive(True)
             self.progress.set_fraction(1.0)
             self.status_label.set_label(
-                "Morph complete! Switch 'Background' anytime or click 'Export PNG'."
+                f"Morph complete (seed {params.seed}). "
+                "Switch 'Background' anytime or click 'Export PNG'."
             )
 
 

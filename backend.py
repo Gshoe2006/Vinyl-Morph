@@ -31,10 +31,54 @@ class MorphParams:
     tint_rgb: Tuple[int, int, int] = (0, 175, 255)
     seed: int = -1
     steps: int = 30                               # scheduler steps before img2img strength
+    subject: str = ""                             # e.g. "white puppy"; empty = let SDXL infer it
 
 
 class MorphCancelled(Exception):
     """Raised by InflatoEngine.morph when its cancel event is set."""
+
+
+def check_lora_compatibility(path: str) -> Optional[str]:
+    """Returns why a LoRA file can't be used with the SDXL pipeline, or None if it can.
+
+    Reads only the safetensors header (metadata and tensor names), so it is
+    instant and loads no weights. When the file gives no clear answer it is
+    allowed, and an incompatible file still fails with an error when loaded.
+    """
+    try:
+        from safetensors import safe_open
+
+        with safe_open(path, framework="pt") as f:
+            metadata = f.metadata() or {}
+            keys = list(f.keys())
+    except Exception:
+        return "Not a readable .safetensors LoRA file."
+
+    family = None
+    base = metadata.get("ss_base_model_version", "").lower()
+    arch = metadata.get("modelspec.architecture", "").lower()
+    if base.startswith("sd_v1") or arch.startswith("stable-diffusion-v1"):
+        family = "Stable Diffusion 1.5"
+    elif base.startswith("sd_v2") or arch.startswith("stable-diffusion-v2"):
+        family = "Stable Diffusion 2"
+    elif "flux" in base or "flux" in arch or any("double_blocks" in k for k in keys):
+        family = "Flux"
+    elif "sd3" in base or arch.startswith("stable-diffusion-v3"):
+        family = "Stable Diffusion 3"
+    elif not base and not arch:
+        # No metadata: SDXL LoRAs in kohya format train two text encoders
+        # (lora_te1_/lora_te2_); SD 1.x/2.x ones have a single lora_te_.
+        has_single_te = any(k.startswith("lora_te_") for k in keys)
+        has_dual_te = any(k.startswith(("lora_te1_", "lora_te2_")) for k in keys)
+        if has_single_te and not has_dual_te:
+            family = "Stable Diffusion 1.5 or 2"
+
+    if family:
+        return (
+            f"This LoRA was made for {family}, and Vinyl-Morph uses SDXL. Choose one whose "
+            "base model is SDXL 1.0, Pony, Illustrious or NoobAI."
+        )
+    return None
 
 
 @dataclass
@@ -251,6 +295,9 @@ class InflatoEngine:
             black_bg = Image.new("L", depth_img.size, 0)
             depth_img = Image.composite(depth_img, black_bg, puffed_mask)
 
+        # The blur is what makes the result read as inflated: a sharp depth map
+        # makes SDXL paint the real animal again. It also softens the face,
+        # which is the trade-off a pooltoy LoRA avoids.
         blur_radius = 1.5 + (inflation * 7.5)
         depth_img = depth_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
 
@@ -300,66 +347,81 @@ class InflatoEngine:
         overlay = overlay.filter(ImageFilter.GaussianBlur(radius=0.8))
         return Image.alpha_composite(base, overlay).convert("RGB")
 
-    def _build_prompts(self, p: MorphParams) -> Tuple[str, str]:
+    def _build_prompts(self, p: MorphParams) -> Tuple[str, str, str]:
+        """Returns (prompt, prompt_2, negative_prompt).
+
+        SDXL has two text encoders and each reads only 77 CLIP tokens, so the
+        description is split: `prompt` (CLIP ViT-L) says what the object is and
+        keeps the subject's identity; `prompt_2` (OpenCLIP bigG) carries the
+        material, inflation, seam and valve details. Keep each under 77 tokens.
+        """
         color_label = self._rgb_to_color_name(p.tint_rgb)
+        subject = p.subject.strip() or "animal or person from the photo"
 
         if p.vinyl_style == "translucent":
+            color_word = f"clear {color_label}-tinted"
             material_desc = (
-                f"transparent see-through {color_label} tinted clear inflatable PVC film, "
-                f"hollow translucent beach-ball vinyl walls showing internal air chamber seams and refractions, "
-                f"mirror-gloss specular highlights"
+                f"transparent {color_label} tinted beach-ball vinyl, see-through hollow walls, "
+                f"refractions, mirror-gloss highlights"
             )
         elif p.vinyl_style == "tinted":
-            gloss_prefix = "mirror-gloss wet-look" if p.gloss > 0.65 else "smooth semi-gloss"
-            material_desc = (
-                f"{gloss_prefix} {color_label} color-molded calendered flexible PVC sheeting, "
-                f"crisp studio specular reflections"
-            )
+            color_word = color_label
+            gloss = "mirror-gloss wet-look" if p.gloss > 0.65 else "smooth semi-gloss"
+            material_desc = f"{gloss} {color_label} PVC vinyl, crisp specular reflections"
         else:
+            color_word = "glossy"
             material_desc = (
-                "mirror-gloss shiny wet-look calendered flexible PVC film, sharp studio specular reflections"
+                "mirror-gloss wet-look PVC vinyl, sharp specular reflections"
                 if p.gloss > 0.65
-                else "semi-gloss smooth flexible inflatable PVC sheeting, soft specular sheen"
+                else "semi-gloss smooth PVC vinyl, soft sheen"
                 if p.gloss > 0.3
-                else "satin-finish flexible inflatable PVC vinyl"
+                else "satin-finish PVC vinyl"
             )
 
         inflation_desc = (
-            "tightly over-inflated taut puffy rounded air-filled chambers, plump ballooned proportions, tension wrinkles near joints"
+            "taut over-inflated puffy chambers, plump rounded limbs"
             if p.inflation > 0.65
-            else "inflated air-filled 3D hollow pool toy proportions, rounded tubular limbs and muzzle"
+            else "inflated hollow pool toy proportions, rounded tubular limbs"
             if p.inflation > 0.35
-            else "lightly inflated cushioned flexible PVC pool float surface"
+            else "lightly inflated soft pool float"
         )
 
         seam_desc = (
-            "prominent raised heat-welded outer flange pinch seams along silhouette and centerline, embossed vinyl panel welding"
+            "raised heat-welded pinch seams along the outline"
             if p.seam_prominence > 0.65
-            else "visible heat-welded PVC pinch seams joining smooth vinyl panels"
+            else "visible welded seams between vinyl panels"
             if p.seam_prominence > 0.3
-            else "subtle flush welded vinyl panel seams"
-        )
-
-        valve_desc = (
-            "clear translucent plastic push-in air inflation valve stem with attached stopper cap integrated at the marked circular flange"
-            if p.manual_valve
-            else "prominent clear translucent plastic pool-toy air inflation valve with tethered stopper plug heat-welded onto the vinyl body"
+            else "subtle flush seams"
         )
 
         prompt = (
-            f"photorealistic studio product photograph of a single isolated inflatable pool toy morph of the subject "
-            f"centered on a clean solid dark neutral studio backdrop, "
-            f"made of {material_desc}, {inflation_desc}, {seam_desc}, {valve_desc}, "
-            f"printed eyes and features on glossy hollow vinyl, crisp rim lighting"
+            f"studio photo of an inflatable {color_word} vinyl pool toy shaped like a {subject}, "
+            f"same pose and face, printed cartoon eyes and nose, clear plastic air valve, "
+            f"dark studio backdrop"
+        )
+        if p.lora_path:
+            # Material and face trigger tags of booru-tagged pooltoy LoRAs. Only
+            # these are used: body tags from such LoRAs go in the negative prompt.
+            lora_tags = (
+                "pooltoy, shiny body, glossy body, welded seams, flat eyes, flat mouth, "
+                "permanent smile, inflatable plug cap"
+            )
+            if p.vinyl_style == "translucent":
+                lora_tags += ", translucent body"
+            prompt = f"{lora_tags}, {prompt}"
+        prompt_2 = (
+            f"{material_desc}, {inflation_desc}, {seam_desc}, small clear plastic inflation "
+            f"valve with stopper plug, product photography, rim lighting"
         )
 
         negative_prompt = (
-            "vinyl record, phonograph disc, black grooved record LP, turntable, album cover, "
-            "real fur, hair strands, pores, skin texture, fabric, plushie, stuffed animal, "
-            "cluttered background, scenery, furniture, grass, matte clay, hard rigid plastic, "
-            "metallic, blurry, deformed, watermark, text"
+            "nipples, breasts, ass, bulge, crotch, nude, navel, "
+            "handlebars, safety label, lock symbol, "
+            "vinyl record, real fur, hair strands, skin texture, "
+            "plushie, stuffed animal, faceless, blob, shapeless, "
+            "cluttered background, metallic, blurry, deformed, watermark, text"
         )
-        return prompt, negative_prompt
+        return prompt, prompt_2, negative_prompt
 
     @staticmethod
     def _build_translucent_alpha(
@@ -480,10 +542,19 @@ class InflatoEngine:
             isolated_subject, subject_mask, params.inflation, valve_px
         )
 
-        prompt, neg_prompt = self._build_prompts(params)
+        prompt, prompt_2, neg_prompt = self._build_prompts(params)
 
+        # Tested on the reference photo (seed 42): below about 0.7 the photo
+        # comes through unchanged; around 0.74 gives glossy vinyl; at 0.8 and
+        # above the subject turns into a shapeless blob. Default inflation
+        # (0.75) lands at 0.74.
         base_strength = 0.65 if params.vinyl_style == "translucent" else 0.62
-        strength = float(np.clip(base_strength + (params.inflation * 0.24), 0.55, 0.89))
+        if self._loaded_lora:
+            # A pooltoy LoRA supplies the vinyl look by itself, so less of the
+            # photo needs repainting: 0.68 kept the face and turned it glossy,
+            # while 0.74 with the LoRA lost the face again.
+            base_strength -= 0.06
+        strength = float(np.clip(base_strength + (params.inflation * 0.16), 0.60, 0.78))
         cn_scale = float(np.clip(0.78 - (params.inflation * 0.25), 0.45, 0.80))
         total_steps = max(1, int(params.steps))
 
@@ -509,6 +580,7 @@ class InflatoEngine:
 
         morphed_studio = self.pipe(
             prompt=prompt,
+            prompt_2=prompt_2,
             negative_prompt=neg_prompt,
             image=init_img,
             control_image=depth_img,

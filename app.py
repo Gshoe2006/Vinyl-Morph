@@ -9,10 +9,10 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 from PIL import Image
 
-from backend import InflatoEngine, MorphCancelled, MorphParams
+from backend import InflatoEngine, MorphCancelled, MorphParams, check_lora_compatibility
 
 
 BG_MODE_KEYS = ["original", "studio", "transparent"]
@@ -276,6 +276,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         )
         self.status_label.set_xalign(0.0)
         self.status_label.set_hexpand(True)
+        # Long messages (errors, saved paths) wrap instead of widening the window.
+        self.status_label.set_wrap(True)
+        self.status_label.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
         status_row.append(self.status_label)
 
         self.progress = Gtk.ProgressBar()
@@ -486,6 +489,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         return True
 
     def _on_lora_clicked(self, _btn):
+        if self.is_busy:
+            self.status_label.set_label("Wait for the current morph to finish, or cancel it.")
+            return
         dialog = Gtk.FileDialog(title="Select SDXL Pooltoy LoRA (.safetensors)")
         lora_filter = Gtk.FileFilter()
         lora_filter.set_name("Safetensors LoRA")
@@ -499,9 +505,16 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         try:
             gfile = dialog.open_finish(result)
             if gfile:
-                self.lora_path = gfile.get_path()
+                path = gfile.get_path()
+                problem = check_lora_compatibility(path)
+                if problem:
+                    # Keep whatever LoRA was loaded before.
+                    self.status_label.set_label(f"Can't use {os.path.basename(path)}: {problem}")
+                    return
+                self.lora_path = path
                 self.lora_btn.set_label(f"LoRA: {os.path.basename(self.lora_path)[:18]}")
                 self.lora_scale.get_parent().set_visible(True)
+                self.status_label.set_label(f"Loaded LoRA: {os.path.basename(path)}")
         except GLib.Error:
             pass
 

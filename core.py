@@ -10,6 +10,10 @@ import struct
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+__version__ = "0.1.0"
+APP_ID = "io.github.gshoe2006.VinylMorph"
+APP_WEBSITE = "https://github.com/Gshoe2006/Vinyl-Morph"
+
 FAMILY_SDXL = "sdxl"
 FAMILY_SD15 = "sd15"
 FAMILY_LABELS = {FAMILY_SDXL: "SDXL", FAMILY_SD15: "Stable Diffusion 1.5"}

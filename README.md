@@ -101,3 +101,15 @@ With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every op
 - **AMD GPU (ROCm):** Run `./install.sh --rocm` to install ROCm PyTorch wheels automatically.
 - **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
 - **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.
+
+## License
+
+Vinyl-Morph is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+The models it downloads have their own licenses, which apply to how you use them and what you make with them:
+- Stable Diffusion XL base 1.0: CreativeML Open RAIL++-M
+- Stable Diffusion 1.5 (used only with SD 1.5 LoRAs): CreativeML Open RAIL-M
+- SDXL and SD 1.5 depth ControlNets, the SDXL fp16 VAE, MiDaS (Intel/dpt-hybrid-midas) and rembg's isnet-general-use: see each model's page on Hugging Face or GitHub
+- Real-ESRGAN: BSD 3-Clause
+
+LoRAs and checkpoints you load yourself keep their own licenses.

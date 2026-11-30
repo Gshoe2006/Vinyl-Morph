@@ -45,7 +45,9 @@ def _valve(value: str):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from core import OUTPUT_SIZE_GENERATION, OUTPUT_SIZE_ORIGINAL, QUALITY_STEPS, SUBJECT_TYPES
+    from core import (
+        OUTPUT_SIZE_GENERATION, OUTPUT_SIZE_ORIGINAL, QUALITY_STEPS, SUBJECT_TYPES, __version__,
+    )
 
     p = argparse.ArgumentParser(
         prog="vinyl-morph-cli",
@@ -55,6 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", help="output PNG, or folder for several photos "
                    "(default: <name>_pooltoy.png next to each photo)")
     p.add_argument("--list-devices", action="store_true", help="list devices and exit")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--from-png", metavar="RESULT.png",
                    help="start from the settings saved in an earlier Vinyl-Morph result")
 

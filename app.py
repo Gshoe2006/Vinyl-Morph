@@ -27,12 +27,15 @@ from backend import (
     list_devices,
 )
 from core import (
+    APP_ID,
+    APP_WEBSITE,
     OUTPUT_SIZE_GENERATION,
     OUTPUT_SIZE_ORIGINAL,
     PNG_SETTINGS_KEY,
     QUALITY_STEPS,
     SUBJECT_TYPE_LABELS,
     SUBJECT_TYPES,
+    __version__,
 )
 
 
@@ -522,6 +525,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         menu = Gio.Menu()
         menu.append("Preferences", "win.preferences")
+        menu.append("About Vinyl-Morph", "win.about")
         menu_btn = Gtk.MenuButton()
         menu_btn.set_icon_name("open-menu-symbolic")
         menu_btn.set_tooltip_text("Main menu")
@@ -1226,6 +1230,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         add("cancel", lambda: self._cancel_morph() if self.is_busy and self._cancellable else None)
         add("paste", self._on_paste_shortcut)
         add("preferences", self.open_preferences)
+        add("about", self.open_about)
 
     def _on_morph_shortcut(self):
         if self.is_busy or self.mask_loading:
@@ -2311,6 +2316,24 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             window.connect("close-request", forget_rows)
             window.present()
 
+    def open_about(self):
+        details = dict(
+            application_name="Vinyl-Morph",
+            application_icon=APP_ID,
+            version=__version__,
+            developer_name="Gshoe2006",
+            website=APP_WEBSITE,
+            issue_url=f"{APP_WEBSITE}/issues",
+            license_type=Gtk.License.GPL_3_0,
+            comments="Morph photos of people and animals into glossy inflatable pool toys, "
+                     "locally with Stable Diffusion.",
+        )
+        if hasattr(Adw, "AboutDialog"):  # libadwaita 1.5+
+            Adw.AboutDialog(**details).present(self)
+        else:
+            Adw.AboutWindow(transient_for=self, modal=True, **details).present()
+
+
 
 def make_switch_row(title: str, subtitle: str, active: bool) -> Tuple[Gtk.Widget, Gtk.Switch]:
     """An Adw.SwitchRow where libadwaita has one (1.4+), else a row with a switch."""
@@ -2335,9 +2358,34 @@ SHORTCUTS = {
 }
 
 
+def ensure_app_icon():
+    """Makes the app icon findable when running from a source checkout, where
+    no installer has copied vinyl-morph.svg into the icon theme."""
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
+    theme = Gtk.IconTheme.get_for_display(display)
+    if theme.has_icon(APP_ID):
+        return
+    src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vinyl-morph.svg")
+    if not os.path.isfile(src):
+        return
+    cache = os.path.join(
+        os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "vinyl-morph", "icons"
+    )
+    try:
+        os.makedirs(cache, exist_ok=True)
+        dest = os.path.join(cache, f"{APP_ID}.svg")
+        with open(src, "rb") as f_in, open(dest, "wb") as f_out:
+            f_out.write(f_in.read())
+    except OSError:
+        return  # only the icon is missing; never block the app over it
+    theme.add_search_path(cache)  # icons placed directly in a search path are found by name
+
+
 class InflatoMorphApp(Adw.Application):
     def __init__(self):
-        super().__init__(application_id="io.github.gshoe2006.VinylMorph")
+        super().__init__(application_id=APP_ID)
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
         for action, accels in SHORTCUTS.items():
             self.set_accels_for_action(action, accels)
@@ -2345,6 +2393,7 @@ class InflatoMorphApp(Adw.Application):
     def do_activate(self):
         win = self.props.active_window
         if not win:
+            ensure_app_icon()
             win = InflatoMorphWindow(self)
         win.present()
 

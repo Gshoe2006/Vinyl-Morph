@@ -1,0 +1,463 @@
+"""Vinyl-Morph logic that needs no GPU libraries.
+
+Everything here imports only the standard library, so it can be unit-tested
+(and run in CI) without PyTorch, diffusers or a GPU: morph settings, LoRA and
+checkpoint inspection from safetensors headers, and prompt building.
+"""
+import json
+import re
+import struct
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+FAMILY_SDXL = "sdxl"
+FAMILY_SD15 = "sd15"
+FAMILY_LABELS = {FAMILY_SDXL: "SDXL", FAMILY_SD15: "Stable Diffusion 1.5"}
+
+SD15_DEFAULT_BASE = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+SD15_DEPTH_CONTROLNET = "lllyasviel/control_v11f1p_sd15_depth"
+
+# Trigger tags of booru-tagged pooltoy/inflatable LoRAs that describe the
+# material or face. When a LoRA's training tags include any of these, they are
+# added to the prompt. Body tags from such LoRAs are never added; the negative
+# prompt pushes against them.
+LORA_MATERIAL_TAGS = [
+    "pooltoy", "pool toy", "inflatable", "shiny body", "glossy body", "glossy",
+    "ultragloss", "shiny", "welded seams", "seams", "toy proportions", "flat eyes",
+    "flat mouth", "permanent smile", "inflatable plug cap", "valve on belly", "valve",
+]
+# Used for a LoRA whose file records no training tags (e.g. Pool Toys v2).
+DEFAULT_LORA_TAGS = [
+    "pooltoy", "shiny body", "glossy body", "welded seams", "flat eyes", "flat mouth",
+    "permanent smile", "inflatable plug cap",
+]
+# Tags offered as toggles in the UI: only material, valve, face and shape
+# tags. A LoRA's other training tags are never offered: body tags for safety,
+# and scene/camera tags (beach, side view...) because the morphed subject is
+# cut out and placed back on the user's own photo.
+SAFE_TOGGLE_TAGS = [
+    "glossy", "ultragloss", "shiny", "shiny body", "glossy body", "matte",
+    "translucent", "translucent body", "clear body", "translucent glow",
+    "welded seams", "seams", "valve on belly", "valve on hip", "valve on back",
+    "valve on head", "no valve", "inflatable plug cap", "toy proportions", "chonk",
+    "slim", "thin arms", "flat face", "flat eyes", "flat mouth", "permanent smile",
+    "smile", "faceless", "closed eyes",
+]
+# Toggles offered for a LoRA with no recorded tags, from the Pool Toys v2 guide.
+DEFAULT_LORA_AVAILABLE = [
+    "pooltoy", "shiny body", "glossy body", "welded seams", "translucent body",
+    "translucent glow", "flat face", "flat eyes", "flat mouth", "permanent smile",
+    "faceless", "inflatable plug cap",
+]
+CLIP_MAX_TOKENS = 77
+
+DEVICE_AUTO = "auto"
+DEVICE_CPU = "cpu"
+
+OUTPUT_SIZE_ORIGINAL = "original"      # the result is scaled back to the photo's size
+OUTPUT_SIZE_GENERATION = "generation"  # the result keeps the size it was generated at
+
+# Quick previews: a small image and few steps, to compare seeds before a full render.
+PREVIEW_SIDE = {FAMILY_SDXL: 640, FAMILY_SD15: 512}
+PREVIEW_STEPS = 10
+
+QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
+
+# Subject types: (Puffiness, Vinyl Strength). "Small animal" comes from test
+# runs on a robin photo, where high Puffiness lost the beak, eyes and legs;
+# "Pet" and "Person" are starting points, not tuned values.
+SUBJECT_TYPES = {
+    "small_animal": (0.25, 0.75),
+    "pet": (0.55, 0.75),
+    "person": (0.45, 0.70),
+}
+SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
+
+PNG_SETTINGS_KEY = "vinyl-morph"  # PNG text chunk holding how a result was made
+
+
+@dataclass
+class MorphParams:
+    gloss: float = 0.85                           # 0.0 to 1.0
+    inflation: float = 0.75                       # "Puffiness", 0.0 to 1.0: depth blur, silhouette spread
+    vinyl_strength: float = 0.75                  # 0.0 to 1.0: how much of the photo is repainted
+    seam_prominence: float = 0.70                 # 0.0 to 1.0
+    manual_valve: bool = False
+    valve_xy: Tuple[float, float] = (0.72, 0.75)  # Normalized (0..1, 0..1)
+    lora_path: Optional[str] = None
+    lora_scale: float = 0.85
+    isolate_subject: bool = True
+    bg_mode: str = "original"                     # "original", "studio", or "transparent"
+    vinyl_style: str = "natural"                  # "natural", "tinted", or "translucent"
+    tint_rgb: Tuple[int, int, int] = (0, 175, 255)
+    seed: int = -1
+    steps: int = 30                               # scheduler steps before img2img strength
+    subject: str = ""                             # e.g. "white puppy"; empty = let SDXL infer it
+    sd15_base: Optional[str] = None               # SD 1.5 checkpoint file; None = SD15_DEFAULT_BASE
+    lora_tags: Optional[List[str]] = None         # chosen tag toggles; None = the LoRA's defaults
+    detail_pass: bool = False                     # re-render the subject area at full resolution
+    subject_mask: Optional[Any] = None            # PIL "L" mask the user painted; None = rembg
+    preview: bool = False                         # small, fast draft render
+    output_size: str = OUTPUT_SIZE_ORIGINAL       # OUTPUT_SIZE_ORIGINAL or OUTPUT_SIZE_GENERATION
+    edge_softness: float = 1.0                    # blur radius of the cut-out edge, in pixels
+
+
+def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
+    """img2img strength: how much of the photo SDXL repaints.
+
+    Tested on the reference photo (seed 42): below about 0.7 the photo comes
+    through unchanged; around 0.74 gives glossy vinyl; at 0.8 and above the
+    subject turns into a shapeless blob. The default (0.75) lands at 0.74.
+    """
+    base = 0.65 if vinyl_style == "translucent" else 0.62
+    if has_lora:
+        # A pooltoy LoRA supplies the vinyl look by itself, so less of the
+        # photo needs repainting: 0.68 kept the face and turned it glossy,
+        # while 0.74 with the LoRA lost the face again.
+        base -= 0.06
+    return min(0.78, max(0.60, base + vinyl_strength * 0.16))
+
+
+def controlnet_scale(puffiness: float) -> float:
+    """How closely the depth map's shape is followed; puffier toys follow it loosely."""
+    return min(0.80, max(0.45, 0.78 - puffiness * 0.25))
+
+
+def depth_blur_radius(puffiness: float) -> float:
+    # The blur is what makes the result read as inflated: a sharp depth map
+    # makes SDXL paint the real animal again. It also softens the face, which
+    # is why Puffiness and Vinyl Strength are separate: a small subject keeps
+    # its beak and eyes at low Puffiness while Vinyl Strength keeps the gloss.
+    return 1.5 + puffiness * 7.5
+
+
+def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = None) -> MorphParams:
+    """MorphParams from the app's settings format (saved settings, a preset or
+    a result PNG's metadata). Missing or bad values keep `base`'s."""
+    params = base or MorphParams()
+    changes: Dict[str, Any] = {}
+
+    def take(key, field_name, convert):
+        if key in settings:
+            try:
+                changes[field_name] = convert(settings[key])
+            except (TypeError, ValueError, KeyError, IndexError):
+                pass
+
+    take("gloss", "gloss", float)
+    take("inflation", "inflation", float)
+    take("vinyl_strength", "vinyl_strength", float)
+    take("seam", "seam_prominence", float)
+    take("lora_scale", "lora_scale", float)
+    take("vinyl_style", "vinyl_style", str)
+    take("tint", "tint_rgb", lambda v: tuple(int(round(float(c) * 255)) for c in v[:3]))
+    take("bg_mode", "bg_mode", str)
+    take("quality", "steps", lambda v: QUALITY_STEPS[v])
+    take("seed", "seed", int)
+    take("subject", "subject", str)
+    take("detail_pass", "detail_pass", bool)
+    take("lora_path", "lora_path", lambda v: v if v is None else str(v))
+    take("sd15_base_path", "sd15_base", lambda v: v if v is None else str(v))
+    take("lora_tags", "lora_tags", lambda v: v if v is None else [str(t) for t in v])
+    return replace(params, **changes)
+
+
+def params_to_settings(params: MorphParams) -> Dict[str, Any]:
+    """The app's settings format for `params`, as written into result PNGs."""
+    quality = min(QUALITY_STEPS, key=lambda k: abs(QUALITY_STEPS[k] - params.steps))
+    return {
+        "gloss": params.gloss,
+        "inflation": params.inflation,
+        "vinyl_strength": params.vinyl_strength,
+        "seam": params.seam_prominence,
+        "lora_scale": params.lora_scale,
+        "vinyl_style": params.vinyl_style,
+        "tint": [c / 255.0 for c in params.tint_rgb],
+        "bg_mode": params.bg_mode,
+        "quality": quality,
+        "seed": params.seed,
+        "subject": params.subject,
+        "detail_pass": params.detail_pass,
+        "lora_path": params.lora_path,
+        "sd15_base_path": params.sd15_base,
+        "lora_tags": params.lora_tags,
+    }
+
+
+class MorphCancelled(Exception):
+    """Raised by InflatoEngine.morph when its cancel event is set."""
+
+
+@dataclass
+class LoraInfo:
+    family: Optional[str]                  # FAMILY_SDXL, FAMILY_SD15, or None if unusable
+    problem: Optional[str] = None          # why it can't be used, when family is None
+    tags: List[str] = field(default_factory=list)       # trigger + default-on tags
+    trigger: List[str] = field(default_factory=list)    # always in the prompt
+    available: List[str] = field(default_factory=list)  # tags offered as toggles
+
+
+def read_safetensors_header(path: str) -> Tuple[dict, List[str]]:
+    """Returns (metadata, tensor names) from a .safetensors file.
+
+    The format starts with an 8-byte little-endian header length followed by
+    a JSON header, so this reads only that header, never the weights.
+    """
+    with open(path, "rb") as f:
+        raw_len = f.read(8)
+        if len(raw_len) != 8:
+            raise ValueError("file too short to be safetensors")
+        (header_len,) = struct.unpack("<Q", raw_len)
+        if header_len <= 0 or header_len > 100 * 1024 * 1024:
+            raise ValueError("implausible safetensors header length")
+        header = json.loads(f.read(header_len).decode("utf-8"))
+    if not isinstance(header, dict):
+        raise ValueError("safetensors header is not a JSON object")
+    metadata = header.pop("__metadata__", None) or {}
+    return {str(k): str(v) for k, v in metadata.items()}, list(header.keys())
+
+
+def inspect_lora(path: str) -> LoraInfo:
+    """Works out which model family a LoRA is for, and which tags trigger it.
+
+    Reads only the safetensors header (metadata and tensor names), so it is
+    instant and loads no weights. When the file gives no clear answer it is
+    treated as SDXL; a wrong guess still fails with an error when loaded.
+    """
+    try:
+        metadata, keys = read_safetensors_header(path)
+    except Exception:
+        return LoraInfo(None, "Not a readable .safetensors LoRA file.")
+
+    base = metadata.get("ss_base_model_version", "").lower()
+    arch = metadata.get("modelspec.architecture", "").lower()
+    unsupported = None
+    family = FAMILY_SDXL
+    if base.startswith("sd_v1") or arch.startswith("stable-diffusion-v1"):
+        family = FAMILY_SD15
+    elif base.startswith("sd_v2") or arch.startswith("stable-diffusion-v2"):
+        unsupported = "Stable Diffusion 2"
+    elif "flux" in base or "flux" in arch or any("double_blocks" in k for k in keys):
+        unsupported = "Flux"
+    elif "sd3" in base or arch.startswith("stable-diffusion-v3"):
+        unsupported = "Stable Diffusion 3"
+    elif not base and not arch:
+        # No metadata: SDXL LoRAs in kohya format train two text encoders
+        # (lora_te1_/lora_te2_); SD 1.x ones have a single lora_te_.
+        has_single_te = any(k.startswith("lora_te_") for k in keys)
+        has_dual_te = any(k.startswith(("lora_te1_", "lora_te2_")) for k in keys)
+        if has_single_te and not has_dual_te:
+            family = FAMILY_SD15
+
+    if unsupported:
+        return LoraInfo(
+            None,
+            f"This LoRA was made for {unsupported}, which Vinyl-Morph can't run. Choose one "
+            "whose base model is SDXL 1.0, Pony, Illustrious, NoobAI or SD 1.5.",
+        )
+    trigger, defaults, available = _lora_prompt_tags(metadata)
+    return LoraInfo(family, tags=trigger + defaults, trigger=trigger, available=available)
+
+
+def _lora_prompt_tags(metadata: dict) -> Tuple[List[str], List[str], List[str]]:
+    """Returns (trigger, default-on tags, tags offered as toggles) for a LoRA."""
+    trigger: List[str] = []
+    phrase = metadata.get("modelspec.trigger_phrase", "").strip()
+    if not phrase:
+        match = re.search(r"trigger(?: word)?s?\s*[:=]\s*([^\n]+)",
+                          metadata.get("ss_training_comment", ""), re.IGNORECASE)
+        phrase = match.group(1).strip() if match else ""
+    if phrase:
+        trigger = [t.strip() for t in phrase.split(",") if t.strip()]
+
+    trained: set = set()
+    try:
+        for dataset in json.loads(metadata.get("ss_tag_frequency", "{}")).values():
+            trained.update(t.strip().lower() for t in dataset)
+    except (ValueError, AttributeError):
+        pass
+    trained.discard("")  # some files record a single empty tag
+    if trained:
+        defaults = [t for t in LORA_MATERIAL_TAGS if t in trained and t not in trigger]
+        available = [t for t in SAFE_TOGGLE_TAGS if t in trained and t not in trigger]
+        for t in defaults:  # default-on tags are always offered too
+            if t not in available:
+                available.append(t)
+    elif trigger:
+        defaults, available = [], []
+    else:
+        defaults, available = list(DEFAULT_LORA_TAGS), list(DEFAULT_LORA_AVAILABLE)
+    return trigger, defaults, available
+
+
+def check_lora_compatibility(path: str) -> Optional[str]:
+    """Returns why a LoRA file can't be used, or None if it can."""
+    return inspect_lora(path).problem
+
+
+def check_sd15_checkpoint(path: str) -> Optional[str]:
+    """Returns why a file isn't a usable SD 1.5 base checkpoint, or None if it is."""
+    try:
+        metadata, keys = read_safetensors_header(path)
+    except Exception:
+        return "Not a readable .safetensors checkpoint."
+    if any(k.startswith("lora_") or ".lora_" in k for k in keys[:50]):
+        return "This is a LoRA, not a base checkpoint. Load it with the LoRA button."
+    if any(k.startswith("conditioner.embedders.1") for k in keys):
+        return "This is an SDXL checkpoint. The SD 1.5 base must be an SD 1.5 model."
+    if not any(k.startswith("cond_stage_model.transformer") for k in keys):
+        return "This doesn't look like an SD 1.5 checkpoint (no CLIP text encoder found)."
+    return None
+
+
+
+def rgb_to_color_name(rgb: Tuple[int, int, int]) -> str:
+    r, g, b = rgb
+    if max(rgb) - min(rgb) < 28:
+        return "crystal-clear colorless" if max(rgb) > 190 else "smoky gray"
+    palette = [
+        ((255, 60, 60), "cherry red"),
+        ((255, 145, 35), "tangerine orange"),
+        ((255, 225, 55), "sunny yellow"),
+        ((65, 215, 95), "lime green"),
+        ((0, 185, 255), "aqua cyan-blue"),
+        ((45, 95, 255), "cobalt blue"),
+        ((175, 75, 255), "violet purple"),
+        ((255, 95, 195), "bubblegum pink"),
+    ]
+    best_name = "vibrant tinted"
+    best_dist = float("inf")
+    for prgb, name in palette:
+        dist = (r - prgb[0]) ** 2 + (g - prgb[1]) ** 2 + (b - prgb[2]) ** 2
+        if dist < best_dist:
+            best_dist = dist
+            best_name = name
+    return best_name
+
+
+def build_prompts(
+    p: MorphParams, family: str = FAMILY_SDXL, lora_tags: Optional[List[str]] = None
+) -> Tuple[str, Optional[str], str]:
+    """Returns (prompt, prompt_2, negative_prompt); prompt_2 is None for SD 1.5.
+
+    SDXL has two text encoders and each reads only 77 CLIP tokens, so the
+    description is split: `prompt` (CLIP ViT-L) says what the object is and
+    keeps the subject's identity; `prompt_2` (OpenCLIP bigG) carries the
+    material, inflation, seam and valve details. Keep each under 77 tokens.
+    """
+    color_label = rgb_to_color_name(p.tint_rgb)
+    subject = p.subject.strip() or "animal or person from the photo"
+
+    if p.vinyl_style == "translucent":
+        color_word = f"clear {color_label}-tinted"
+        material_desc = (
+            f"transparent {color_label} tinted beach-ball vinyl, see-through hollow walls, "
+            f"refractions, mirror-gloss highlights"
+        )
+    elif p.vinyl_style == "tinted":
+        color_word = color_label
+        gloss = "mirror-gloss wet-look" if p.gloss > 0.65 else "smooth semi-gloss"
+        material_desc = f"{gloss} {color_label} PVC vinyl, crisp specular reflections"
+    elif p.vinyl_style == "glitter":
+        color_word = f"{color_label} glitter"
+        material_desc = (
+            f"{color_label} glitter vinyl with embedded holographic sparkle flakes, "
+            f"glossy clear coat"
+        )
+    elif p.vinyl_style == "metallic":
+        color_word = f"metallic {color_label}"
+        material_desc = (
+            f"chrome-like metallic {color_label} foil vinyl, mirror reflections, "
+            f"high-shine balloon finish"
+        )
+    elif p.vinyl_style == "beachball":
+        color_word = "red, yellow, blue and white striped"
+        material_desc = (
+            "classic beach-ball vinyl with bold red, yellow, blue and white panels, "
+            "glossy highlights"
+        )
+    else:
+        color_word = "glossy"
+        material_desc = (
+            "mirror-gloss wet-look PVC vinyl, sharp specular reflections"
+            if p.gloss > 0.65
+            else "semi-gloss smooth PVC vinyl, soft sheen"
+            if p.gloss > 0.3
+            else "satin-finish PVC vinyl"
+        )
+
+    inflation_desc = (
+        "taut over-inflated puffy chambers, plump rounded limbs"
+        if p.inflation > 0.65
+        else "inflated hollow pool toy proportions, rounded tubular limbs"
+        if p.inflation > 0.35
+        else "lightly inflated soft pool float"
+    )
+
+    seam_desc = (
+        "raised heat-welded pinch seams along the outline"
+        if p.seam_prominence > 0.65
+        else "visible welded seams between vinyl panels"
+        if p.seam_prominence > 0.3
+        else "subtle flush seams"
+    )
+
+    prompt = (
+        f"studio photo of an inflatable {color_word} vinyl pool toy shaped like a {subject}, "
+        f"same pose and face, printed cartoon eyes and nose, clear plastic air valve, "
+        f"dark studio backdrop"
+    )
+    if lora_tags:
+        # The LoRA's trigger and material/face tags (see _lora_prompt_tags).
+        tags = list(lora_tags)
+        if p.vinyl_style == "translucent":
+            tags.append("translucent body")
+        prompt = f"{', '.join(tags)}, {prompt}"
+    prompt_2: Optional[str] = (
+        f"{material_desc}, {inflation_desc}, {seam_desc}, small clear plastic inflation "
+        f"valve with stopper plug, product photography, rim lighting"
+    )
+    if family == FAMILY_SD15:
+        # SD 1.5 has a single 77-token text encoder, so this is a shorter
+        # prompt: the core description plus the first material phrase.
+        prompt = (
+            f"inflatable {color_word} vinyl pool toy shaped like a {subject}, same pose "
+            f"and face, printed cartoon eyes, clear plastic air valve, "
+            f"{material_desc.split(',')[0]}"
+        )
+        if lora_tags:
+            prompt = f"{', '.join(tags)}, {prompt}"
+        prompt_2 = None
+
+    negative_prompt = (
+        "nipples, breasts, ass, bulge, crotch, nude, navel, "
+        "handlebars, safety label, lock symbol, "
+        "vinyl record, real fur, hair strands, skin texture, "
+        "plushie, stuffed animal, faceless, blob, shapeless, "
+        "cluttered background, metallic, blurry, deformed, watermark, text"
+    )
+    if p.vinyl_style == "metallic":
+        negative_prompt = negative_prompt.replace("metallic, ", "")
+    if lora_tags and "faceless" in lora_tags:
+        negative_prompt = negative_prompt.replace("faceless, ", "")
+    return prompt, prompt_2, negative_prompt
+
+
+def fit_prompts(
+    p: MorphParams,
+    family: str,
+    lora_tags: List[str],
+    keep: int,
+    count_tokens: Optional[Callable[[str], int]] = None,
+) -> Tuple[str, Optional[str], str]:
+    """Builds the prompts, dropping trailing LoRA tags until `prompt` fits in
+    CLIP's 77 tokens. The first `keep` tags (the trigger) are never dropped.
+    `count_tokens` returns a prompt's token count, start/end tokens included."""
+    tags = list(lora_tags)
+    while True:
+        built = build_prompts(p, family, tags or None)
+        if count_tokens is None or len(tags) <= keep:
+            return built
+        if count_tokens(built[0]) <= CLIP_MAX_TOKENS:
+            return built
+        tags.pop()

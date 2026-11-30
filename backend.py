@@ -1,16 +1,12 @@
-import dataclasses
 import gc
-import json
 import math
-import re
 import threading
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 import torch
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
-from PIL.PngImagePlugin import PngInfo
 from rembg import new_session, remove
 from transformers import DPTForDepthEstimation, DPTImageProcessor
 from diffusers import (
@@ -21,165 +17,48 @@ from diffusers import (
     StableDiffusionXLControlNetImg2ImgPipeline,
 )
 
-FAMILY_SDXL = "sdxl"
-FAMILY_SD15 = "sd15"
-FAMILY_LABELS = {FAMILY_SDXL: "SDXL", FAMILY_SD15: "Stable Diffusion 1.5"}
+from upscale import Upscaler
 
-SD15_DEFAULT_BASE = "stable-diffusion-v1-5/stable-diffusion-v1-5"
-SD15_DEPTH_CONTROLNET = "lllyasviel/control_v11f1p_sd15_depth"
-
-# Trigger tags of booru-tagged pooltoy/inflatable LoRAs that describe the
-# material or face. When a LoRA's training tags include any of these, they are
-# added to the prompt. Body tags from such LoRAs are never added; the negative
-# prompt pushes against them.
-LORA_MATERIAL_TAGS = [
-    "pooltoy", "pool toy", "inflatable", "shiny body", "glossy body", "glossy",
-    "ultragloss", "shiny", "welded seams", "seams", "toy proportions", "flat eyes",
-    "flat mouth", "permanent smile", "inflatable plug cap", "valve on belly", "valve",
-]
-# Used for a LoRA whose file records no training tags (e.g. Pool Toys v2).
-DEFAULT_LORA_TAGS = [
-    "pooltoy", "shiny body", "glossy body", "welded seams", "flat eyes", "flat mouth",
-    "permanent smile", "inflatable plug cap",
-]
-# Tags offered as toggles in the UI: only material, valve, face and shape
-# tags. A LoRA's other training tags are never offered: body tags for safety,
-# and scene/camera tags (beach, side view...) because the morphed subject is
-# cut out and placed back on the user's own photo.
-SAFE_TOGGLE_TAGS = [
-    "glossy", "ultragloss", "shiny", "shiny body", "glossy body", "matte",
-    "translucent", "translucent body", "clear body", "translucent glow",
-    "welded seams", "seams", "valve on belly", "valve on hip", "valve on back",
-    "valve on head", "no valve", "inflatable plug cap", "toy proportions", "chonk",
-    "slim", "thin arms", "flat face", "flat eyes", "flat mouth", "permanent smile",
-    "smile", "faceless", "closed eyes",
-]
-# Toggles offered for a LoRA with no recorded tags, from the Pool Toys v2 guide.
-DEFAULT_LORA_AVAILABLE = [
-    "pooltoy", "shiny body", "glossy body", "welded seams", "translucent body",
-    "translucent glow", "flat face", "flat eyes", "flat mouth", "permanent smile",
-    "faceless", "inflatable plug cap",
-]
-CLIP_MAX_TOKENS = 77
-
-DEVICE_AUTO = "auto"
-DEVICE_CPU = "cpu"
-
-OUTPUT_SIZE_ORIGINAL = "original"      # the result is scaled back to the photo's size
-OUTPUT_SIZE_GENERATION = "generation"  # the result keeps the size it was generated at
-
-# Quick previews: a small image and few steps, to compare seeds before a full render.
-PREVIEW_SIDE = {FAMILY_SDXL: 640, FAMILY_SD15: 512}
-PREVIEW_STEPS = 10
-
-PNG_METADATA_KEY = "vinyl-morph"
-PNG_METADATA_VERSION = 1
-
-QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
-
-# Subject presets: (Puffiness, Vinyl Strength). "Small animal" comes from test
-# runs on a robin photo, where high Puffiness lost the beak, eyes and legs;
-# "Pet" and "Person" are starting points, not tuned values.
-SUBJECT_PRESETS: Dict[str, Tuple[float, float]] = {
-    "small_animal": (0.25, 0.75),
-    "pet": (0.55, 0.75),
-    "person": (0.45, 0.70),
-}
-SUBJECT_PRESET_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
+# Pure logic lives in core.py (testable without GPU libraries); re-exported
+# here so app.py and scripts can keep importing it from backend.
+from core import (  # noqa: F401
+    CLIP_MAX_TOKENS,
+    DEVICE_AUTO,
+    DEVICE_CPU,
+    OUTPUT_SIZE_GENERATION,
+    OUTPUT_SIZE_ORIGINAL,
+    PREVIEW_SIDE,
+    PREVIEW_STEPS,
+    controlnet_scale,
+    depth_blur_radius,
+    morph_strength,
+    FAMILY_LABELS,
+    FAMILY_SD15,
+    FAMILY_SDXL,
+    SD15_DEFAULT_BASE,
+    SD15_DEPTH_CONTROLNET,
+    LoraInfo,
+    MorphCancelled,
+    MorphParams,
+    build_prompts,
+    check_lora_compatibility,
+    check_sd15_checkpoint,
+    fit_prompts,
+    inspect_lora,
+)
 
 
 @dataclass
-class MorphParams:
-    gloss: float = 0.85                           # 0.0 to 1.0
-    inflation: float = 0.75                       # "Puffiness", 0.0 to 1.0: depth blur, silhouette spread
-    vinyl_strength: float = 0.75                  # 0.0 to 1.0: how much of the photo is repainted
-    seam_prominence: float = 0.70                 # 0.0 to 1.0
-    manual_valve: bool = False
-    valve_xy: Tuple[float, float] = (0.72, 0.75)  # Normalized (0..1, 0..1)
-    lora_path: Optional[str] = None
-    lora_scale: float = 0.85
-    isolate_subject: bool = True
-    bg_mode: str = "original"                     # "original", "studio", or "transparent"
-    vinyl_style: str = "natural"                  # "natural", "tinted", or "translucent"
-    tint_rgb: Tuple[int, int, int] = (0, 175, 255)
-    seed: int = -1
-    steps: int = 30                               # scheduler steps before img2img strength
-    subject: str = ""                             # e.g. "white puppy"; empty = let SDXL infer it
-    sd15_base: Optional[str] = None               # SD 1.5 checkpoint file; None = SD15_DEFAULT_BASE
-    lora_tags: Optional[List[str]] = None         # chosen tag toggles; None = the LoRA's defaults
-    subject_mask: Optional[Image.Image] = None    # edited cut-out mask (L, any size); None = rembg
-    preview: bool = False                         # small, fast draft render
-    output_size: str = OUTPUT_SIZE_ORIGINAL       # OUTPUT_SIZE_ORIGINAL or OUTPUT_SIZE_GENERATION
-    edge_softness: float = 1.0                    # blur radius of the cut-out edge, in pixels
-
-
-# MorphParams fields stored in a result PNG. The mask is an image and the
-# preview flag only applies to drafts, so neither is stored.
-_METADATA_FIELDS = [
-    f.name for f in dataclasses.fields(MorphParams) if f.name not in ("subject_mask", "preview")
-]
-
-
-def params_to_metadata(params: MorphParams) -> Dict[str, Any]:
-    data: Dict[str, Any] = {name: getattr(params, name) for name in _METADATA_FIELDS}
-    data["valve_xy"] = list(params.valve_xy)
-    data["tint_rgb"] = list(params.tint_rgb)
-    data["version"] = PNG_METADATA_VERSION
-    return data
-
-
-def save_png_with_metadata(img: Image.Image, path: str, params: Optional[MorphParams]):
-    """Saves a PNG, recording the settings that made it so they can be restored."""
-    info = None
-    if params is not None:
-        info = PngInfo()
-        info.add_text(PNG_METADATA_KEY, json.dumps(params_to_metadata(params)))
-    img.save(path, format="PNG", pnginfo=info)
-
-
-def read_png_metadata(path: str) -> Optional[Dict[str, Any]]:
-    """Returns the Vinyl-Morph settings stored in a PNG, or None if it has none."""
-    try:
-        with Image.open(path) as img:
-            raw = getattr(img, "text", {}).get(PNG_METADATA_KEY)
-    except (OSError, ValueError):
-        return None
-    if not raw:
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) else None
-
-
-def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
-    """img2img strength: how much of the photo SDXL repaints.
-
-    Tested on the reference photo (seed 42): below about 0.7 the photo comes
-    through unchanged; around 0.74 gives glossy vinyl; at 0.8 and above the
-    subject turns into a shapeless blob. The default (0.75) lands at 0.74.
-    """
-    base = 0.65 if vinyl_style == "translucent" else 0.62
-    if has_lora:
-        # A pooltoy LoRA supplies the vinyl look by itself, so less of the
-        # photo needs repainting: 0.68 kept the face and turned it glossy,
-        # while 0.74 with the LoRA lost the face again.
-        base -= 0.06
-    return float(np.clip(base + (vinyl_strength * 0.16), 0.60, 0.78))
-
-
-def controlnet_scale(puffiness: float) -> float:
-    """How closely the depth map's shape is followed; puffier toys follow it loosely."""
-    return float(np.clip(0.78 - (puffiness * 0.25), 0.45, 0.80))
-
-
-def depth_blur_radius(puffiness: float) -> float:
-    # The blur is what makes the result read as inflated: a sharp depth map
-    # makes SDXL paint the real animal again. It also softens the face, which
-    # is why Puffiness and Vinyl Strength are separate: a small subject keeps
-    # its beak and eyes at low Puffiness while Vinyl Strength keeps the gloss.
-    return 1.5 + (puffiness * 7.5)
+class CachedMorphLayers:
+    orig_size: Tuple[int, int]
+    work_img: Image.Image
+    morphed_studio: Image.Image
+    final_alpha: Optional[Image.Image]
+    vinyl_style: str
+    source_img: Optional[Image.Image] = None       # the full-resolution photo
+    morphed_upscaled: Optional[Image.Image] = None  # filled by export_image(upscale=True)
+    output_size: str = OUTPUT_SIZE_ORIGINAL
+    edge_softness: float = 1.0  # final_alpha is kept sharp; this blur is applied when compositing
 
 
 def list_devices() -> List[Tuple[str, str]]:
@@ -207,130 +86,6 @@ def resolve_device(device: str) -> str:
     return device if device in available else DEVICE_CPU
 
 
-class MorphCancelled(Exception):
-    """Raised by InflatoEngine.morph when its cancel event is set."""
-
-
-@dataclass
-class LoraInfo:
-    family: Optional[str]                  # FAMILY_SDXL, FAMILY_SD15, or None if unusable
-    problem: Optional[str] = None          # why it can't be used, when family is None
-    tags: List[str] = field(default_factory=list)       # trigger + default-on tags
-    trigger: List[str] = field(default_factory=list)    # always in the prompt
-    available: List[str] = field(default_factory=list)  # tags offered as toggles
-
-
-def _read_safetensors_header(path: str) -> Tuple[dict, List[str]]:
-    from safetensors import safe_open
-
-    with safe_open(path, framework="pt") as f:
-        return f.metadata() or {}, list(f.keys())
-
-
-def inspect_lora(path: str) -> LoraInfo:
-    """Works out which model family a LoRA is for, and which tags trigger it.
-
-    Reads only the safetensors header (metadata and tensor names), so it is
-    instant and loads no weights. When the file gives no clear answer it is
-    treated as SDXL; a wrong guess still fails with an error when loaded.
-    """
-    try:
-        metadata, keys = _read_safetensors_header(path)
-    except Exception:
-        return LoraInfo(None, "Not a readable .safetensors LoRA file.")
-
-    base = metadata.get("ss_base_model_version", "").lower()
-    arch = metadata.get("modelspec.architecture", "").lower()
-    unsupported = None
-    family = FAMILY_SDXL
-    if base.startswith("sd_v1") or arch.startswith("stable-diffusion-v1"):
-        family = FAMILY_SD15
-    elif base.startswith("sd_v2") or arch.startswith("stable-diffusion-v2"):
-        unsupported = "Stable Diffusion 2"
-    elif "flux" in base or "flux" in arch or any("double_blocks" in k for k in keys):
-        unsupported = "Flux"
-    elif "sd3" in base or arch.startswith("stable-diffusion-v3"):
-        unsupported = "Stable Diffusion 3"
-    elif not base and not arch:
-        # No metadata: SDXL LoRAs in kohya format train two text encoders
-        # (lora_te1_/lora_te2_); SD 1.x ones have a single lora_te_.
-        has_single_te = any(k.startswith("lora_te_") for k in keys)
-        has_dual_te = any(k.startswith(("lora_te1_", "lora_te2_")) for k in keys)
-        if has_single_te and not has_dual_te:
-            family = FAMILY_SD15
-
-    if unsupported:
-        return LoraInfo(
-            None,
-            f"This LoRA was made for {unsupported}, which Vinyl-Morph can't run. Choose one "
-            "whose base model is SDXL 1.0, Pony, Illustrious, NoobAI or SD 1.5.",
-        )
-    trigger, defaults, available = _lora_prompt_tags(metadata)
-    return LoraInfo(family, tags=trigger + defaults, trigger=trigger, available=available)
-
-
-def _lora_prompt_tags(metadata: dict) -> Tuple[List[str], List[str], List[str]]:
-    """Returns (trigger, default-on tags, tags offered as toggles) for a LoRA."""
-    trigger: List[str] = []
-    phrase = metadata.get("modelspec.trigger_phrase", "").strip()
-    if not phrase:
-        match = re.search(r"trigger(?: word)?s?\s*[:=]\s*([^\n]+)",
-                          metadata.get("ss_training_comment", ""), re.IGNORECASE)
-        phrase = match.group(1).strip() if match else ""
-    if phrase:
-        trigger = [t.strip() for t in phrase.split(",") if t.strip()]
-
-    trained: set = set()
-    try:
-        for dataset in json.loads(metadata.get("ss_tag_frequency", "{}")).values():
-            trained.update(t.strip().lower() for t in dataset)
-    except (ValueError, AttributeError):
-        pass
-    trained.discard("")  # some files record a single empty tag
-    if trained:
-        defaults = [t for t in LORA_MATERIAL_TAGS if t in trained and t not in trigger]
-        available = [t for t in SAFE_TOGGLE_TAGS if t in trained and t not in trigger]
-        for t in defaults:  # default-on tags are always offered too
-            if t not in available:
-                available.append(t)
-    elif trigger:
-        defaults, available = [], []
-    else:
-        defaults, available = list(DEFAULT_LORA_TAGS), list(DEFAULT_LORA_AVAILABLE)
-    return trigger, defaults, available
-
-
-def check_lora_compatibility(path: str) -> Optional[str]:
-    """Returns why a LoRA file can't be used, or None if it can."""
-    return inspect_lora(path).problem
-
-
-def check_sd15_checkpoint(path: str) -> Optional[str]:
-    """Returns why a file isn't a usable SD 1.5 base checkpoint, or None if it is."""
-    try:
-        metadata, keys = _read_safetensors_header(path)
-    except Exception:
-        return "Not a readable .safetensors checkpoint."
-    if any(k.startswith("lora_") or ".lora_" in k for k in keys[:50]):
-        return "This is a LoRA, not a base checkpoint. Load it with the LoRA button."
-    if any(k.startswith("conditioner.embedders.1") for k in keys):
-        return "This is an SDXL checkpoint. The SD 1.5 base must be an SD 1.5 model."
-    if not any(k.startswith("cond_stage_model.transformer") for k in keys):
-        return "This doesn't look like an SD 1.5 checkpoint (no CLIP text encoder found)."
-    return None
-
-
-@dataclass
-class CachedMorphLayers:
-    orig_size: Tuple[int, int]
-    work_img: Image.Image
-    morphed_studio: Image.Image
-    final_alpha: Optional[Image.Image]  # the cut-out before its edge is softened
-    vinyl_style: str
-    output_size: str = OUTPUT_SIZE_ORIGINAL
-    edge_softness: float = 1.0
-
-
 class InflatoEngine:
     def __init__(self, device: str = DEVICE_AUTO, low_memory: bool = False):
         self.device_choice = device
@@ -345,6 +100,7 @@ class InflatoEngine:
         self._sd15_base_loaded: Optional[str] = None
         self._loaded_lora: Optional[str] = None
         self._cache: Optional[CachedMorphLayers] = None
+        self._upscaler: Optional[Upscaler] = None
 
     @property
     def is_gpu(self) -> bool:
@@ -386,6 +142,9 @@ class InflatoEngine:
         self.family = None
         self._sd15_base_loaded = None
         self._loaded_lora = None
+        if self._upscaler is not None:
+            self._upscaler.unload()
+            self._upscaler = None
         gc.collect()
         if was_gpu:
             torch.cuda.empty_cache()
@@ -498,7 +257,9 @@ class InflatoEngine:
         # doesn't). Without a memory-efficient attention kernel (experimental
         # on ROCm) a 768 px image builds multi-GB score matrices and runs out
         # of memory, so compute attention in slices and decode the VAE in tiles.
-        self.pipe.enable_attention_slicing()
+        # "max" slices one attention head at a time: the detail pass renders
+        # SD 1.5 at 1.5x, where even 4 heads at once need ~3.5 GB.
+        self.pipe.enable_attention_slicing("max")
         self.pipe.vae.enable_tiling()
         self._place_pipeline()
 
@@ -647,30 +408,6 @@ class InflatoEngine:
             return Image.composite(stylized, studio_bg, soft_mask)
         return stylized
 
-    @staticmethod
-    def _rgb_to_color_name(rgb: Tuple[int, int, int]) -> str:
-        r, g, b = rgb
-        if max(rgb) - min(rgb) < 28:
-            return "crystal-clear colorless" if max(rgb) > 190 else "smoky gray"
-        palette = [
-            ((255, 60, 60), "cherry red"),
-            ((255, 145, 35), "tangerine orange"),
-            ((255, 225, 55), "sunny yellow"),
-            ((65, 215, 95), "lime green"),
-            ((0, 185, 255), "aqua cyan-blue"),
-            ((45, 95, 255), "cobalt blue"),
-            ((175, 75, 255), "violet purple"),
-            ((255, 95, 195), "bubblegum pink"),
-        ]
-        best_name = "vibrant tinted"
-        best_dist = float("inf")
-        for prgb, name in palette:
-            dist = (r - prgb[0]) ** 2 + (g - prgb[1]) ** 2 + (b - prgb[2]) ** 2
-            if dist < best_dist:
-                best_dist = dist
-                best_name = name
-        return best_name
-
     def _estimate_puffed_depth(
         self,
         subject_on_studio: Image.Image,
@@ -753,128 +490,6 @@ class InflatoEngine:
         overlay = overlay.filter(ImageFilter.GaussianBlur(radius=0.8))
         return Image.alpha_composite(base, overlay).convert("RGB")
 
-    def _build_prompts(
-        self, p: MorphParams, family: str = FAMILY_SDXL, lora_tags: Optional[List[str]] = None
-    ) -> Tuple[str, Optional[str], str]:
-        """Returns (prompt, prompt_2, negative_prompt); prompt_2 is None for SD 1.5.
-
-        SDXL has two text encoders and each reads only 77 CLIP tokens, so the
-        description is split: `prompt` (CLIP ViT-L) says what the object is and
-        keeps the subject's identity; `prompt_2` (OpenCLIP bigG) carries the
-        material, inflation, seam and valve details. Keep each under 77 tokens.
-        """
-        color_label = self._rgb_to_color_name(p.tint_rgb)
-        subject = p.subject.strip() or "animal or person from the photo"
-
-        if p.vinyl_style == "translucent":
-            color_word = f"clear {color_label}-tinted"
-            material_desc = (
-                f"transparent {color_label} tinted beach-ball vinyl, see-through hollow walls, "
-                f"refractions, mirror-gloss highlights"
-            )
-        elif p.vinyl_style == "tinted":
-            color_word = color_label
-            gloss = "mirror-gloss wet-look" if p.gloss > 0.65 else "smooth semi-gloss"
-            material_desc = f"{gloss} {color_label} PVC vinyl, crisp specular reflections"
-        elif p.vinyl_style == "glitter":
-            color_word = f"{color_label} glitter"
-            material_desc = (
-                f"{color_label} glitter vinyl with embedded holographic sparkle flakes, "
-                f"glossy clear coat"
-            )
-        elif p.vinyl_style == "metallic":
-            color_word = f"metallic {color_label}"
-            material_desc = (
-                f"chrome-like metallic {color_label} foil vinyl, mirror reflections, "
-                f"high-shine balloon finish"
-            )
-        elif p.vinyl_style == "beachball":
-            color_word = "red, yellow, blue and white striped"
-            material_desc = (
-                "classic beach-ball vinyl with bold red, yellow, blue and white panels, "
-                "glossy highlights"
-            )
-        else:
-            color_word = "glossy"
-            material_desc = (
-                "mirror-gloss wet-look PVC vinyl, sharp specular reflections"
-                if p.gloss > 0.65
-                else "semi-gloss smooth PVC vinyl, soft sheen"
-                if p.gloss > 0.3
-                else "satin-finish PVC vinyl"
-            )
-
-        inflation_desc = (
-            "taut over-inflated puffy chambers, plump rounded limbs"
-            if p.inflation > 0.65
-            else "inflated hollow pool toy proportions, rounded tubular limbs"
-            if p.inflation > 0.35
-            else "lightly inflated soft pool float"
-        )
-
-        seam_desc = (
-            "raised heat-welded pinch seams along the outline"
-            if p.seam_prominence > 0.65
-            else "visible welded seams between vinyl panels"
-            if p.seam_prominence > 0.3
-            else "subtle flush seams"
-        )
-
-        prompt = (
-            f"studio photo of an inflatable {color_word} vinyl pool toy shaped like a {subject}, "
-            f"same pose and face, printed cartoon eyes and nose, clear plastic air valve, "
-            f"dark studio backdrop"
-        )
-        if lora_tags:
-            # The LoRA's trigger and material/face tags (see _lora_prompt_tags).
-            tags = list(lora_tags)
-            if p.vinyl_style == "translucent":
-                tags.append("translucent body")
-            prompt = f"{', '.join(tags)}, {prompt}"
-        prompt_2: Optional[str] = (
-            f"{material_desc}, {inflation_desc}, {seam_desc}, small clear plastic inflation "
-            f"valve with stopper plug, product photography, rim lighting"
-        )
-        if family == FAMILY_SD15:
-            # SD 1.5 has a single 77-token text encoder, so this is a shorter
-            # prompt: the core description plus the first material phrase.
-            prompt = (
-                f"inflatable {color_word} vinyl pool toy shaped like a {subject}, same pose "
-                f"and face, printed cartoon eyes, clear plastic air valve, "
-                f"{material_desc.split(',')[0]}"
-            )
-            if lora_tags:
-                prompt = f"{', '.join(tags)}, {prompt}"
-            prompt_2 = None
-
-        negative_prompt = (
-            "nipples, breasts, ass, bulge, crotch, nude, navel, "
-            "handlebars, safety label, lock symbol, "
-            "vinyl record, real fur, hair strands, skin texture, "
-            "plushie, stuffed animal, faceless, blob, shapeless, "
-            "cluttered background, metallic, blurry, deformed, watermark, text"
-        )
-        if p.vinyl_style == "metallic":
-            negative_prompt = negative_prompt.replace("metallic, ", "")
-        if lora_tags and "faceless" in lora_tags:
-            negative_prompt = negative_prompt.replace("faceless, ", "")
-        return prompt, prompt_2, negative_prompt
-
-    def _fit_prompts(
-        self, p: MorphParams, family: str, lora_tags: List[str], keep: int
-    ) -> Tuple[str, Optional[str], str]:
-        """Builds the prompts, dropping trailing LoRA tags until `prompt` fits in
-        CLIP's 77 tokens. The first `keep` tags (the trigger) are never dropped."""
-        tags = list(lora_tags)
-        tokenizer = getattr(self.pipe, "tokenizer", None)
-        while True:
-            built = self._build_prompts(p, family, tags or None)
-            if tokenizer is None or len(tags) <= keep:
-                return built
-            if len(tokenizer(built[0]).input_ids) <= CLIP_MAX_TOKENS:
-                return built
-            tags.pop()
-
     def get_cache(self) -> Optional[CachedMorphLayers]:
         return self._cache
 
@@ -903,6 +518,15 @@ class InflatoEngine:
         translucent_f = mask_f * np.clip(0.56 + 0.38 * rim_f + specular_boost, 0.0, 1.0)
         return Image.fromarray((translucent_f * 255.0).astype(np.uint8), mode="L")
 
+    @staticmethod
+    def _soft_alpha(c: CachedMorphLayers) -> Optional[Image.Image]:
+        """The cut-out with its edge softened by the chosen edge softness."""
+        if c.final_alpha is None:
+            return None
+        if c.edge_softness <= 0:
+            return c.final_alpha
+        return c.final_alpha.filter(ImageFilter.GaussianBlur(radius=c.edge_softness))
+
     def recomposite_cached(
         self,
         bg_mode: str,
@@ -927,13 +551,10 @@ class InflatoEngine:
                 return img
             return img.resize(out_size, Image.Resampling.LANCZOS)
 
-        if c.final_alpha is None:
+        solid_alpha = self._soft_alpha(c)
+        if solid_alpha is None:
             return finish(c.morphed_studio)
 
-        solid_alpha = (
-            c.final_alpha.filter(ImageFilter.GaussianBlur(radius=c.edge_softness))
-            if c.edge_softness > 0 else c.final_alpha
-        )
         effective_alpha = (
             self._build_translucent_alpha(c.morphed_studio, solid_alpha)
             if c.vinyl_style == "translucent" and bg_mode in ("original", "transparent")
@@ -995,7 +616,7 @@ class InflatoEngine:
         studio_bg = Image.new("RGB", (target_w, target_h), (38, 40, 44))
 
         if params.isolate_subject and params.subject_mask is not None:
-            # A mask the user touched up replaces rembg's.
+            # A mask the user painted replaces rembg's.
             subject_mask = params.subject_mask.convert("L").resize(
                 (target_w, target_h), Image.Resampling.BILINEAR
             )
@@ -1040,12 +661,14 @@ class InflatoEngine:
         )
 
         if lora_info is None:
-            prompt, prompt_2, neg_prompt = self._build_prompts(params, family, None)
+            prompt, prompt_2, neg_prompt = build_prompts(params, family, None)
         else:
             chosen = lora_info.tags[len(lora_info.trigger):] if params.lora_tags is None \
                 else [t for t in params.lora_tags if t not in lora_info.trigger]
-            prompt, prompt_2, neg_prompt = self._fit_prompts(
-                params, family, lora_info.trigger + chosen, keep=len(lora_info.trigger)
+            tokenizer = getattr(self.pipe, "tokenizer", None)
+            prompt, prompt_2, neg_prompt = fit_prompts(
+                params, family, lora_info.trigger + chosen, keep=len(lora_info.trigger),
+                count_tokens=(lambda text: len(tokenizer(text).input_ids)) if tokenizer else None,
             )
 
         strength = morph_strength(
@@ -1074,22 +697,32 @@ class InflatoEngine:
 
         cross_attn_kwargs = {"scale": params.lora_scale} if self._loaded_lora else None
 
-        extra_prompt_kwargs = {"prompt_2": prompt_2} if prompt_2 is not None else {}
-        morphed_studio = self.pipe(
+        shared_kwargs = dict(
             prompt=prompt,
-            **extra_prompt_kwargs,
             negative_prompt=neg_prompt,
-            image=init_img,
-            control_image=depth_img,
-            strength=strength,
             controlnet_conditioning_scale=cn_scale,
             guidance_scale=8.0,
             num_inference_steps=total_steps,
-            generator=generator,
             cross_attention_kwargs=cross_attn_kwargs,
             callback_on_step_end=on_step_end,
+        )
+        if prompt_2 is not None:
+            shared_kwargs["prompt_2"] = prompt_2
+        morphed_studio = self.pipe(
+            image=init_img,
+            control_image=depth_img,
+            strength=strength,
+            generator=generator,
+            **shared_kwargs,
         ).images[0]
         check_cancel()
+
+        if params.detail_pass and not params.preview and subject_mask is not None:
+            morphed_studio = self._detail_pass(
+                morphed_studio, depth_img, subject_mask, params, family,
+                shared_kwargs, status_cb,
+            )
+            check_cancel()
 
         final_alpha: Optional[Image.Image] = None
         if params.isolate_subject and subject_mask is not None:
@@ -1107,8 +740,127 @@ class InflatoEngine:
             morphed_studio=morphed_studio,
             final_alpha=final_alpha,
             vinyl_style=params.vinyl_style,
+            source_img=source_img.convert("RGB"),
             output_size=params.output_size,
             edge_softness=max(0.0, float(params.edge_softness)),
         )
 
         return self.recomposite_cached(params.bg_mode)
+
+    def _detail_pass(
+        self,
+        morphed: Image.Image,
+        depth_img: Image.Image,
+        subject_mask: Image.Image,
+        params: MorphParams,
+        family: str,
+        shared_kwargs: dict,
+        status_cb: Optional[Callable[[str], None]],
+    ) -> Image.Image:
+        """Re-renders the subject's area at full model resolution and blends it
+        back, so faces and details get more pixels than the whole-frame pass.
+
+        Skipped when the subject already fills most of the frame, since zooming
+        in would gain little.
+        """
+        region = self._dilate_mask(subject_mask, params.inflation)
+        bbox = region.getbbox()
+        if bbox is None:
+            return morphed
+        x0, y0, x1, y1 = bbox
+        mx, my = int((x1 - x0) * 0.08), int((y1 - y0) * 0.08)
+        x0, y0 = max(0, x0 - mx), max(0, y0 - my)
+        x1, y1 = min(morphed.width, x1 + mx), min(morphed.height, y1 + my)
+        crop_w, crop_h = x1 - x0, y1 - y0
+        # Render the crop larger than the model's base size ("hires fix"):
+        # zooming only to the base size gains nothing when the subject fills
+        # most of the photo, as in a portrait. SD 1.5 uses attention slicing so
+        # 1.5x fits; SDXL is kept to 1.3x for memory.
+        side = int(768 * 1.5) if family == FAMILY_SD15 else int(1024 * 1.3)
+        tw, th = self._fit_dimensions(Image.new("L", (crop_w, crop_h)), side)
+        if tw / crop_w < 1.25:
+            if status_cb:
+                status_cb("Detail pass skipped: the subject already fills the frame.")
+            return morphed
+
+        if status_cb:
+            status_cb("Detail pass: refining the subject at full resolution...")
+        box = (x0, y0, x1, y1)
+        crop_img = morphed.crop(box).resize((tw, th), Image.Resampling.LANCZOS)
+        crop_depth = depth_img.crop(box).resize((tw, th), Image.Resampling.BICUBIC)
+        generator = None
+        if params.seed >= 0:
+            generator = torch.Generator(device="cpu").manual_seed(params.seed + 1)
+        try:
+            refined = self.pipe(
+                image=crop_img,
+                control_image=crop_depth,
+                strength=0.35,  # keep the composition; add detail
+                generator=generator,
+                **shared_kwargs,
+            ).images[0]
+        except torch.OutOfMemoryError:
+            # Not enough GPU memory for the larger render (e.g. another app is
+            # holding models): keep the normal result instead of failing.
+            gc.collect()
+            if self.is_gpu:
+                torch.cuda.empty_cache()
+            if status_cb:
+                status_cb("Detail pass skipped: not enough GPU memory. Kept the normal result.")
+            return morphed
+        refined = refined.resize((crop_w, crop_h), Image.Resampling.LANCZOS)
+        feather = region.crop(box).filter(ImageFilter.GaussianBlur(radius=max(2, crop_w // 80)))
+        out = morphed.copy()
+        out.paste(refined, (x0, y0), feather)
+        return out
+
+    def export_image(
+        self,
+        bg_mode: str,
+        upscale: bool,
+        status_cb: Optional[Callable[[str], None]] = None,
+    ) -> Optional[Image.Image]:
+        """The selected result at the photo's full size, for saving.
+
+        With `upscale`, the morph is enlarged 4x with Real-ESRGAN first and
+        composited over the full-resolution original photo, instead of
+        stretching the model-sized image. The upscaled morph is cached.
+        """
+        c = self._cache
+        if c is None:
+            return None
+        if not upscale or c.source_img is None:
+            return self.recomposite_cached(bg_mode)
+        if max(c.orig_size) <= max(c.morphed_studio.size) * 1.3:
+            return self.recomposite_cached(bg_mode)  # photo is small: nothing to gain
+
+        if c.morphed_upscaled is None:
+            if self._upscaler is None:
+                self._upscaler = Upscaler(self.device, self.dtype)
+            if status_cb:
+                status_cb("Upscaling 4x with Real-ESRGAN...")
+            c.morphed_upscaled = self._upscaler.upscale(
+                c.morphed_studio, notify=status_cb or (lambda _m: None)
+            )
+
+        size = c.orig_size
+        morphed = c.morphed_upscaled.resize(size, Image.Resampling.LANCZOS)
+        solid_alpha = self._soft_alpha(c)
+        if solid_alpha is None:
+            return morphed
+        alpha_src = (
+            self._build_translucent_alpha(c.morphed_studio, solid_alpha)
+            if c.vinyl_style == "translucent" and bg_mode in ("original", "transparent")
+            else solid_alpha
+        )
+        alpha = alpha_src.resize(size, Image.Resampling.LANCZOS)
+        if bg_mode == "original":
+            blur = 2.5 * size[0] / c.morphed_studio.width
+            bg = c.source_img.filter(ImageFilter.GaussianBlur(radius=blur))
+            return Image.composite(morphed, bg, alpha)
+        if bg_mode == "studio":
+            studio_alpha = solid_alpha.resize(size, Image.Resampling.LANCZOS)
+            return Image.composite(morphed, Image.new("RGB", size, (34, 36, 40)), studio_alpha)
+        rgba = morphed.convert("RGBA")
+        rgba.putalpha(alpha)
+        return rgba

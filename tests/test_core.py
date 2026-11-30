@@ -1,0 +1,182 @@
+"""Tests for core.py: LoRA/checkpoint inspection and prompt building.
+
+core.py imports only the standard library, so these run without a GPU,
+PyTorch or diffusers (and in CI).
+"""
+import itertools
+import json
+
+import pytest
+
+import core
+from conftest import SD15_KEYS, SDXL_KEYS, write_safetensors
+
+BODY_TAGS = ["big breasts", "huge ass", "nipples", "spherical bulge"]
+
+
+# --------------------------------------------------------------- headers
+
+def test_read_header_returns_metadata_and_names(make_lora):
+    path = make_lora(["a", "b"], {"ss_base_model_version": "sdxl_1.0"})
+    metadata, names = core.read_safetensors_header(path)
+    assert metadata == {"ss_base_model_version": "sdxl_1.0"}
+    assert names == ["a", "b"]
+
+
+def test_read_header_rejects_non_safetensors(tmp_path):
+    bad = tmp_path / "bad.safetensors"
+    bad.write_bytes(b"not a safetensors file at all")
+    with pytest.raises(Exception):
+        core.read_safetensors_header(str(bad))
+
+
+# ------------------------------------------------------- LoRA family
+
+@pytest.mark.parametrize("metadata", [
+    {"ss_base_model_version": "sd_v1"},
+    {"modelspec.architecture": "stable-diffusion-v1/lora"},
+])
+def test_sd15_lora_detected_from_metadata(make_lora, metadata):
+    assert core.inspect_lora(make_lora(SD15_KEYS, metadata)).family == core.FAMILY_SD15
+
+
+def test_sd15_lora_detected_from_tensor_names_without_metadata(make_lora):
+    assert core.inspect_lora(make_lora(SD15_KEYS)).family == core.FAMILY_SD15
+
+
+def test_sdxl_lora_detected(make_lora):
+    info = core.inspect_lora(make_lora(SDXL_KEYS, {"ss_base_model_version": "sdxl_1.0"}))
+    assert info.family == core.FAMILY_SDXL and info.problem is None
+
+
+@pytest.mark.parametrize("metadata,keys,name", [
+    ({"ss_base_model_version": "sd_v2"}, SD15_KEYS, "Stable Diffusion 2"),
+    ({"modelspec.architecture": "flux-1-dev/lora"}, ["x"], "Flux"),
+    ({}, ["lora_unet_double_blocks_0_img_attn_proj.lora_down.weight"], "Flux"),
+    ({"ss_base_model_version": "sd3"}, ["x"], "Stable Diffusion 3"),
+])
+def test_unsupported_families_are_refused_by_name(make_lora, metadata, keys, name):
+    info = core.inspect_lora(make_lora(keys, metadata))
+    assert info.family is None
+    assert name in info.problem
+    assert core.check_lora_compatibility(make_lora(keys, metadata)) == info.problem
+
+
+def test_unreadable_lora_is_refused(tmp_path):
+    bad = tmp_path / "x.safetensors"
+    bad.write_text("nope")
+    assert core.inspect_lora(str(bad)).problem == "Not a readable .safetensors LoRA file."
+
+
+# ------------------------------------------------------------- LoRA tags
+
+def _tag_frequency(tags):
+    return json.dumps({"dataset": {t: 5 for t in tags}})
+
+
+def test_trigger_read_from_training_comment(make_lora):
+    info = core.inspect_lora(make_lora(SD15_KEYS, {
+        "ss_base_model_version": "sd_v1", "ss_training_comment": "trigger: plinflatable",
+        "ss_tag_frequency": _tag_frequency(["plinflatable", "glossy"]),
+    }))
+    assert info.trigger == ["plinflatable"]
+    assert info.tags[0] == "plinflatable"
+
+
+def test_trigger_read_from_modelspec(make_lora):
+    info = core.inspect_lora(make_lora(SDXL_KEYS, {"modelspec.trigger_phrase": "toyA, toyB"}))
+    assert info.trigger == ["toyA", "toyB"]
+
+
+def test_only_safe_tags_are_offered(make_lora):
+    trained = ["glossy", "matte", "valve on belly", "beach", "side view"] + BODY_TAGS
+    info = core.inspect_lora(make_lora(SD15_KEYS, {
+        "ss_base_model_version": "sd_v1", "ss_tag_frequency": _tag_frequency(trained),
+    }))
+    assert {"glossy", "matte", "valve on belly"} <= set(info.available)
+    for tag in BODY_TAGS + ["beach", "side view"]:
+        assert tag not in info.available
+        assert tag not in info.tags
+    assert set(info.available) <= set(core.SAFE_TOGGLE_TAGS) | set(core.LORA_MATERIAL_TAGS)
+
+
+def test_lora_without_tags_gets_pooltoy_defaults(make_lora):
+    # Pool Toys v2 records a tag frequency holding one empty tag.
+    info = core.inspect_lora(make_lora(SDXL_KEYS, {"ss_tag_frequency": _tag_frequency([""])}))
+    assert info.tags == core.DEFAULT_LORA_TAGS
+    assert info.available == core.DEFAULT_LORA_AVAILABLE
+
+
+# ------------------------------------------------------------ checkpoints
+
+def test_checkpoint_check_spots_loras_sdxl_and_accepts_sd15(tmp_path):
+    lora = write_safetensors(tmp_path / "l.safetensors", SD15_KEYS)
+    sdxl = write_safetensors(tmp_path / "x.safetensors", ["conditioner.embedders.1.model.ln_final.weight"])
+    sd15 = write_safetensors(tmp_path / "s.safetensors",
+                             ["cond_stage_model.transformer.text_model.final_layer_norm.weight"])
+    other = write_safetensors(tmp_path / "o.safetensors", ["model.diffusion_model.out.0.weight"])
+    assert "LoRA" in core.check_sd15_checkpoint(lora)
+    assert "SDXL" in core.check_sd15_checkpoint(sdxl)
+    assert core.check_sd15_checkpoint(sd15) is None
+    assert core.check_sd15_checkpoint(other) is not None
+
+
+# ----------------------------------------------------------------- prompts
+
+STYLES = ["natural", "tinted", "translucent", "glitter", "metallic", "beachball"]
+
+
+def test_sd15_has_a_single_prompt():
+    prompt, prompt_2, _neg = core.build_prompts(core.MorphParams(), core.FAMILY_SD15, ["plinflatable"])
+    assert prompt_2 is None
+    assert prompt.startswith("plinflatable, ")
+
+
+def test_sdxl_splits_across_two_encoders():
+    prompt, prompt_2, _neg = core.build_prompts(core.MorphParams(), core.FAMILY_SDXL, None)
+    assert prompt_2 and "valve" in prompt_2
+
+
+def test_body_tags_always_in_negative_prompt():
+    for style in STYLES:
+        _p, _p2, neg = core.build_prompts(core.MorphParams(vinyl_style=style), core.FAMILY_SDXL, None)
+        for tag in ("nipples", "breasts", "bulge", "crotch"):
+            assert tag in neg
+
+
+def test_metallic_and_faceless_lift_their_negatives():
+    _p, _p2, neg = core.build_prompts(core.MorphParams(vinyl_style="metallic"), core.FAMILY_SDXL, None)
+    assert "metallic" not in neg
+    _p, _p2, neg = core.build_prompts(core.MorphParams(), core.FAMILY_SDXL, ["faceless"])
+    assert "faceless" not in neg
+
+
+def test_subject_is_used():
+    prompt, _p2, _neg = core.build_prompts(core.MorphParams(subject="tabby cat"), core.FAMILY_SD15, None)
+    assert "tabby cat" in prompt
+
+
+def test_fit_prompts_drops_trailing_tags_but_keeps_trigger():
+    words = lambda text: len(text.split())  # a stand-in tokenizer
+    tags = ["trigger"] + [f"tag{i}" for i in range(80)]
+    prompt, _p2, _neg = core.fit_prompts(core.MorphParams(), core.FAMILY_SD15, tags, keep=1,
+                                         count_tokens=words)
+    assert prompt.startswith("trigger, ")
+    assert words(prompt) <= core.CLIP_MAX_TOKENS
+    assert "tag79" not in prompt
+
+
+def test_every_prompt_fits_in_77_clip_tokens(clip_token_count):
+    every_safe_tag = ["plinflatable"] + core.SAFE_TOGGLE_TAGS
+    for family, style, gloss, inflation, seam, subject in itertools.product(
+        [core.FAMILY_SDXL, core.FAMILY_SD15], STYLES, [0.2, 0.9], [0.2, 0.5, 0.9],
+        [0.2, 0.9], ["", "fluffy white golden retriever puppy"],
+    ):
+        params = core.MorphParams(vinyl_style=style, gloss=gloss, inflation=inflation,
+                                  seam_prominence=seam, subject=subject, tint_rgb=(255, 95, 195))
+        prompt, prompt_2, neg = core.fit_prompts(params, family, every_safe_tag, keep=1,
+                                                 count_tokens=clip_token_count)
+        assert clip_token_count(prompt) <= core.CLIP_MAX_TOKENS, prompt
+        assert clip_token_count(neg) <= core.CLIP_MAX_TOKENS
+        if prompt_2 is not None:
+            assert clip_token_count(prompt_2) <= core.CLIP_MAX_TOKENS

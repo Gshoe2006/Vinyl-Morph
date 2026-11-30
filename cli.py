@@ -2,12 +2,13 @@
 """Command-line Vinyl-Morph: morph a photo (or a folder of photos) without the GUI.
 
 Examples:
-    python3 cli.py robin.jpg --subject robin --preset small_animal --seed 42
+    python3 cli.py robin.jpg --subject robin --subject-type small_animal --seed 42
     python3 cli.py photos/ --quality fast --background transparent
     python3 cli.py cat.jpg --from-png earlier_result.png   # reuse a result's settings
 """
 import argparse
 import dataclasses
+import json
 import os
 import sys
 import time
@@ -44,7 +45,7 @@ def _valve(value: str):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from backend import OUTPUT_SIZE_GENERATION, OUTPUT_SIZE_ORIGINAL, QUALITY_STEPS, SUBJECT_PRESETS
+    from core import OUTPUT_SIZE_GENERATION, OUTPUT_SIZE_ORIGINAL, QUALITY_STEPS, SUBJECT_TYPES
 
     p = argparse.ArgumentParser(
         prog="vinyl-morph-cli",
@@ -58,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="start from the settings saved in an earlier Vinyl-Morph result")
 
     look = p.add_argument_group("look")
-    look.add_argument("--preset", choices=sorted(SUBJECT_PRESETS),
+    look.add_argument("--subject-type", choices=sorted(SUBJECT_TYPES),
                       help="set Puffiness and Vinyl Strength for a kind of subject")
     look.add_argument("--puffiness", type=_unit, help="0-1: depth blur and silhouette spread")
     look.add_argument("--vinyl-strength", type=_unit, help="0-1: how much of the photo is repainted")
@@ -91,21 +92,42 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def params_from_args(args, base_metadata: Optional[dict] = None):
-    from backend import MorphParams, QUALITY_STEPS, SUBJECT_PRESETS
+def read_png_settings(path: str) -> Optional[dict]:
+    """The settings a Vinyl-Morph result PNG (from the app or this tool) was made with."""
+    from PIL import Image
 
-    params = MorphParams()
-    if base_metadata:
-        known = {f.name for f in dataclasses.fields(MorphParams)} - {"subject_mask", "preview"}
-        values = {k: v for k, v in base_metadata.items() if k in known}
-        for key in ("valve_xy", "tint_rgb"):
-            if key in values:
-                values[key] = tuple(values[key])
-        params = dataclasses.replace(params, **values)
+    from core import PNG_SETTINGS_KEY
+
+    try:
+        with Image.open(path) as img:
+            raw = img.info.get(PNG_SETTINGS_KEY)
+        settings = json.loads(raw) if raw else None
+    except (OSError, ValueError):
+        return None
+    return settings if isinstance(settings, dict) else None
+
+
+def save_png_with_settings(img, path: str, params, source_path: Optional[str]):
+    """Saves a result PNG with its settings, in the same format the app writes."""
+    from PIL.PngImagePlugin import PngInfo
+
+    from core import PNG_SETTINGS_KEY, params_to_settings
+
+    info = PngInfo()
+    info.add_text(PNG_SETTINGS_KEY, json.dumps(
+        dict(params_to_settings(params), source_path=os.path.abspath(source_path) if source_path else None)
+    ))
+    img.save(path, format="PNG", pnginfo=info)
+
+
+def params_from_args(args, base_settings: Optional[dict] = None):
+    from core import QUALITY_STEPS, SUBJECT_TYPES, MorphParams, settings_to_params
+
+    params = settings_to_params(base_settings) if base_settings else MorphParams()
 
     changes = {}
-    if args.preset:
-        changes["inflation"], changes["vinyl_strength"] = SUBJECT_PRESETS[args.preset]
+    if args.subject_type:
+        changes["inflation"], changes["vinyl_strength"] = SUBJECT_TYPES[args.subject_type]
     for arg, field_name in (
         ("puffiness", "inflation"), ("vinyl_strength", "vinyl_strength"), ("gloss", "gloss"),
         ("seams", "seam_prominence"), ("finish", "vinyl_style"), ("tint", "tint_rgb"),
@@ -148,11 +170,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    from backend import (
-        InflatoEngine, MorphCancelled, list_devices, read_png_metadata, save_png_with_metadata,
-    )
-
     if args.list_devices:
+        from backend import list_devices
+
         for key, label in list_devices():
             print(f"{key:10} {label}")
         return 0
@@ -161,14 +181,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not os.path.exists(args.input):
         parser.error(f"not found: {args.input}")
 
-    base_metadata = None
+    base_settings = None
     if args.from_png:
-        base_metadata = read_png_metadata(args.from_png)
-        if base_metadata is None:
+        base_settings = read_png_settings(args.from_png)
+        if base_settings is None:
             parser.error(f"{args.from_png} has no saved Vinyl-Morph settings")
 
     try:
-        params = params_from_args(args, base_metadata)
+        params = params_from_args(args, base_settings)
     except (TypeError, ValueError) as exc:
         parser.error(f"bad settings: {exc}")
     photos = collect_photos(args.input)
@@ -179,6 +199,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         os.makedirs(args.output, exist_ok=True)
 
     from PIL import Image
+
+    from backend import InflatoEngine, MorphCancelled
 
     engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
     print(f"Device: {engine.device_label()}", flush=True)
@@ -200,7 +222,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"\n  failed: {exc}", file=sys.stderr, flush=True)
             continue
         out = output_path(photo, args.output, many)
-        save_png_with_metadata(result, out, params)
+        save_png_with_settings(result, out, params, photo)
         print(f"\n  saved {out} in {time.time() - start:.0f}s", flush=True)
     return 1 if failed else 0
 

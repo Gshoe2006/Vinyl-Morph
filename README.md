@@ -4,7 +4,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 
 ## Features
 - **100% Local Offline AI Pipeline:** Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
-- **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Inflation Level** so puffed vinyl seams aren't clipped.
+- **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.
 - **Interactive Valve Placement:** Toggle **Manual Valve** to click directly on the photo where you want the translucent PVC stem valve welded, or leave on **Auto** for smart torso/flank anchoring.
 - **3 Vinyl Finishes + Color Picker:**
   - *Natural Colors (Opaque PVC)*
@@ -19,13 +19,18 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it.
 - **More finishes:** Glitter Vinyl, Metallic Foil and Beach-Ball Stripes, alongside Natural, Tinted and Translucent.
 - **Remembers your settings** (sliders, finish, LoRA, tags, base model) in `~/.config/vinyl-morph/settings.json`.
-- **Puffiness and Vinyl Strength:** two sliders instead of one. Puffiness sets how rounded the toy is (lower keeps beaks, eyes and thin legs); Vinyl Strength sets how much of the photo is repainted as glossy vinyl. The defaults give the same result as the old Inflation slider.
-- **Presets:** *Small animal*, *Pet* and *Person* set both sliders in one step. *Small animal* comes from test runs on a robin photo; the other two are starting points.
-- **Edit Mask:** see the cut-out before morphing and paint parts in or out of it with a brush.
+- **Sharp exports:** Exports and batch results are upscaled 4× with Real-ESRGAN (64 MB, downloaded on first use) instead of stretched from the model's ~768–1024 px.
+- **Detail pass:** Optionally re-renders the subject at 1.3–1.5× resolution. It helps most when the subject is small in the photo, takes about 3–4× longer, and is skipped automatically if the GPU runs short of memory.
+- **Presets & History:** Save named groups of settings; step back to any result from the current session.
+- **Exports that remember:** Every exported PNG stores the settings and seed it was made with. Open or drop one back onto the app to restore them, along with its original photo when that file still exists.
+- **Before/After and Inflation GIF:** Export a side-by-side comparison, or an animation of the toy inflating and deflating (same seed, five inflation levels).
+- **Shortcuts:** Ctrl+O open, Ctrl+V paste a photo, Ctrl+Enter morph, Esc cancel, Ctrl+E export, Ctrl+, preferences.
+- **Puffiness and Vinyl Strength:** two sliders instead of one Inflation slider. Puffiness sets how rounded the toy is (lower keeps beaks, eyes and thin legs); Vinyl Strength sets how much of the photo is repainted as glossy vinyl. The defaults give the same result as the old slider.
+- **Subject Type:** *Small animal*, *Pet* and *Person* set both sliders in one step. *Small animal* comes from test runs on a robin photo; the other two are starting points.
+- **Edit Mask:** see the mask of what gets morphed before morphing, and paint parts in or out of it with a brush.
 - **Quick Preview:** four small, fast drafts with different seeds. Pick one and click **Morph!** to render it at full quality.
-- **Settings travel with your results:** exported and batch PNGs record the settings that made them. Open or drop one onto the app to restore those settings.
-- **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, keep results at the sharper **generation size**, and set the cut-out's **edge softness**.
-- **Command line:** morph photos or whole folders without the window (see below).
+- **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, keep on-screen results at the sharper **generation size**, and set the **edge softness** of the morphed toy.
+- **Command line:** morph photos or whole folders without the window; results carry the same settings as the app's exports (see below).
 
 ## Install on CachyOS / Arch Linux (recommended)
 
@@ -69,25 +74,25 @@ source .venv/bin/activate
 python3 app.py
 ```
 
+## Running the Tests
+
+```bash
+pip install pytest transformers
+python -m pytest
+```
+
+The tests cover LoRA and checkpoint detection, prompt building (every combination is checked against CLIP's 77-token limit), the upscaler's network layout and the install scripts. They need no GPU: the logic they test lives in `core.py`, which imports only the standard library. GitHub Actions runs them on every push (`.github/workflows/tests.yml`).
+
 ## Command Line
 
 ```bash
-./run.sh --cli robin.jpg --subject robin --preset small_animal --seed 42
+./run.sh --cli robin.jpg --subject robin --subject-type small_animal --seed 42
 ./run.sh --cli photos/ --quality fast --background transparent -o results/
 ./run.sh --cli cat.jpg --from-png earlier_result.png   # reuse a result's settings
 ./run.sh --cli --list-devices
 ```
 
 With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
-
-## Tests
-
-```bash
-.venv/bin/pip install -r requirements-dev.txt
-.venv/bin/python -m pytest
-```
-
-The tests check the settings logic, PNG metadata and the command line. They download no models.
 
 ## Hardware Notes
 - **Choosing a device:** Preferences lists the CPU and each GPU PyTorch can see. Automatic uses the first GPU, or the CPU if there is none.

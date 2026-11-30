@@ -19,6 +19,12 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it.
 - **More finishes:** Glitter Vinyl, Metallic Foil and Beach-Ball Stripes, alongside Natural, Tinted and Translucent.
 - **Remembers your settings** (sliders, finish, LoRA, tags, base model) in `~/.config/vinyl-morph/settings.json`.
+- **Sharp exports:** Exports and batch results are upscaled 4× with Real-ESRGAN (64 MB, downloaded on first use) instead of stretched from the model's ~768–1024 px.
+- **Detail pass:** Optionally re-renders the subject at 1.3–1.5× resolution. It helps most when the subject is small in the photo, takes about 3–4× longer, and is skipped automatically if the GPU runs short of memory.
+- **Presets & History:** Save named groups of settings; step back to any result from the current session.
+- **Exports that remember:** Every exported PNG stores the settings and seed it was made with. Open or drop one back onto the app to restore them, along with its original photo when that file still exists.
+- **Before/After and Inflation GIF:** Export a side-by-side comparison, or an animation of the toy inflating and deflating (same seed, five inflation levels).
+- **Shortcuts:** Ctrl+O open, Ctrl+V paste a photo, Ctrl+Enter morph, Esc cancel, Ctrl+E export.
 
 ## Install on CachyOS / Arch Linux (recommended)
 
@@ -61,6 +67,15 @@ The installer automatically:
 source .venv/bin/activate
 python3 app.py
 ```
+
+## Running the Tests
+
+```bash
+pip install pytest transformers
+python -m pytest
+```
+
+The tests cover LoRA and checkpoint detection, prompt building (every combination is checked against CLIP's 77-token limit), the upscaler's network layout and the install scripts. They need no GPU: the logic they test lives in `core.py`, which imports only the standard library. GitHub Actions runs them on every push (`.github/workflows/tests.yml`).
 
 ## Hardware Notes
 - **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, edit `backend.py` to use `self.pipe.enable_sequential_cpu_offload()`.

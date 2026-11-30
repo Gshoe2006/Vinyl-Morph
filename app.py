@@ -13,6 +13,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from backend import (
     FAMILY_SD15,
@@ -49,6 +50,10 @@ LORA_SCALE_MAX = 1.5
 BUSY_MESSAGE = "Wait for the current morph to finish, or cancel it."
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 THUMB_SIZE = 72
+HISTORY_MAX = 24
+GIF_INFLATION_LEVELS = [0.15, 0.35, 0.55, 0.75, 0.95]
+GIF_MAX_SIDE = 512
+PNG_SETTINGS_KEY = "vinyl-morph"  # PNG text chunk holding how a result was made
 
 CONFIG_DIR = os.path.join(
     os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "vinyl-morph"
@@ -70,6 +75,7 @@ class Variation:
     image: Image.Image
     cache: object  # backend.CachedMorphLayers
     seed: int
+    made_with: Optional[dict] = None  # settings, seed and photo path, for PNG metadata
 
 
 class InteractiveImageCanvas(Gtk.DrawingArea):
@@ -305,12 +311,19 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.lora_family: Optional[str] = None
         self.sd15_base_path: Optional[str] = None  # None = default Stable Diffusion 1.5
         self.lora_tag_choices: Dict[str, List[str]] = {}  # per LoRA file
+        self.source_path: Optional[str] = None
         self.variations: List[Variation] = []
         self.selected_variation = -1
+        self.history: List[Tuple[Variation, Optional[Image.Image]]] = []  # (result, its photo)
+        self._result_source: Optional[Image.Image] = None
+        self._shown_made_with: Optional[dict] = None  # how the result on screen was made
+        self._cancellable = False
+        self.presets: Dict[str, dict] = {}
         self.is_busy = False
         self.cancel_event: Optional[threading.Event] = None
 
         self._build_ui()
+        self._install_actions()
         self._load_settings()
         self.connect("close-request", self._on_close_request)
 
@@ -350,7 +363,14 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.sd15_clear_btn.set_visible(False)  # shown while a custom base is chosen
         header.pack_start(self.sd15_clear_btn)
 
-        self.save_btn = Gtk.Button(label="Export PNG")
+        export_menu = Gio.Menu()
+        export_menu.append("Export Before/After…", "win.export-before-after")
+        export_menu.append("Make Inflation GIF…", "win.export-gif")
+        self.save_btn = Adw.SplitButton(label="Export PNG")
+        self.save_btn.set_menu_model(export_menu)
+        self.save_btn.set_tooltip_text("Save the result (Ctrl+E)")
+        self.save_btn.set_dropdown_tooltip("More ways to export")
+        self.save_btn.add_css_class("raised")  # match the header's other text buttons
         self.save_btn.set_sensitive(False)
         self.save_btn.connect("clicked", self._on_save_clicked)
         header.pack_end(self.save_btn)
@@ -361,6 +381,32 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         )
         self.batch_btn.connect("clicked", self._on_batch_clicked)
         header.pack_end(self.batch_btn)
+
+        self.presets_btn = Gtk.MenuButton(label="Presets")
+        self.presets_btn.add_css_class("raised")
+        self.presets_btn.set_tooltip_text("Save and apply named groups of settings")
+        self.presets_popover = Gtk.Popover()
+        self.presets_popover.connect("show", lambda _p: self._rebuild_presets_list())
+        presets_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        presets_box.set_margin_top(10)
+        presets_box.set_margin_bottom(10)
+        presets_box.set_margin_start(10)
+        presets_box.set_margin_end(10)
+        save_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.preset_name_entry = Gtk.Entry()
+        self.preset_name_entry.set_placeholder_text("Preset name")
+        self.preset_name_entry.connect("activate", lambda _e: self._on_preset_save())
+        preset_save_btn = Gtk.Button(label="Save Current")
+        preset_save_btn.connect("clicked", lambda _b: self._on_preset_save())
+        save_row.append(self.preset_name_entry)
+        save_row.append(preset_save_btn)
+        presets_box.append(save_row)
+        presets_box.append(Gtk.Separator())
+        self.presets_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        presets_box.append(self.presets_list)
+        self.presets_popover.set_child(presets_box)
+        self.presets_btn.set_popover(self.presets_popover)
+        header.pack_end(self.presets_btn)
 
         root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         root_box.set_margin_top(12)
@@ -409,6 +455,22 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.compare_btn.set_sensitive(False)
         self.compare_btn.connect("toggled", self._on_compare_toggled)
         morph_title.set_end_widget(self.compare_btn)
+        self.history_btn = Gtk.MenuButton(label="History")
+        self.history_btn.set_tooltip_text("Results from this session")
+        self.history_btn.set_sensitive(False)
+        self.history_popover = Gtk.Popover()
+        self.history_flow = Gtk.FlowBox()
+        self.history_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.history_flow.set_max_children_per_line(6)
+        self.history_flow.set_column_spacing(6)
+        self.history_flow.set_row_spacing(6)
+        self.history_flow.set_margin_top(10)
+        self.history_flow.set_margin_bottom(10)
+        self.history_flow.set_margin_start(10)
+        self.history_flow.set_margin_end(10)
+        self.history_popover.set_child(self.history_flow)
+        self.history_btn.set_popover(self.history_popover)
+        morph_title.set_start_widget(self.history_btn)
         title_rows.add_widget(morph_title)
         right_col.append(morph_title)
 
@@ -502,11 +564,37 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.valve_switch = Gtk.Switch()
         self.valve_switch.set_valign(Gtk.Align.CENTER)
         self.valve_switch.connect("notify::active", self._on_valve_mode_toggled)
-        self.valve_hint = Gtk.Label(label="Auto")
+        valve_box.set_tooltip_text("Off: the valve is placed automatically. On: click the photo to place it.")
         valve_box.append(valve_lbl)
         valve_box.append(self.valve_switch)
-        valve_box.append(self.valve_hint)
         opts_row.append(valve_box)
+
+        upscale_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        upscale_box.set_valign(Gtk.Align.CENTER)
+        upscale_lbl = Gtk.Label(label="Upscale:")
+        self.upscale_switch = Gtk.Switch()
+        self.upscale_switch.set_valign(Gtk.Align.CENTER)
+        self.upscale_switch.set_active(True)
+        upscale_box.set_tooltip_text(
+            "Exports and batch results are enlarged 4× with Real-ESRGAN instead of "
+            "stretched (about 30 s extra per export)"
+        )
+        upscale_box.append(upscale_lbl)
+        upscale_box.append(self.upscale_switch)
+        opts_row.append(upscale_box)
+
+        detail_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        detail_box.set_valign(Gtk.Align.CENTER)
+        detail_lbl = Gtk.Label(label="Detail:")
+        self.detail_switch = Gtk.Switch()
+        self.detail_switch.set_valign(Gtk.Align.CENTER)
+        detail_box.set_tooltip_text(
+            "Detail pass: re-render the subject at higher resolution. Helps most when the "
+            "subject is small in the photo; takes about 3-4x longer per morph"
+        )
+        detail_box.append(detail_lbl)
+        detail_box.append(self.detail_switch)
+        opts_row.append(detail_box)
 
         gen_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
         rows_box.append(gen_row)
@@ -632,6 +720,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "lora_path": self.lora_path,
             "sd15_base_path": self.sd15_base_path,
             "lora_tag_choices": self.lora_tag_choices,
+            "upscale": self.upscale_switch.get_active(),
+            "detail_pass": self.detail_switch.get_active(),
         }
 
     def _save_settings(self):
@@ -639,7 +729,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             os.makedirs(CONFIG_DIR, exist_ok=True)
             tmp_path = SETTINGS_PATH + ".tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(self._settings_dict(), f, indent=2)
+                json.dump(dict(self._settings_dict(), presets=self.presets), f, indent=2)
             os.replace(tmp_path, SETTINGS_PATH)
         except OSError:
             pass  # settings are a convenience; never block the app over them
@@ -652,7 +742,18 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             return
         if not isinstance(s, dict):
             return
+        presets = s.get("presets")
+        if isinstance(presets, dict):
+            self.presets = {str(k): v for k, v in presets.items() if isinstance(v, dict)}
+        if self._apply_settings(s):
+            self.status_label.set_label(
+                f"Restored your last settings, including LoRA {os.path.basename(self.lora_path)}. "
+                "Load a photo to begin."
+            )
 
+    def _apply_settings(self, s: dict) -> bool:
+        """Applies a settings dict (saved settings, a preset or a PNG's metadata).
+        Returns True when it switched to a LoRA."""
         def restore(key, apply):
             if key in s:
                 try:
@@ -680,17 +781,18 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         restore("lora_tag_choices", lambda v: self.lora_tag_choices.update(
             {str(k): [str(t) for t in tags] for k, tags in dict(v).items()}
         ))
+        restore("upscale", lambda v: self.upscale_switch.set_active(bool(v)))
+        restore("detail_pass", lambda v: self.detail_switch.set_active(bool(v)))
 
         base = s.get("sd15_base_path")
         if isinstance(base, str) and os.path.isfile(base) and not check_sd15_checkpoint(base):
             self._apply_sd15_base(base, announce=False)
         lora = s.get("lora_path")
         if isinstance(lora, str) and os.path.isfile(lora):
-            self._apply_lora(lora, announce=False)
-            self.status_label.set_label(
-                f"Restored your last settings, including LoRA {os.path.basename(lora)}. "
-                "Load a photo to begin."
-            )
+            return self._apply_lora(lora, announce=False)
+        if "lora_path" in s and lora is None and self.lora_path is not None:
+            self._on_lora_clear_clicked(None)  # the settings were made without a LoRA
+        return False
 
     def _on_close_request(self, _window) -> bool:
         if self.cancel_event is not None:
@@ -721,13 +823,119 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     def _on_valve_mode_toggled(self, switch: Gtk.Switch, _pspec):
         active = switch.get_active()
         self.input_canvas.set_manual_mode(active)
-        self.valve_hint.set_label("Click Photo" if active else "Auto")
+        self.status_label.set_label(
+            "Click the photo where the air valve should go." if active
+            else "The air valve will be placed automatically."
+        )
 
     def _on_seed_random_toggled(self, check: Gtk.CheckButton):
         self.seed_spin.set_sensitive(not check.get_active())
 
     def _on_compare_toggled(self, btn: Gtk.ToggleButton):
         self.output_canvas.set_compare(btn.get_active())
+
+    # ------------------------------------------------------- shortcuts
+
+    def _install_actions(self):
+        """Window actions; their keyboard shortcuts are set in InflatoMorphApp."""
+        def add(name, callback):
+            action = Gio.SimpleAction.new(name, None)
+            action.connect("activate", lambda _a, _p: callback())
+            self.add_action(action)
+
+        add("open", lambda: self._on_open_clicked(None))
+        add("export", self._on_export_shortcut)
+        add("export-before-after", self._on_export_before_after)
+        add("export-gif", self._on_export_gif)
+        add("morph", self._on_morph_shortcut)
+        add("cancel", lambda: self._cancel_morph() if self.is_busy and self._cancellable else None)
+        add("paste", self._on_paste_shortcut)
+
+    def _on_morph_shortcut(self):
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+        elif self.source_image is not None:
+            self._on_morph_clicked(None)
+
+    def _on_export_shortcut(self):
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+        elif self.result_image is not None:
+            self._on_save_clicked(None)
+
+    def _on_paste_shortcut(self):
+        # Ctrl+V in a text field pastes text there instead.
+        if isinstance(self.get_focus(), Gtk.Editable) or isinstance(
+            getattr(self.get_focus(), "get_parent", lambda: None)(), Gtk.Editable
+        ):
+            return
+        self._paste_photo()
+
+    # --------------------------------------------------------- presets
+
+    def _rebuild_presets_list(self):
+        child = self.presets_list.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.presets_list.remove(child)
+            child = nxt
+        if not self.presets:
+            empty = Gtk.Label(label="No presets yet. Name the current settings above to save one.")
+            empty.set_wrap(True)
+            empty.set_max_width_chars(32)
+            empty.add_css_class("dim-label")
+            self.presets_list.append(empty)
+            return
+        for name in sorted(self.presets, key=str.lower):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            apply_btn = Gtk.Button(label=name)
+            apply_btn.set_hexpand(True)
+            apply_btn.set_tooltip_text(f"Apply the settings saved as '{name}'")
+            apply_btn.connect("clicked", self._on_preset_apply, name)
+            delete_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic")
+            delete_btn.set_tooltip_text(f"Delete '{name}'")
+            delete_btn.connect("clicked", self._on_preset_delete, name)
+            row.append(apply_btn)
+            row.append(delete_btn)
+            self.presets_list.append(row)
+
+    def _on_preset_save(self):
+        name = self.preset_name_entry.get_text().strip()
+        if not name:
+            self.status_label.set_label("Type a name for the preset first.")
+            return
+        replaced = name in self.presets
+        settings = self._settings_dict()
+        settings.pop("lora_tag_choices", None)  # kept per LoRA, not per preset
+        settings["lora_tags"] = self.lora_tag_choices.get(self.lora_path) if self.lora_path else None
+        self.presets[name] = settings
+        self.preset_name_entry.set_text("")
+        self._rebuild_presets_list()
+        self._save_settings()
+        self.status_label.set_label(f"{'Updated' if replaced else 'Saved'} preset '{name}'.")
+
+    def _on_preset_apply(self, _btn, name: str):
+        self.presets_popover.popdown()
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+            return
+        preset = dict(self.presets.get(name, {}))
+        tags = preset.pop("lora_tags", None)
+        lora = preset.get("lora_path")
+        if isinstance(lora, str) and isinstance(tags, list):
+            self.lora_tag_choices[lora] = [str(t) for t in tags]
+        self._apply_settings(preset)
+        missing = isinstance(lora, str) and not os.path.isfile(lora)
+        self.status_label.set_label(
+            f"Applied preset '{name}'."
+            + (f" Its LoRA {os.path.basename(lora)} wasn't found." if missing else "")
+        )
+
+    def _on_preset_delete(self, _btn, name: str):
+        self.presets.pop(name, None)
+        self._rebuild_presets_list()
+        self._save_settings()
+        self.status_label.set_label(f"Deleted preset '{name}'.")
 
     # -------------------------------------------------------------- photos
 
@@ -763,11 +971,46 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.status_label.set_label(BUSY_MESSAGE)
             return False
         try:
-            image = Image.open(path).convert("RGB")
+            opened = Image.open(path)
+            made_with = opened.info.get(PNG_SETTINGS_KEY)
+            image = opened.convert("RGB")
         except (OSError, ValueError):
             self.status_label.set_label(f"Not an image Vinyl-Morph can open: {os.path.basename(path)}")
             return False
+        if made_with:
+            return self._restore_from_result(path, made_with)
+        self.source_path = path
+        return self._set_source_image(image, os.path.basename(path))
+
+    def _restore_from_result(self, path: str, made_with: str) -> bool:
+        """A Vinyl-Morph export was opened: restore the settings it was made
+        with, and its original photo when that file still exists."""
+        try:
+            settings = json.loads(made_with)
+            if not isinstance(settings, dict):
+                raise ValueError
+        except ValueError:
+            self.status_label.set_label(f"{os.path.basename(path)} has unreadable Vinyl-Morph settings.")
+            return False
+        self._apply_settings(settings)
+        self.seed_random_check.set_active(False)  # reuse the exact seed
+        source = settings.get("source_path")
+        if isinstance(source, str) and os.path.isfile(source) and self._load_source_photo(source):
+            self.status_label.set_label(
+                f"Restored the settings {os.path.basename(path)} was made with (seed "
+                f"{settings.get('seed')}) and its photo {os.path.basename(source)}."
+            )
+        else:
+            self.status_label.set_label(
+                f"Restored the settings {os.path.basename(path)} was made with (seed "
+                f"{settings.get('seed')}). Open the original photo to morph it again."
+            )
+        return True
+
+    def _set_source_image(self, image: Image.Image, label: str) -> bool:
         self.source_image = image
+        self._result_source = None
+        self._shown_made_with = None
         self.engine.clear_cache()
         self.result_image = None
         self.output_canvas.clear()
@@ -778,8 +1021,48 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.save_btn.set_sensitive(False)
         self.input_canvas.set_pil_image(self.source_image)
         self.morph_btn.set_sensitive(True)
-        self.status_label.set_label(f"Loaded: {os.path.basename(path)}")
+        self.status_label.set_label(f"Loaded: {label}")
         return True
+
+    def _paste_photo(self):
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+            return
+        clipboard = self.get_clipboard()
+        formats = clipboard.get_formats()
+        if formats.contain_gtype(Gdk.FileList.__gtype__):
+            clipboard.read_value_async(Gdk.FileList.__gtype__, GLib.PRIORITY_DEFAULT, None,
+                                       self._on_paste_files)
+        elif formats.contain_gtype(Gdk.Texture.__gtype__):
+            clipboard.read_texture_async(None, self._on_paste_texture)
+        else:
+            self.status_label.set_label("The clipboard has no image or photo file to paste.")
+
+    def _on_paste_texture(self, clipboard, result):
+        try:
+            texture = clipboard.read_texture_finish(result)
+        except GLib.Error:
+            texture = None
+        if texture is None:
+            self.status_label.set_label("Couldn't read the image on the clipboard.")
+            return
+        try:
+            image = Image.open(io.BytesIO(texture.save_to_png_bytes().get_data())).convert("RGB")
+        except (OSError, ValueError):
+            self.status_label.set_label("Couldn't read the image on the clipboard.")
+            return
+        self.source_path = None
+        self._set_source_image(image, "pasted image")
+
+    def _on_paste_files(self, clipboard, result):
+        try:
+            files = clipboard.read_value_finish(result).get_files()
+        except GLib.Error:
+            files = []
+        if files and files[0].get_path():
+            self._load_source_photo(files[0].get_path())
+        else:
+            self.status_label.set_label("Paste a photo file from your computer.")
 
     # --------------------------------------------------------------- LoRAs
 
@@ -926,21 +1209,136 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     # -------------------------------------------------------------- export
 
-    def _on_save_clicked(self, _btn):
-        if not self.result_image:
-            return
-        dialog = Gtk.FileDialog(title="Save Morphed Pooltoy", initial_name="pooltoy_morph.png")
-        dialog.save(self, None, self._on_file_saved)
+    def _made_with(self, seed: int, source_path: Optional[str]) -> dict:
+        return dict(self._settings_dict(), seed=seed, source_path=source_path)
 
-    def _on_file_saved(self, dialog: Gtk.FileDialog, result):
-        try:
-            gfile = dialog.save_finish(result)
-            if gfile and self.result_image:
-                out_path = gfile.get_path()
-                self.result_image.save(out_path, format="PNG")
-                self.status_label.set_label(f"Saved morphed image to {out_path}")
-        except GLib.Error:
-            pass
+    def _png_info(self) -> PngInfo:
+        """Metadata for exporting the result on screen: the settings it was
+        made with (not whatever the controls show now)."""
+        made_with = self._shown_made_with or self._made_with(
+            int(self.seed_spin.get_value()), self.source_path)
+        info = PngInfo()
+        info.add_text(PNG_SETTINGS_KEY, json.dumps(made_with))
+        return info
+
+    def _ask_save_path(self, title: str, name: str, on_path, needs_result: bool = True):
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+            return
+        if needs_result and not self.result_image:
+            self.status_label.set_label("Morph a photo first.")
+            return
+        dialog = Gtk.FileDialog(title=title, initial_name=name)
+
+        def done(d, result):
+            try:
+                gfile = d.save_finish(result)
+            except GLib.Error:
+                return
+            if gfile and gfile.get_path():
+                on_path(gfile.get_path())
+
+        dialog.save(self, None, done)
+
+    def _on_save_clicked(self, _btn):
+        self._ask_save_path("Save Morphed Pooltoy", "pooltoy_morph.png",
+                            lambda path: self._start_export(path, side_by_side=False))
+
+    def _on_export_before_after(self):
+        self._ask_save_path("Save Before/After Image", "pooltoy_before_after.png",
+                            lambda path: self._start_export(path, side_by_side=True))
+
+    def _start_export(self, path: str, side_by_side: bool):
+        bg_mode = BG_MODE_KEYS[self.bg_dropdown.get_selected()]
+        upscale = self.upscale_switch.get_active()
+        before = self.output_canvas_source if side_by_side else None
+        png_info = self._png_info()
+        fallback = self.result_image
+        self._enter_busy(cancellable=False, label="Exporting...")
+
+        def work():
+            try:
+                image = self.engine.export_image(
+                    bg_mode, upscale,
+                    status_cb=lambda m: GLib.idle_add(self.status_label.set_label, m),
+                ) or fallback
+                if side_by_side and before is not None:
+                    image = self._side_by_side(before, image)
+                image.save(path, format="PNG", pnginfo=png_info)
+                GLib.idle_add(self._on_export_done, f"Saved {path}", None)
+            except Exception as exc:
+                GLib.idle_add(self._on_export_done, None, str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _side_by_side(before: Image.Image, after: Image.Image) -> Image.Image:
+        height = after.height
+        before = before.convert("RGB").resize(
+            (max(1, round(before.width * height / before.height)), height),
+            Image.Resampling.LANCZOS,
+        )
+        gap = max(8, height // 100)
+        after_rgb = after.convert("RGBA")
+        canvas = Image.new("RGB", (before.width + gap + after.width, height), (24, 24, 28))
+        canvas.paste(before, (0, 0))
+        canvas.paste(after_rgb, (before.width + gap, 0), after_rgb)
+        return canvas
+
+    def _on_export_done(self, message: Optional[str], err: Optional[str]):
+        self._leave_busy()
+        self.status_label.set_label(message if message else f"Export failed: {err}")
+
+    def _on_export_gif(self):
+        if self.source_image is None:
+            self.status_label.set_label("Open a photo first.")
+            return
+        self._ask_save_path("Save Inflation GIF", "pooltoy_inflation.gif", self._start_gif,
+                            needs_result=False)
+
+    def _start_gif(self, path: str):
+        # Animate the result on screen: reuse its seed rather than drawing a new one.
+        self.seed_spin.update()
+        seed = int(self.seed_spin.get_value())
+        base = self._collect_params(seed)
+        if base.bg_mode == "transparent":
+            base = dataclasses.replace(base, bg_mode="studio")  # GIFs have no soft alpha
+        frames_params = [dataclasses.replace(base, inflation=v) for v in GIF_INFLATION_LEVELS]
+        saved_cache = self.engine.get_cache()
+        src = self.source_image.copy()
+        self._enter_busy()
+        cancel_event = self.cancel_event
+        count = len(frames_params)
+
+        def work():
+            frames = []
+            try:
+                for idx, params in enumerate(frames_params):
+                    def step(s, t, idx=idx):
+                        if not cancel_event.is_set():
+                            GLib.idle_add(self.progress.set_fraction, (idx + s / float(t)) / count)
+                            GLib.idle_add(self.status_label.set_label,
+                                          f"Inflation GIF frame {idx + 1}/{count}: step {s}/{t}")
+                    frame = self.engine.morph(src, params, step_cb=step, cancel_event=cancel_event)
+                    frame = frame.convert("RGB")
+                    frame.thumbnail((GIF_MAX_SIDE, GIF_MAX_SIDE))
+                    frames.append(frame)
+                sequence = frames + frames[-2:0:-1]  # inflate, then deflate
+                durations = [300] * len(sequence)
+                durations[len(frames) - 1] = 900     # hold at full inflation
+                paletted = [f.convert("P", palette=Image.Palette.ADAPTIVE) for f in sequence]
+                paletted[0].save(path, save_all=True, append_images=paletted[1:],
+                                 duration=durations, loop=0, disposal=2)
+                msg, err = f"Saved inflation GIF ({len(frames)} frames, seed {seed}) to {path}", None
+            except MorphCancelled:
+                msg, err = "Inflation GIF cancelled.", None
+            except Exception as exc:
+                msg, err = None, str(exc)
+            finally:
+                self.engine.set_cache(saved_cache)  # keep the result on screen selected
+            GLib.idle_add(self._on_export_done, msg, err)
+
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------- busy state
 
@@ -962,6 +1360,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             seed=seed,
             steps=QUALITY_STEPS[quality],
             subject=self.subject_entry.get_text().strip(),
+            detail_pass=self.detail_switch.get_active(),
         )
 
     def _next_seed(self) -> int:
@@ -971,13 +1370,15 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.seed_spin.update()  # commit a value typed without pressing Enter
         return int(self.seed_spin.get_value())
 
-    def _enter_busy(self):
+    def _enter_busy(self, cancellable: bool = True, label: str = "Cancel"):
         self.is_busy = True
+        self._cancellable = cancellable
         self.cancel_event = threading.Event()
-        self.morph_btn.set_label("Cancel")
+        self.morph_btn.set_label(label)
         self.morph_btn.remove_css_class("suggested-action")
-        self.morph_btn.add_css_class("destructive-action")
-        self.morph_btn.set_sensitive(True)
+        if cancellable:
+            self.morph_btn.add_css_class("destructive-action")
+        self.morph_btn.set_sensitive(cancellable)
         self.save_btn.set_sensitive(False)
         self.progress.set_fraction(0.0)
 
@@ -1000,7 +1401,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.morph_btn.set_label("Cancelling...")
         self.status_label.set_label("Cancelling after the current step...")
 
-    def _show_result(self, img: Image.Image, bg_mode: str):
+    @property
+    def output_canvas_source(self) -> Optional[Image.Image]:
+        return self._result_source if self._result_source is not None else self.source_image
+
+    def _show_result(self, img: Image.Image, bg_mode: str, source: Optional[Image.Image] = None):
+        self._result_source = source
         self.result_image = img
         self.output_canvas.set_result(img, is_transparent=(bg_mode == "transparent"))
         self.compare_btn.set_sensitive(True)
@@ -1019,6 +1425,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         params_list = [
             self._collect_params((first_seed + i) % (SEED_MAX + 1)) for i in range(count)
         ]
+        self._run_made_with = self._made_with(first_seed, self.source_path)
         self._clear_variations()
         self._enter_busy()
         # A batch may have pointed Compare at one of its photos.
@@ -1071,7 +1478,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         GLib.idle_add(self._on_morph_complete, params_list, None)
 
     def _on_variation_done(self, variation: Variation, params: MorphParams, count: int):
+        if variation.made_with is None:
+            variation.made_with = dict(getattr(self, "_run_made_with", None) or
+                                       self._made_with(variation.seed, self.source_path),
+                                       seed=variation.seed)
         self.variations.append(variation)
+        self._add_history(variation, self.source_image)
         index = len(self.variations) - 1
         if count > 1:  # the count this run started with, not the dropdown now
             self._add_variation_thumb(index)
@@ -1110,6 +1522,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.engine.set_cache(variation.cache)
             image = self.engine.recomposite_cached(bg_mode) or variation.image
         self._show_result(image, bg_mode)
+        self._shown_made_with = variation.made_with
         self.seed_spin.set_value(variation.seed)
         thumb = self.var_strip.get_first_child()
         i = 0
@@ -1124,6 +1537,52 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 f"Showing variation {index + 1} (seed {variation.seed}). "
                 "Untick Random to reuse this seed."
             )
+
+    def _add_history(self, variation: Variation, source: Optional[Image.Image]):
+        self.history.append((variation, source))
+        if len(self.history) > HISTORY_MAX:
+            self.history.pop(0)
+        self._rebuild_history()
+
+    def _rebuild_history(self):
+        child = self.history_flow.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.history_flow.remove(child)
+            child = nxt
+        for index in range(len(self.history) - 1, -1, -1):  # newest first
+            variation, _source = self.history[index]
+            thumb = variation.image.copy()
+            thumb.thumbnail((THUMB_SIZE, THUMB_SIZE))
+            picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pil_to_pixbuf(thumb)))
+            picture.set_size_request(THUMB_SIZE, THUMB_SIZE)
+            btn = Gtk.Button()
+            btn.set_child(picture)
+            btn.set_tooltip_text(f"Seed {variation.seed}")
+            btn.connect("clicked", self._on_history_clicked, index)
+            self.history_flow.append(btn)
+        self.history_btn.set_sensitive(bool(self.history))
+
+    def _on_history_clicked(self, _btn, index: int):
+        self.history_popover.popdown()
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+            return
+        variation, source = self.history[index]
+        if variation not in self.variations:
+            self._clear_variations()
+        self.engine.set_cache(variation.cache)
+        bg_mode = BG_MODE_KEYS[self.bg_dropdown.get_selected()]
+        image = self.engine.recomposite_cached(bg_mode) or variation.image
+        self._show_result(image, bg_mode, source=source)
+        self._shown_made_with = variation.made_with
+        if source is not None:
+            self.output_canvas.set_compare_source(source)
+        self.seed_spin.set_value(variation.seed)
+        self.save_btn.set_sensitive(True)
+        self.status_label.set_label(
+            f"Showing an earlier result (seed {variation.seed}). Untick Random to reuse this seed."
+        )
 
     def _clear_variations(self):
         self.variations = []
@@ -1199,6 +1658,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         base_params = self._collect_params(self._next_seed())
         random_seeds = self.seed_random_check.get_active()
+        self._batch_upscale = self.upscale_switch.get_active()
+        self._batch_settings = self._settings_dict()
         self._clear_variations()
         self._enter_busy()
         thread = threading.Thread(
@@ -1248,9 +1709,17 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     photo, params, step_cb=update_step, cancel_event=cancel_event
                 )
                 stem = os.path.splitext(name)[0]
-                out_img.save(os.path.join(out_dir, f"{stem}_pooltoy.png"), format="PNG")
+                if self._batch_upscale:
+                    out_img = self.engine.export_image(params.bg_mode, True) or out_img
+                info = PngInfo()
+                info.add_text(PNG_SETTINGS_KEY, json.dumps(
+                    dict(self._batch_settings, seed=seed, source_path=path)))
+                out_img.save(os.path.join(out_dir, f"{stem}_pooltoy.png"), format="PNG", pnginfo=info)
                 saved += 1
                 last = (out_img, params, photo)
+                entry = Variation(out_img, self.engine.get_cache(), seed,
+                                  dict(self._batch_settings, seed=seed, source_path=path))
+                GLib.idle_add(self._add_history, entry, photo)
             except MorphCancelled:
                 break
             except Exception as exc:  # keep going with the rest of the folder
@@ -1269,8 +1738,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         if last is not None:
             # Show the last batch result; Compare uses that photo, not the one
             # loaded in the left panel.
-            self._show_result(last[0], last[1].bg_mode)
+            self._show_result(last[0], last[1].bg_mode, source=last[2])
             self.output_canvas.set_compare_source(last[2])
+            if self.history:
+                self._shown_made_with = self.history[-1][0].made_with
         self._leave_busy()
         self._save_settings()
         if err:
@@ -1287,10 +1758,21 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.status_label.set_label(message)
 
 
+SHORTCUTS = {
+    "win.open": ["<Control>o"],
+    "win.export": ["<Control>e"],
+    "win.morph": ["<Control>Return"],
+    "win.cancel": ["Escape"],
+    "win.paste": ["<Control>v"],
+}
+
+
 class InflatoMorphApp(Adw.Application):
     def __init__(self):
         super().__init__(application_id="io.github.gshoe2006.VinylMorph")
         Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
+        for action, accels in SHORTCUTS.items():
+            self.set_accels_for_action(action, accels)
 
     def do_activate(self):
         win = self.props.active_window

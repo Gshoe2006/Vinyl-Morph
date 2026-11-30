@@ -71,8 +71,9 @@ pkgver() {
 package() {
   cd "$_appname"
 
-  install -Dm644 app.py     "$pkgdir/usr/share/$_appname/app.py"
-  install -Dm644 backend.py "$pkgdir/usr/share/$_appname/backend.py"
+  for module in app.py backend.py core.py upscale.py; do
+    install -Dm644 "$module" "$pkgdir/usr/share/$_appname/$module"
+  done
   install -Dm644 "$srcdir/requirements-pip.txt" "$pkgdir/usr/share/$_appname/requirements-pip.txt"
 
   install -Dm755 "$srcdir/vinyl-morph.sh"       "$pkgdir/usr/bin/$_appname"

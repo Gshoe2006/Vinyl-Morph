@@ -57,15 +57,25 @@ def clip_token_count():
     except ImportError as exc:  # missing, or a broken install (mismatched tokenizers)
         pytest.skip(f"transformers unavailable: {exc}")
     tokenizer = None
+    loaded_but_wrong = []
     for repo, kwargs in (
         ("stabilityai/stable-diffusion-xl-base-1.0", {"subfolder": "tokenizer", "local_files_only": True}),
+        ("stabilityai/stable-diffusion-xl-base-1.0", {"subfolder": "tokenizer"}),
         ("openai/clip-vit-large-patch14", {}),
     ):
         try:
-            tokenizer = transformers.CLIPTokenizer.from_pretrained(repo, **kwargs)
-            break
+            candidate = transformers.CLIPTokenizer.from_pretrained(repo, **kwargs)
         except Exception:
             continue
+        # Sanity check: CLIP BPE gives start + 5 words + end = 7 tokens.
+        count = len(candidate("a photo of a cat").input_ids)
+        if count == 7:
+            tokenizer = candidate
+            break
+        loaded_but_wrong.append(f"{repo}: {count} tokens for 'a photo of a cat'")
+    if tokenizer is None and loaded_but_wrong:
+        pytest.fail("CLIP tokenizer loaded but tokenizes wrongly (transformers "
+                    f"{transformers.__version__}): " + "; ".join(loaded_but_wrong))
     if tokenizer is None:
         pytest.skip("no CLIP tokenizer available (offline?)")
     return lambda text: len(tokenizer(text).input_ids)

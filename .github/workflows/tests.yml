@@ -16,8 +16,10 @@ jobs:
 
       - name: Install test dependencies
         # No PyTorch or GPU: core.py is pure Python, and transformers is only
-        # needed for the CLIP tokenizer in the 77-token prompt test.
-        run: pip install pytest transformers
+        # needed for the CLIP tokenizer in the 77-token prompt test. Pinned to
+        # the versions verified locally: transformers 5.24 tokenized CLIP
+        # prompts differently (177 tokens for a 44-token prompt).
+        run: pip install pytest "transformers==5.2.0" "tokenizers==0.22.2" "huggingface-hub==1.33.0"
 
       - name: Cache the CLIP tokenizer
         uses: actions/cache@v4

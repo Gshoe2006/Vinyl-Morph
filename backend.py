@@ -23,6 +23,15 @@ from upscale import Upscaler
 # here so app.py and scripts can keep importing it from backend.
 from core import (  # noqa: F401
     CLIP_MAX_TOKENS,
+    DEVICE_AUTO,
+    DEVICE_CPU,
+    OUTPUT_SIZE_GENERATION,
+    OUTPUT_SIZE_ORIGINAL,
+    PREVIEW_SIDE,
+    PREVIEW_STEPS,
+    controlnet_scale,
+    depth_blur_radius,
+    morph_strength,
     FAMILY_LABELS,
     FAMILY_SD15,
     FAMILY_SDXL,
@@ -48,12 +57,41 @@ class CachedMorphLayers:
     vinyl_style: str
     source_img: Optional[Image.Image] = None       # the full-resolution photo
     morphed_upscaled: Optional[Image.Image] = None  # filled by export_image(upscale=True)
+    output_size: str = OUTPUT_SIZE_ORIGINAL
+    edge_softness: float = 1.0  # final_alpha is kept sharp; this blur is applied when compositing
+
+
+def list_devices() -> List[Tuple[str, str]]:
+    """Returns (key, label) for each device a morph can run on, Automatic first."""
+    devices = [(DEVICE_AUTO, "Automatic"), (DEVICE_CPU, "CPU")]
+    try:
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    except Exception:
+        count = 0
+    for i in range(count):
+        try:
+            name = torch.cuda.get_device_name(i)
+        except Exception:
+            name = "GPU"
+        devices.append((f"cuda:{i}", f"GPU {i}: {name}"))
+    return devices
+
+
+def resolve_device(device: str) -> str:
+    """Turns a device key into a torch device string, falling back to the CPU
+    when the chosen GPU is not there (e.g. a saved setting from another machine)."""
+    available = {key for key, _ in list_devices()}
+    if device == DEVICE_AUTO:
+        return "cuda:0" if "cuda:0" in available else DEVICE_CPU
+    return device if device in available else DEVICE_CPU
 
 
 class InflatoEngine:
-    def __init__(self):
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.dtype = torch.float16 if self.device == "cuda" else torch.float32
+    def __init__(self, device: str = DEVICE_AUTO, low_memory: bool = False):
+        self.device_choice = device
+        self.low_memory = low_memory
+        self.device = resolve_device(device)  # "cpu" or "cuda:<n>"
+        self.dtype = self._pick_dtype()
         self.rembg_session = None
         self.depth_processor: Optional[DPTImageProcessor] = None
         self.depth_model: Optional[DPTForDepthEstimation] = None
@@ -63,6 +101,53 @@ class InflatoEngine:
         self._loaded_lora: Optional[str] = None
         self._cache: Optional[CachedMorphLayers] = None
         self._upscaler: Optional[Upscaler] = None
+
+    @property
+    def is_gpu(self) -> bool:
+        return self.device.startswith("cuda")
+
+    @property
+    def gpu_id(self) -> int:
+        return int(self.device.split(":")[1]) if self.is_gpu else 0
+
+    def _pick_dtype(self) -> torch.dtype:
+        if self.device.startswith("cuda"):
+            return torch.float16
+        # SDXL in float32 needs about 14 GB of RAM; bfloat16 halves that.
+        return torch.bfloat16 if self.low_memory else torch.float32
+
+    def device_label(self) -> str:
+        labels = dict(list_devices())
+        name = labels.get(self.device, self.device.upper())
+        return f"{name}, low memory" if self.low_memory else name
+
+    def configure(self, device: str, low_memory: bool) -> bool:
+        """Switches device or memory mode. Loaded models are freed and reload on
+        the next morph. Returns True if anything changed."""
+        new_device = resolve_device(device)
+        if (device, low_memory) == (self.device_choice, self.low_memory) and new_device == self.device:
+            return False
+        self.device_choice = device
+        self.low_memory = low_memory
+        self.unload_models()
+        self.device = new_device
+        self.dtype = self._pick_dtype()
+        return True
+
+    def unload_models(self):
+        was_gpu = self.is_gpu
+        self.depth_processor = None
+        self.depth_model = None
+        self.pipe = None
+        self.family = None
+        self._sd15_base_loaded = None
+        self._loaded_lora = None
+        if self._upscaler is not None:
+            self._upscaler.unload()
+            self._upscaler = None
+        gc.collect()
+        if was_gpu:
+            torch.cuda.empty_cache()
 
     def has_cache(self) -> bool:
         return self._cache is not None
@@ -86,9 +171,7 @@ class InflatoEngine:
             if status_cb:
                 status_cb(msg)
 
-        if self.rembg_session is None:
-            notify("Loading rembg subject isolation model (isnet-general-use)...")
-            self.rembg_session = new_session("isnet-general-use")
+        self._ensure_rembg(notify)
 
         if self.depth_model is None:
             notify("Loading MiDaS depth estimator...")
@@ -107,7 +190,7 @@ class InflatoEngine:
             self.pipe = None
             self._loaded_lora = None
             gc.collect()
-            if self.device == "cuda":
+            if self.is_gpu:
                 torch.cuda.empty_cache()
 
         if family == FAMILY_SD15:
@@ -117,12 +200,37 @@ class InflatoEngine:
         self.family = family
         self._sd15_base_loaded = wanted_base
 
+    def _ensure_rembg(self, notify: Callable[[str], None]):
+        if self.rembg_session is None:
+            notify("Loading rembg subject isolation model (isnet-general-use)...")
+            self.rembg_session = new_session("isnet-general-use")
+
+    def compute_subject_mask(
+        self, image: Image.Image, status_cb: Optional[Callable[[str], None]] = None
+    ) -> Image.Image:
+        """The cut-out mask rembg makes for a photo, at the photo's own size, so
+        it can be shown and touched up before morphing."""
+        self._ensure_rembg(status_cb or (lambda _msg: None))
+        return self._extract_subject_mask(image.convert("RGB"))
+
+    def _place_pipeline(self):
+        """Moves the loaded pipeline onto the chosen device."""
+        if self.is_gpu:
+            # Offloading keeps only the running part of the pipeline on the GPU;
+            # low memory mode offloads layer by layer (slower, least VRAM).
+            if self.low_memory:
+                self.pipe.enable_sequential_cpu_offload(gpu_id=self.gpu_id)
+            else:
+                self.pipe.enable_model_cpu_offload(gpu_id=self.gpu_id)
+        else:
+            self.pipe.to("cpu")
+
     def _load_sd15(self, notify: Callable[[str], None], base_path: Optional[str]):
         notify("Loading SD 1.5 Depth ControlNet...")
         try:
             controlnet = ControlNetModel.from_pretrained(
                 SD15_DEPTH_CONTROLNET, torch_dtype=self.dtype, use_safetensors=True,
-                variant="fp16" if self.device == "cuda" else None,
+                variant="fp16" if self.is_gpu else None,
             )
         except (OSError, ValueError):
             controlnet = ControlNetModel.from_pretrained(
@@ -139,7 +247,7 @@ class InflatoEngine:
             notify("Loading Stable Diffusion 1.5 pipeline...")
             self.pipe = StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
                 SD15_DEFAULT_BASE, controlnet=controlnet, torch_dtype=self.dtype,
-                use_safetensors=True, variant="fp16" if self.device == "cuda" else None,
+                use_safetensors=True, variant="fp16" if self.is_gpu else None,
                 safety_checker=None, requires_safety_checker=False,
             )
         self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(
@@ -153,10 +261,7 @@ class InflatoEngine:
         # SD 1.5 at 1.5x, where even 4 heads at once need ~3.5 GB.
         self.pipe.enable_attention_slicing("max")
         self.pipe.vae.enable_tiling()
-        if self.device == "cuda":
-            self.pipe.enable_model_cpu_offload()
-        else:
-            self.pipe.to("cpu")
+        self._place_pipeline()
 
     def _load_sdxl(self, notify: Callable[[str], None]):
         notify("Loading SDXL Depth ControlNet & FP16 VAE...")
@@ -178,18 +283,16 @@ class InflatoEngine:
             vae=vae,
             torch_dtype=self.dtype,
             use_safetensors=True,
-            variant="fp16" if self.device == "cuda" else None,
+            variant="fp16" if self.is_gpu else None,
         )
         self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(
             self.pipe.scheduler.config, use_karras_sigmas=True
         )
 
-        if self.device == "cuda":
-            self.pipe.enable_model_cpu_offload()
+        if self.is_gpu:
             # Pipeline-level enable_vae_tiling() was removed in newer diffusers.
             self.pipe.vae.enable_tiling()
-        else:
-            self.pipe.to("cpu")
+        self._place_pipeline()
 
     @staticmethod
     def _fit_dimensions(img: Image.Image, side: int) -> Tuple[int, int]:
@@ -339,11 +442,7 @@ class InflatoEngine:
             black_bg = Image.new("L", depth_img.size, 0)
             depth_img = Image.composite(depth_img, black_bg, puffed_mask)
 
-        # The blur is what makes the result read as inflated: a sharp depth map
-        # makes SDXL paint the real animal again. It also softens the face,
-        # which is the trade-off a pooltoy LoRA avoids.
-        blur_radius = 1.5 + (inflation * 7.5)
-        depth_img = depth_img.filter(ImageFilter.GaussianBlur(radius=blur_radius))
+        depth_img = depth_img.filter(ImageFilter.GaussianBlur(radius=depth_blur_radius(inflation)))
 
         if valve_px is not None:
             vx, vy = valve_px
@@ -419,34 +518,60 @@ class InflatoEngine:
         translucent_f = mask_f * np.clip(0.56 + 0.38 * rim_f + specular_boost, 0.0, 1.0)
         return Image.fromarray((translucent_f * 255.0).astype(np.uint8), mode="L")
 
-    def recomposite_cached(self, bg_mode: str) -> Optional[Image.Image]:
-        """Instantly re-composites the last morphed pooltoy onto a new background without re-running SDXL."""
+    @staticmethod
+    def _soft_alpha(c: CachedMorphLayers) -> Optional[Image.Image]:
+        """The cut-out with its edge softened by the chosen edge softness."""
+        if c.final_alpha is None:
+            return None
+        if c.edge_softness <= 0:
+            return c.final_alpha
+        return c.final_alpha.filter(ImageFilter.GaussianBlur(radius=c.edge_softness))
+
+    def recomposite_cached(
+        self,
+        bg_mode: str,
+        output_size: Optional[str] = None,
+        edge_softness: Optional[float] = None,
+    ) -> Optional[Image.Image]:
+        """Instantly re-composites the last morphed pooltoy onto a new background
+        (or at a new output size or edge softness) without re-running SDXL.
+        A given output_size or edge_softness is remembered for later calls."""
         if self._cache is None:
             return None
 
         c = self._cache
-        if c.final_alpha is None:
-            return c.morphed_studio.resize(c.orig_size, Image.Resampling.LANCZOS)
+        if output_size is not None:
+            c.output_size = output_size
+        if edge_softness is not None:
+            c.edge_softness = max(0.0, float(edge_softness))
+        out_size = c.morphed_studio.size if c.output_size == OUTPUT_SIZE_GENERATION else c.orig_size
+
+        def finish(img: Image.Image) -> Image.Image:
+            if img.size == out_size:
+                return img
+            return img.resize(out_size, Image.Resampling.LANCZOS)
+
+        solid_alpha = self._soft_alpha(c)
+        if solid_alpha is None:
+            return finish(c.morphed_studio)
 
         effective_alpha = (
-            self._build_translucent_alpha(c.morphed_studio, c.final_alpha)
+            self._build_translucent_alpha(c.morphed_studio, solid_alpha)
             if c.vinyl_style == "translucent" and bg_mode in ("original", "transparent")
-            else c.final_alpha
+            else solid_alpha
         )
 
         if bg_mode == "original":
             bg_clean = c.work_img.filter(ImageFilter.GaussianBlur(radius=2.5))
-            composited = Image.composite(c.morphed_studio, bg_clean, effective_alpha)
-            return composited.resize(c.orig_size, Image.Resampling.LANCZOS)
+            return finish(Image.composite(c.morphed_studio, bg_clean, effective_alpha))
 
         if bg_mode == "studio":
             clean_studio = Image.new("RGB", c.morphed_studio.size, (34, 36, 40))
-            composited = Image.composite(c.morphed_studio, clean_studio, c.final_alpha)
-            return composited.resize(c.orig_size, Image.Resampling.LANCZOS)
+            return finish(Image.composite(c.morphed_studio, clean_studio, solid_alpha))
 
         rgba_out = c.morphed_studio.convert("RGBA")
         rgba_out.putalpha(effective_alpha)
-        return rgba_out.resize(c.orig_size, Image.Resampling.LANCZOS)
+        return finish(rgba_out)
 
     def morph(
         self,
@@ -479,18 +604,27 @@ class InflatoEngine:
                 self._loaded_lora = params.lora_path
 
         # SD 1.5 (and LoRAs for it) are trained around 512-768 px; SDXL at 1024.
-        target_w, target_h = self._fit_dimensions(
-            source_img, 768 if family == FAMILY_SD15 else 1024
-        )
+        # Previews run smaller so several seeds can be compared quickly.
+        if params.preview:
+            side = PREVIEW_SIDE[family]
+        else:
+            side = 768 if family == FAMILY_SD15 else 1024
+        target_w, target_h = self._fit_dimensions(source_img, side)
         work_img = source_img.convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
 
         subject_mask: Optional[Image.Image] = None
         studio_bg = Image.new("RGB", (target_w, target_h), (38, 40, 44))
 
-        if params.isolate_subject:
+        if params.isolate_subject and params.subject_mask is not None:
+            # A mask the user painted replaces rembg's.
+            subject_mask = params.subject_mask.convert("L").resize(
+                (target_w, target_h), Image.Resampling.BILINEAR
+            )
+        elif params.isolate_subject:
             if status_cb:
                 status_cb("Isolating human/animal silhouette with rembg...")
             subject_mask = self._extract_subject_mask(work_img)
+        if subject_mask is not None:
             soft_mask = subject_mask.filter(ImageFilter.GaussianBlur(radius=1.2))
             isolated_subject = Image.composite(work_img, studio_bg, soft_mask)
         else:
@@ -537,19 +671,11 @@ class InflatoEngine:
                 count_tokens=(lambda text: len(tokenizer(text).input_ids)) if tokenizer else None,
             )
 
-        # Tested on the reference photo (seed 42): below about 0.7 the photo
-        # comes through unchanged; around 0.74 gives glossy vinyl; at 0.8 and
-        # above the subject turns into a shapeless blob. Default inflation
-        # (0.75) lands at 0.74.
-        base_strength = 0.65 if params.vinyl_style == "translucent" else 0.62
-        if self._loaded_lora:
-            # A pooltoy LoRA supplies the vinyl look by itself, so less of the
-            # photo needs repainting: 0.68 kept the face and turned it glossy,
-            # while 0.74 with the LoRA lost the face again.
-            base_strength -= 0.06
-        strength = float(np.clip(base_strength + (params.inflation * 0.16), 0.60, 0.78))
-        cn_scale = float(np.clip(0.78 - (params.inflation * 0.25), 0.45, 0.80))
-        total_steps = max(1, int(params.steps))
+        strength = morph_strength(
+            params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora)
+        )
+        cn_scale = controlnet_scale(params.inflation)
+        total_steps = PREVIEW_STEPS if params.preview else max(1, int(params.steps))
 
         generator = None
         if params.seed >= 0:
@@ -591,7 +717,7 @@ class InflatoEngine:
         ).images[0]
         check_cancel()
 
-        if params.detail_pass and subject_mask is not None:
+        if params.detail_pass and not params.preview and subject_mask is not None:
             morphed_studio = self._detail_pass(
                 morphed_studio, depth_img, subject_mask, params, family,
                 shared_kwargs, status_cb,
@@ -604,8 +730,9 @@ class InflatoEngine:
                 status_cb("Extracting morphed pooltoy alpha & caching layers...")
             morphed_alpha = self._extract_subject_mask(morphed_studio)
             allowed_region = self._dilate_mask(subject_mask, params.inflation)
+            # The edge is softened when compositing (edge_softness), so it can
+            # change afterwards without another morph.
             final_alpha = ImageChops.darker(morphed_alpha, allowed_region)
-            final_alpha = final_alpha.filter(ImageFilter.GaussianBlur(radius=1.0))
 
         self._cache = CachedMorphLayers(
             orig_size=source_img.size,
@@ -614,6 +741,8 @@ class InflatoEngine:
             final_alpha=final_alpha,
             vinyl_style=params.vinyl_style,
             source_img=source_img.convert("RGB"),
+            output_size=params.output_size,
+            edge_softness=max(0.0, float(params.edge_softness)),
         )
 
         return self.recomposite_cached(params.bg_mode)
@@ -674,7 +803,7 @@ class InflatoEngine:
             # Not enough GPU memory for the larger render (e.g. another app is
             # holding models): keep the normal result instead of failing.
             gc.collect()
-            if self.device == "cuda":
+            if self.is_gpu:
                 torch.cuda.empty_cache()
             if status_cb:
                 status_cb("Detail pass skipped: not enough GPU memory. Kept the normal result.")
@@ -716,12 +845,13 @@ class InflatoEngine:
 
         size = c.orig_size
         morphed = c.morphed_upscaled.resize(size, Image.Resampling.LANCZOS)
-        if c.final_alpha is None:
+        solid_alpha = self._soft_alpha(c)
+        if solid_alpha is None:
             return morphed
         alpha_src = (
-            self._build_translucent_alpha(c.morphed_studio, c.final_alpha)
+            self._build_translucent_alpha(c.morphed_studio, solid_alpha)
             if c.vinyl_style == "translucent" and bg_mode in ("original", "transparent")
-            else c.final_alpha
+            else solid_alpha
         )
         alpha = alpha_src.resize(size, Image.Resampling.LANCZOS)
         if bg_mode == "original":
@@ -729,7 +859,7 @@ class InflatoEngine:
             bg = c.source_img.filter(ImageFilter.GaussianBlur(radius=blur))
             return Image.composite(morphed, bg, alpha)
         if bg_mode == "studio":
-            studio_alpha = c.final_alpha.resize(size, Image.Resampling.LANCZOS)
+            studio_alpha = solid_alpha.resize(size, Image.Resampling.LANCZOS)
             return Image.composite(morphed, Image.new("RGB", size, (34, 36, 40)), studio_alpha)
         rgba = morphed.convert("RGBA")
         rgba.putalpha(alpha)

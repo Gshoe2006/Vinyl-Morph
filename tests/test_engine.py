@@ -1,0 +1,66 @@
+"""Device choice, low memory mode, output size and edge softness. Needs
+PyTorch and Pillow, so it is skipped without them (as in CI); no models load."""
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("PIL")
+backend = pytest.importorskip("backend")
+
+import numpy as np  # noqa: E402
+from PIL import Image  # noqa: E402
+
+
+def test_device_list_starts_with_auto_and_cpu():
+    keys = [k for k, _ in backend.list_devices()]
+    assert keys[:2] == [backend.DEVICE_AUTO, backend.DEVICE_CPU]
+
+
+def test_missing_gpu_falls_back_to_cpu():
+    assert backend.resolve_device("cuda:99") == backend.DEVICE_CPU
+    assert backend.resolve_device(backend.DEVICE_CPU) == backend.DEVICE_CPU
+
+
+@pytest.mark.skipif(torch.cuda.is_available(), reason="CPU dtype checks")
+def test_low_memory_uses_bfloat16_on_cpu():
+    engine = backend.InflatoEngine(device=backend.DEVICE_CPU, low_memory=True)
+    assert engine.dtype == torch.bfloat16 and "low memory" in engine.device_label()
+    assert engine.configure(backend.DEVICE_CPU, False) is True
+    assert engine.dtype == torch.float32
+    assert engine.configure(backend.DEVICE_CPU, False) is False  # nothing changed
+
+
+def _engine_with_cache():
+    engine = backend.InflatoEngine(device=backend.DEVICE_CPU)
+    alpha = Image.new("L", (64, 96), 0)
+    alpha.paste(255, (16, 16, 48, 80))
+    engine.set_cache(backend.CachedMorphLayers(
+        orig_size=(32, 48), work_img=Image.new("RGB", (64, 96), "blue"),
+        morphed_studio=Image.new("RGB", (64, 96), "red"), final_alpha=alpha,
+        vinyl_style="natural",
+    ))
+    return engine
+
+
+def test_output_size_choice_is_remembered():
+    engine = _engine_with_cache()
+    assert engine.recomposite_cached("studio").size == (32, 48)
+    assert engine.recomposite_cached(
+        "studio", output_size=backend.OUTPUT_SIZE_GENERATION).size == (64, 96)
+    assert engine.recomposite_cached("transparent").size == (64, 96)
+
+
+def test_edge_softness_changes_the_edge_only():
+    engine = _engine_with_cache()
+    sharp = np.asarray(engine.recomposite_cached(
+        "transparent", output_size=backend.OUTPUT_SIZE_GENERATION, edge_softness=0
+    ).getchannel("A"))
+    soft = np.asarray(engine.recomposite_cached("transparent", edge_softness=3).getchannel("A"))
+    assert set(np.unique(sharp)) <= {0, 255}
+    assert ((soft > 0) & (soft < 255)).any()
+    assert soft[48, 32] == 255  # the middle stays solid
+
+
+def test_export_without_upscale_follows_the_output_choices():
+    engine = _engine_with_cache()
+    engine.recomposite_cached("studio", output_size=backend.OUTPUT_SIZE_GENERATION)
+    assert engine.export_image("studio", upscale=False).size == (64, 96)

@@ -1,0 +1,34 @@
+# Changelog
+
+## [0.1.0] - 2026-11-30
+
+First release.
+
+### Morphing
+- Local pipeline: rembg subject isolation, MiDaS depth, SDXL with a depth ControlNet.
+- Puffiness and Vinyl Strength sliders, plus Material Gloss and Seam Prominence.
+- Subject Type (Small animal, Pet, Person) sets Puffiness and Vinyl Strength in one step.
+- Six vinyl finishes: Natural, Tinted, Translucent, Glitter, Metallic and Beach-Ball, with a tint colour.
+- Automatic or hand-placed air valve.
+- Edit Mask: see and paint the mask of what gets morphed.
+- Pooltoy LoRA support for SDXL-family and SD 1.5 LoRAs, with their trigger and material tags.
+- Seed, quality (Fast, Balanced, Best), variations, Quick Preview drafts and cancel.
+- Optional detail pass that re-renders small subjects at higher resolution.
+
+### Results
+- Instant background switching: original, studio or transparent.
+- Compare slider, History of the session's results, and saved Presets.
+- Export PNG with 4× Real-ESRGAN upscaling, Before/After images and Inflation GIFs.
+- Exported PNGs record their settings; opening one restores them.
+- Batch morphing of a whole folder.
+
+### App
+- Preferences: device (CPU or any GPU), low memory mode, output size and edge softness.
+- Command line tool (`run.sh --cli`, `vinyl-morph --cli`) sharing the app's settings format.
+- CachyOS/Arch package and an installer for other distributions.
+
+### Known limitations
+- Without a pooltoy LoRA, how well the subject's shape survives depends a lot on the seed;
+  Quick Preview helps find a good one.
+- The Pet and Person subject types are starting values, not tuned ones.
+- Tested on CPU only before release; GPU device choice and low memory mode on GPU are untested.

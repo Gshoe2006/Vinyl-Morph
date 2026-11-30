@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MODULES = ["app.py", "backend.py", "core.py", "upscale.py"]
+MODULES = ["app.py", "backend.py", "core.py", "upscale.py", "cli.py"]
 SCRIPTS = ["install.sh", "install-cachyos.sh", "push_to_github.sh",
            "packaging/cachyos/vinyl-morph.sh"]
 

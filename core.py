@@ -7,8 +7,12 @@ checkpoint inspection from safetensors headers, and prompt building.
 import json
 import re
 import struct
-from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Tuple
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+__version__ = "0.1.0"
+APP_ID = "io.github.gshoe2006.VinylMorph"
+APP_WEBSITE = "https://github.com/Gshoe2006/Vinyl-Morph"
 
 FAMILY_SDXL = "sdxl"
 FAMILY_SD15 = "sd15"
@@ -51,11 +55,36 @@ DEFAULT_LORA_AVAILABLE = [
 ]
 CLIP_MAX_TOKENS = 77
 
+DEVICE_AUTO = "auto"
+DEVICE_CPU = "cpu"
+
+OUTPUT_SIZE_ORIGINAL = "original"      # the result is scaled back to the photo's size
+OUTPUT_SIZE_GENERATION = "generation"  # the result keeps the size it was generated at
+
+# Quick previews: a small image and few steps, to compare seeds before a full render.
+PREVIEW_SIDE = {FAMILY_SDXL: 640, FAMILY_SD15: 512}
+PREVIEW_STEPS = 10
+
+QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
+
+# Subject types: (Puffiness, Vinyl Strength). "Small animal" comes from test
+# runs on a robin photo, where high Puffiness lost the beak, eyes and legs;
+# "Pet" and "Person" are starting points, not tuned values.
+SUBJECT_TYPES = {
+    "small_animal": (0.25, 0.75),
+    "pet": (0.55, 0.75),
+    "person": (0.45, 0.70),
+}
+SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
+
+PNG_SETTINGS_KEY = "vinyl-morph"  # PNG text chunk holding how a result was made
+
 
 @dataclass
 class MorphParams:
     gloss: float = 0.85                           # 0.0 to 1.0
-    inflation: float = 0.75                       # 0.0 to 1.0
+    inflation: float = 0.75                       # "Puffiness", 0.0 to 1.0: depth blur, silhouette spread
+    vinyl_strength: float = 0.75                  # 0.0 to 1.0: how much of the photo is repainted
     seam_prominence: float = 0.70                 # 0.0 to 1.0
     manual_valve: bool = False
     valve_xy: Tuple[float, float] = (0.72, 0.75)  # Normalized (0..1, 0..1)
@@ -71,6 +100,92 @@ class MorphParams:
     sd15_base: Optional[str] = None               # SD 1.5 checkpoint file; None = SD15_DEFAULT_BASE
     lora_tags: Optional[List[str]] = None         # chosen tag toggles; None = the LoRA's defaults
     detail_pass: bool = False                     # re-render the subject area at full resolution
+    subject_mask: Optional[Any] = None            # PIL "L" mask the user painted; None = rembg
+    preview: bool = False                         # small, fast draft render
+    output_size: str = OUTPUT_SIZE_ORIGINAL       # OUTPUT_SIZE_ORIGINAL or OUTPUT_SIZE_GENERATION
+    edge_softness: float = 1.0                    # blur radius of the cut-out edge, in pixels
+
+
+def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
+    """img2img strength: how much of the photo SDXL repaints.
+
+    Tested on the reference photo (seed 42): below about 0.7 the photo comes
+    through unchanged; around 0.74 gives glossy vinyl; at 0.8 and above the
+    subject turns into a shapeless blob. The default (0.75) lands at 0.74.
+    """
+    base = 0.65 if vinyl_style == "translucent" else 0.62
+    if has_lora:
+        # A pooltoy LoRA supplies the vinyl look by itself, so less of the
+        # photo needs repainting: 0.68 kept the face and turned it glossy,
+        # while 0.74 with the LoRA lost the face again.
+        base -= 0.06
+    return min(0.78, max(0.60, base + vinyl_strength * 0.16))
+
+
+def controlnet_scale(puffiness: float) -> float:
+    """How closely the depth map's shape is followed; puffier toys follow it loosely."""
+    return min(0.80, max(0.45, 0.78 - puffiness * 0.25))
+
+
+def depth_blur_radius(puffiness: float) -> float:
+    # The blur is what makes the result read as inflated: a sharp depth map
+    # makes SDXL paint the real animal again. It also softens the face, which
+    # is why Puffiness and Vinyl Strength are separate: a small subject keeps
+    # its beak and eyes at low Puffiness while Vinyl Strength keeps the gloss.
+    return 1.5 + puffiness * 7.5
+
+
+def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = None) -> MorphParams:
+    """MorphParams from the app's settings format (saved settings, a preset or
+    a result PNG's metadata). Missing or bad values keep `base`'s."""
+    params = base or MorphParams()
+    changes: Dict[str, Any] = {}
+
+    def take(key, field_name, convert):
+        if key in settings:
+            try:
+                changes[field_name] = convert(settings[key])
+            except (TypeError, ValueError, KeyError, IndexError):
+                pass
+
+    take("gloss", "gloss", float)
+    take("inflation", "inflation", float)
+    take("vinyl_strength", "vinyl_strength", float)
+    take("seam", "seam_prominence", float)
+    take("lora_scale", "lora_scale", float)
+    take("vinyl_style", "vinyl_style", str)
+    take("tint", "tint_rgb", lambda v: tuple(int(round(float(c) * 255)) for c in v[:3]))
+    take("bg_mode", "bg_mode", str)
+    take("quality", "steps", lambda v: QUALITY_STEPS[v])
+    take("seed", "seed", int)
+    take("subject", "subject", str)
+    take("detail_pass", "detail_pass", bool)
+    take("lora_path", "lora_path", lambda v: v if v is None else str(v))
+    take("sd15_base_path", "sd15_base", lambda v: v if v is None else str(v))
+    take("lora_tags", "lora_tags", lambda v: v if v is None else [str(t) for t in v])
+    return replace(params, **changes)
+
+
+def params_to_settings(params: MorphParams) -> Dict[str, Any]:
+    """The app's settings format for `params`, as written into result PNGs."""
+    quality = min(QUALITY_STEPS, key=lambda k: abs(QUALITY_STEPS[k] - params.steps))
+    return {
+        "gloss": params.gloss,
+        "inflation": params.inflation,
+        "vinyl_strength": params.vinyl_strength,
+        "seam": params.seam_prominence,
+        "lora_scale": params.lora_scale,
+        "vinyl_style": params.vinyl_style,
+        "tint": [c / 255.0 for c in params.tint_rgb],
+        "bg_mode": params.bg_mode,
+        "quality": quality,
+        "seed": params.seed,
+        "subject": params.subject,
+        "detail_pass": params.detail_pass,
+        "lora_path": params.lora_path,
+        "sd15_base_path": params.sd15_base,
+        "lora_tags": params.lora_tags,
+    }
 
 
 class MorphCancelled(Exception):

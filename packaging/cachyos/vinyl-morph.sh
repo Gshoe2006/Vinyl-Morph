@@ -7,6 +7,7 @@
 #
 #   vinyl-morph            launch the app (setting up the venv if needed)
 #   vinyl-morph --setup    (re)build the venv only, then exit
+#   vinyl-morph --cli ...  morph from the command line (see vinyl-morph --cli --help)
 set -euo pipefail
 
 APP_DIR=/usr/share/vinyl-morph
@@ -81,6 +82,11 @@ fi
 
 if needs_setup; then
     setup_venv
+fi
+
+if [ "${1:-}" = "--cli" ]; then
+    shift
+    exec "$VENV/bin/python" "$APP_DIR/cli.py" "$@"
 fi
 
 exec "$VENV/bin/python" "$APP_DIR/app.py" "$@"

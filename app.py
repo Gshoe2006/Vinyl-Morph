@@ -1,8 +1,10 @@
+import dataclasses
 import io
+import json
 import os
 import random
 import threading
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cairo
 import gi
@@ -25,18 +27,33 @@ from backend import (
 BG_MODE_KEYS = ["original", "studio", "transparent"]
 BG_MODE_LABELS = ["Original Background", "Studio Backdrop", "Transparent PNG"]
 
-VINYL_STYLE_KEYS = ["natural", "tinted", "translucent"]
+VINYL_STYLE_KEYS = ["natural", "tinted", "translucent", "glitter", "metallic", "beachball"]
 VINYL_STYLE_LABELS = [
     "Natural Colors (Opaque)",
     "Tinted Opaque PVC",
     "Translucent Clear PVC",
+    "Glitter Vinyl",
+    "Metallic Foil",
+    "Beach-Ball Stripes",
 ]
+TINTABLE_STYLES = ("tinted", "translucent", "glitter", "metallic")
 
 QUALITY_KEYS = ["fast", "balanced", "best"]
 QUALITY_LABELS = ["Fast (15 steps)", "Balanced (30 steps)", "Best (45 steps)"]
 QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
 
+VARIATION_COUNTS = [1, 2, 4]
+
 SEED_MAX = 2**32 - 1
+LORA_SCALE_MAX = 1.5
+BUSY_MESSAGE = "Wait for the current morph to finish, or cancel it."
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+THUMB_SIZE = 72
+
+CONFIG_DIR = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "vinyl-morph"
+)
+SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
 
 
 def pil_to_pixbuf(pil_img: Image.Image) -> GdkPixbuf.Pixbuf:
@@ -46,6 +63,13 @@ def pil_to_pixbuf(pil_img: Image.Image) -> GdkPixbuf.Pixbuf:
     loader.write(buf.getvalue())
     loader.close()
     return loader.get_pixbuf()
+
+
+@dataclasses.dataclass
+class Variation:
+    image: Image.Image
+    cache: object  # backend.CachedMorphLayers
+    seed: int
 
 
 class InteractiveImageCanvas(Gtk.DrawingArea):
@@ -83,7 +107,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
             cr.set_source_rgb(0.55, 0.55, 0.60)
             cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
             cr.set_font_size(15)
-            text = "Click 'Open Photo' to load a human or animal portrait"
+            text = "Click 'Open Photo' or drop a human or animal portrait here"
             ext = cr.text_extents(text)
             cr.move_to((width - ext.width) / 2, (height + ext.height) / 2)
             cr.show_text(text)
@@ -129,7 +153,10 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
 
 
 class OutputPreviewCanvas(Gtk.DrawingArea):
-    """Renders the morphed result, drawing an alpha checkerboard when transparent."""
+    """Renders the morphed result, drawing an alpha checkerboard when transparent.
+
+    In compare mode the original photo is drawn left of a draggable divider.
+    """
 
     def __init__(self):
         super().__init__()
@@ -137,7 +164,17 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         self.set_vexpand(True)
         self.pixbuf: Optional[GdkPixbuf.Pixbuf] = None
         self.show_checkerboard: bool = False
+        self.compare_pixbuf: Optional[GdkPixbuf.Pixbuf] = None
+        self.compare_on: bool = False
+        self.divider: float = 0.5
+        self._img_rect = (0.0, 0.0, 1.0, 1.0)
         self.set_draw_func(self._on_draw)
+
+        drag = Gtk.GestureDrag.new()
+        drag.connect("drag-begin", self._on_drag_begin)
+        drag.connect("drag-update", self._on_drag_update)
+        self.add_controller(drag)
+        self._drag_start_x = 0.0
 
     def clear(self):
         self.pixbuf = None
@@ -147,6 +184,30 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         self.pixbuf = pil_to_pixbuf(img)
         self.show_checkerboard = is_transparent
         self.queue_draw()
+
+    def set_compare_source(self, img: Optional[Image.Image]):
+        self.compare_pixbuf = pil_to_pixbuf(img) if img is not None else None
+        self.queue_draw()
+
+    def set_compare(self, enabled: bool):
+        self.compare_on = enabled
+        self.set_cursor_from_name("col-resize" if enabled else "default")
+        self.queue_draw()
+
+    def _move_divider(self, x: float):
+        dx, _dy, dw, _dh = self._img_rect
+        if dw > 0:
+            self.divider = max(0.0, min(1.0, (x - dx) / dw))
+            self.queue_draw()
+
+    def _on_drag_begin(self, _gesture, x: float, _y: float):
+        self._drag_start_x = x
+        if self.compare_on:
+            self._move_divider(x)
+
+    def _on_drag_update(self, _gesture, offset_x: float, _offset_y: float):
+        if self.compare_on:
+            self._move_divider(self._drag_start_x + offset_x)
 
     @staticmethod
     def _draw_checkerboard(cr: cairo.Context, x: float, y: float, w: float, h: float):
@@ -186,6 +247,7 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         scale = min(width / pw, height / ph) * 0.96
         dw, dh = pw * scale, ph * scale
         dx, dy = (width - dw) / 2, (height - dh) / 2
+        self._img_rect = (dx, dy, dw, dh)
 
         if self.show_checkerboard:
             self._draw_checkerboard(cr, dx, dy, dw, dh)
@@ -197,21 +259,62 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         cr.paint()
         cr.restore()
 
+        if self.compare_on and self.compare_pixbuf is not None:
+            split_x = dx + dw * self.divider
+            cw = self.compare_pixbuf.get_width()
+            ch = self.compare_pixbuf.get_height()
+            cr.save()
+            cr.rectangle(dx, dy, split_x - dx, dh)
+            cr.clip()
+            cr.translate(dx, dy)
+            cr.scale(dw / cw, dh / ch)
+            Gdk.cairo_set_source_pixbuf(cr, self.compare_pixbuf, 0, 0)
+            cr.paint()
+            cr.restore()
+
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+            cr.set_line_width(2.0)
+            cr.move_to(split_x, dy)
+            cr.line_to(split_x, dy + dh)
+            cr.stroke()
+            cr.arc(split_x, dy + dh / 2, 9, 0, 6.28318)
+            cr.fill()
+
+            cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            cr.set_font_size(13)
+            for text, x in (("Before", split_x - 8), ("After", split_x + 8)):
+                ext = cr.text_extents(text)
+                tx = x - ext.width if text == "Before" else x
+                cr.set_source_rgba(0.0, 0.0, 0.0, 0.55)
+                cr.rectangle(tx - 5, dy + 8, ext.width + 10, ext.height + 8)
+                cr.fill()
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+                cr.move_to(tx, dy + 12 + ext.height)
+                cr.show_text(text)
+
 
 class InflatoMorphWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application):
         super().__init__(application=app, title="Vinyl-Morph (InflatoMorph)")
-        self.set_default_size(1260, 780)
+        self.set_default_size(1260, 860)
 
         self.engine = InflatoEngine()
         self.source_image: Optional[Image.Image] = None
         self.result_image: Optional[Image.Image] = None
         self.lora_path: Optional[str] = None
+        self.lora_family: Optional[str] = None
         self.sd15_base_path: Optional[str] = None  # None = default Stable Diffusion 1.5
+        self.lora_tag_choices: Dict[str, List[str]] = {}  # per LoRA file
+        self.variations: List[Variation] = []
+        self.selected_variation = -1
         self.is_busy = False
         self.cancel_event: Optional[threading.Event] = None
 
         self._build_ui()
+        self._load_settings()
+        self.connect("close-request", self._on_close_request)
+
+    # ------------------------------------------------------------------ UI
 
     def _build_ui(self):
         toolbar_view = Adw.ToolbarView()
@@ -229,16 +332,35 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.lora_btn.connect("clicked", self._on_lora_clicked)
         header.pack_start(self.lora_btn)
 
+        self.lora_clear_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        self.lora_clear_btn.set_tooltip_text("Stop using this LoRA")
+        self.lora_clear_btn.connect("clicked", self._on_lora_clear_clicked)
+        self.lora_clear_btn.set_visible(False)  # shown while a LoRA is loaded
+        header.pack_start(self.lora_clear_btn)
+
         self.sd15_base_btn = Gtk.Button(label="SD 1.5 Base: Default")
         self.sd15_base_btn.set_tooltip_text("Choose an SD 1.5 checkpoint to use with SD 1.5 LoRAs")
         self.sd15_base_btn.connect("clicked", self._on_sd15_base_clicked)
         self.sd15_base_btn.set_visible(False)  # shown while an SD 1.5 LoRA is loaded
         header.pack_start(self.sd15_base_btn)
 
+        self.sd15_clear_btn = Gtk.Button.new_from_icon_name("window-close-symbolic")
+        self.sd15_clear_btn.set_tooltip_text("Use the default Stable Diffusion 1.5")
+        self.sd15_clear_btn.connect("clicked", self._on_sd15_clear_clicked)
+        self.sd15_clear_btn.set_visible(False)  # shown while a custom base is chosen
+        header.pack_start(self.sd15_clear_btn)
+
         self.save_btn = Gtk.Button(label="Export PNG")
         self.save_btn.set_sensitive(False)
         self.save_btn.connect("clicked", self._on_save_clicked)
         header.pack_end(self.save_btn)
+
+        self.batch_btn = Gtk.Button(label="Batch Folder…")
+        self.batch_btn.set_tooltip_text(
+            "Morph every photo in a folder with the current settings"
+        )
+        self.batch_btn.connect("clicked", self._on_batch_clicked)
+        header.pack_end(self.batch_btn)
 
         root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         root_box.set_margin_top(12)
@@ -253,8 +375,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         left_col.set_hexpand(True)
+        # Both title rows share a height, so the panels line up even though only
+        # the right one has a Compare button.
+        title_rows = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)
         lbl_orig = Gtk.Label(label="Original Photo")
         lbl_orig.add_css_class("title-4")
+        title_rows.add_widget(lbl_orig)
         left_col.append(lbl_orig)
 
         left_frame = Gtk.Frame()
@@ -274,14 +400,27 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         right_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         right_col.set_hexpand(True)
+        morph_title = Gtk.CenterBox()
         lbl_morph = Gtk.Label(label="Morphed Toy")
         lbl_morph.add_css_class("title-4")
-        right_col.append(lbl_morph)
+        morph_title.set_center_widget(lbl_morph)
+        self.compare_btn = Gtk.ToggleButton(label="Compare")
+        self.compare_btn.set_tooltip_text("Drag across the result to compare it with the original photo")
+        self.compare_btn.set_sensitive(False)
+        self.compare_btn.connect("toggled", self._on_compare_toggled)
+        morph_title.set_end_widget(self.compare_btn)
+        title_rows.add_widget(morph_title)
+        right_col.append(morph_title)
 
         right_frame = Gtk.Frame()
         self.output_canvas = OutputPreviewCanvas()
         right_frame.set_child(self.output_canvas)
         right_col.append(right_frame)
+
+        self.var_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.var_strip.set_halign(Gtk.Align.CENTER)
+        self.var_strip.set_visible(False)  # shown when a morph made several variations
+        right_col.append(self.var_strip)
         panels_box.append(right_col)
 
         status_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -318,7 +457,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.gloss_scale = self._make_slider(sliders_row, "Material Gloss", 0.85)
         self.inflation_scale = self._make_slider(sliders_row, "Inflation Level", 0.75)
         self.seam_scale = self._make_slider(sliders_row, "Seam Prominence", 0.70)
-        self.lora_scale = self._make_slider(sliders_row, "LoRA Strength", 0.85)
+        self.lora_scale = self._make_slider(
+            sliders_row, "LoRA Strength", 0.85, maximum=LORA_SCALE_MAX
+        )
         self.lora_scale.get_parent().set_visible(False)  # shown once a LoRA is loaded
         rows_box.append(sliders_row)
 
@@ -398,6 +539,45 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         seed_box.append(self.seed_random_check)
         gen_row.append(seed_box)
 
+        subject_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        subject_box.set_valign(Gtk.Align.CENTER)
+        subject_lbl = Gtk.Label(label="Subject:")
+        self.subject_entry = Gtk.Entry()
+        self.subject_entry.set_placeholder_text("e.g. white puppy")
+        self.subject_entry.set_width_chars(16)
+        self.subject_entry.set_tooltip_text("Name what's in the photo so the toy keeps its look")
+        subject_box.append(subject_lbl)
+        subject_box.append(self.subject_entry)
+        gen_row.append(subject_box)
+
+        var_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        var_box.set_valign(Gtk.Align.CENTER)
+        var_lbl = Gtk.Label(label="Variations:")
+        self.var_dropdown = Gtk.DropDown.new_from_strings([str(n) for n in VARIATION_COUNTS])
+        self.var_dropdown.set_selected(0)
+        self.var_dropdown.set_tooltip_text("Make several results with different seeds, then pick one")
+        var_box.append(var_lbl)
+        var_box.append(self.var_dropdown)
+        gen_row.append(var_box)
+
+        self.tags_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        tags_lbl = Gtk.Label(label="LoRA Tags:")
+        tags_lbl.set_valign(Gtk.Align.START)
+        tags_lbl.set_margin_top(2)
+        tags_lbl.set_tooltip_text(
+            "Tags this LoRA was trained on. Only material, valve, face and shape tags are offered."
+        )
+        self.tags_flow = Gtk.FlowBox()
+        self.tags_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.tags_flow.set_max_children_per_line(30)
+        self.tags_flow.set_column_spacing(6)
+        self.tags_flow.set_row_spacing(6)
+        self.tags_flow.set_hexpand(True)
+        self.tags_row.append(tags_lbl)
+        self.tags_row.append(self.tags_flow)
+        self.tags_row.set_visible(False)  # shown while a LoRA with tags is loaded
+        rows_box.append(self.tags_row)
+
         self.morph_btn = Gtk.Button(label="Morph!")
         self.morph_btn.add_css_class("suggested-action")
         self.morph_btn.add_css_class("pill")
@@ -408,12 +588,14 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         outer_ctrl.append(self.morph_btn)
 
     @staticmethod
-    def _make_slider(parent: Gtk.Box, title: str, default: float) -> Gtk.Scale:
+    def _make_slider(
+        parent: Gtk.Box, title: str, default: float, maximum: float = 1.0
+    ) -> Gtk.Scale:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_hexpand(True)
         lbl = Gtk.Label(label=title)
         lbl.set_xalign(0.0)
-        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, 1.0, 0.05)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, maximum, 0.05)
         scale.set_value(default)
         scale.set_draw_value(True)
         scale.set_value_pos(Gtk.PositionType.RIGHT)
@@ -430,9 +612,97 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             int(round(rgba.blue * 255)),
         )
 
+    # ------------------------------------------------------------ settings
+
+    def _settings_dict(self) -> dict:
+        rgba = self.tint_btn.get_rgba()
+        return {
+            "gloss": self.gloss_scale.get_value(),
+            "inflation": self.inflation_scale.get_value(),
+            "seam": self.seam_scale.get_value(),
+            "lora_scale": self.lora_scale.get_value(),
+            "vinyl_style": VINYL_STYLE_KEYS[self.vinyl_dropdown.get_selected()],
+            "tint": [rgba.red, rgba.green, rgba.blue],
+            "bg_mode": BG_MODE_KEYS[self.bg_dropdown.get_selected()],
+            "quality": QUALITY_KEYS[self.quality_dropdown.get_selected()],
+            "seed_random": self.seed_random_check.get_active(),
+            "seed": int(self.seed_spin.get_value()),
+            "subject": self.subject_entry.get_text(),
+            "variations": VARIATION_COUNTS[self.var_dropdown.get_selected()],
+            "lora_path": self.lora_path,
+            "sd15_base_path": self.sd15_base_path,
+            "lora_tag_choices": self.lora_tag_choices,
+        }
+
+    def _save_settings(self):
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            tmp_path = SETTINGS_PATH + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(self._settings_dict(), f, indent=2)
+            os.replace(tmp_path, SETTINGS_PATH)
+        except OSError:
+            pass  # settings are a convenience; never block the app over them
+
+    def _load_settings(self):
+        try:
+            with open(SETTINGS_PATH, encoding="utf-8") as f:
+                s = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(s, dict):
+            return
+
+        def restore(key, apply):
+            if key in s:
+                try:
+                    apply(s[key])
+                except (TypeError, ValueError, KeyError, IndexError):
+                    pass
+
+        restore("gloss", lambda v: self.gloss_scale.set_value(float(v)))
+        restore("inflation", lambda v: self.inflation_scale.set_value(float(v)))
+        restore("seam", lambda v: self.seam_scale.set_value(float(v)))
+        restore("lora_scale", lambda v: self.lora_scale.set_value(float(v)))
+        restore("vinyl_style", lambda v: self.vinyl_dropdown.set_selected(VINYL_STYLE_KEYS.index(v)))
+        def restore_tint(v):
+            rgba = Gdk.RGBA()
+            rgba.red, rgba.green, rgba.blue, rgba.alpha = float(v[0]), float(v[1]), float(v[2]), 1.0
+            self.tint_btn.set_rgba(rgba)
+
+        restore("tint", restore_tint)
+        restore("bg_mode", lambda v: self.bg_dropdown.set_selected(BG_MODE_KEYS.index(v)))
+        restore("quality", lambda v: self.quality_dropdown.set_selected(QUALITY_KEYS.index(v)))
+        restore("seed", lambda v: self.seed_spin.set_value(int(v)))
+        restore("seed_random", lambda v: self.seed_random_check.set_active(bool(v)))
+        restore("subject", lambda v: self.subject_entry.set_text(str(v)))
+        restore("variations", lambda v: self.var_dropdown.set_selected(VARIATION_COUNTS.index(int(v))))
+        restore("lora_tag_choices", lambda v: self.lora_tag_choices.update(
+            {str(k): [str(t) for t in tags] for k, tags in dict(v).items()}
+        ))
+
+        base = s.get("sd15_base_path")
+        if isinstance(base, str) and os.path.isfile(base) and not check_sd15_checkpoint(base):
+            self._apply_sd15_base(base, announce=False)
+        lora = s.get("lora_path")
+        if isinstance(lora, str) and os.path.isfile(lora):
+            self._apply_lora(lora, announce=False)
+            self.status_label.set_label(
+                f"Restored your last settings, including LoRA {os.path.basename(lora)}. "
+                "Load a photo to begin."
+            )
+
+    def _on_close_request(self, _window) -> bool:
+        if self.cancel_event is not None:
+            self.cancel_event.set()
+        self._save_settings()
+        return False  # let the window close
+
+    # ------------------------------------------------------------ controls
+
     def _on_vinyl_style_changed(self, dropdown: Gtk.DropDown, _pspec):
         style_key = VINYL_STYLE_KEYS[dropdown.get_selected()]
-        self.tint_btn.set_sensitive(style_key in ("tinted", "translucent"))
+        self.tint_btn.set_sensitive(style_key in TINTABLE_STYLES)
 
     def _on_bg_mode_changed(self, dropdown: Gtk.DropDown, _pspec):
         if self.is_busy or not self.engine.has_cache():
@@ -455,6 +725,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_seed_random_toggled(self, check: Gtk.CheckButton):
         self.seed_spin.set_sensitive(not check.get_active())
+
+    def _on_compare_toggled(self, btn: Gtk.ToggleButton):
+        self.output_canvas.set_compare(btn.get_active())
+
+    # -------------------------------------------------------------- photos
 
     def _on_open_clicked(self, _btn):
         dialog = Gtk.FileDialog(title="Select Human or Animal Photo")
@@ -485,7 +760,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _load_source_photo(self, path: str) -> bool:
         if self.is_busy:
-            self.status_label.set_label("Wait for the current morph to finish, or cancel it.")
+            self.status_label.set_label(BUSY_MESSAGE)
             return False
         try:
             image = Image.open(path).convert("RGB")
@@ -496,15 +771,21 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.engine.clear_cache()
         self.result_image = None
         self.output_canvas.clear()
+        self.output_canvas.set_compare_source(image)
+        self.compare_btn.set_active(False)
+        self.compare_btn.set_sensitive(False)
+        self._clear_variations()
         self.save_btn.set_sensitive(False)
         self.input_canvas.set_pil_image(self.source_image)
         self.morph_btn.set_sensitive(True)
         self.status_label.set_label(f"Loaded: {os.path.basename(path)}")
         return True
 
+    # --------------------------------------------------------------- LoRAs
+
     def _on_lora_clicked(self, _btn):
         if self.is_busy:
-            self.status_label.set_label("Wait for the current morph to finish, or cancel it.")
+            self.status_label.set_label(BUSY_MESSAGE)
             return
         dialog = Gtk.FileDialog(title="Select Pooltoy LoRA for SDXL or SD 1.5 (.safetensors)")
         lora_filter = Gtk.FileFilter()
@@ -519,30 +800,91 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         try:
             gfile = dialog.open_finish(result)
             if gfile:
-                path = gfile.get_path()
-                info = inspect_lora(path)
-                if info.problem:
-                    # Keep whatever LoRA was loaded before.
-                    self.status_label.set_label(f"Can't use {os.path.basename(path)}: {info.problem}")
-                    return
-                self.lora_path = path
-                self.lora_btn.set_label(f"LoRA: {os.path.basename(self.lora_path)[:18]}")
-                self.lora_scale.get_parent().set_visible(True)
-                is_sd15 = info.family == FAMILY_SD15
-                self.sd15_base_btn.set_visible(is_sd15)
-                if is_sd15:
-                    self.status_label.set_label(
-                        f"Loaded LoRA: {os.path.basename(path)}. It's for Stable Diffusion 1.5, "
-                        "so morphs will use SD 1.5 at 768 px."
-                    )
-                else:
-                    self.status_label.set_label(f"Loaded LoRA: {os.path.basename(path)}")
+                self._apply_lora(gfile.get_path(), announce=True)
         except GLib.Error:
             pass
 
+    def _apply_lora(self, path: str, announce: bool) -> bool:
+        info = inspect_lora(path)
+        if info.problem:
+            # Keep whatever LoRA was loaded before.
+            if announce:
+                self.status_label.set_label(f"Can't use {os.path.basename(path)}: {info.problem}")
+            return False
+        self.lora_path = path
+        self.lora_family = info.family
+        self.lora_btn.set_label(f"LoRA: {os.path.basename(self.lora_path)[:18]}")
+        self.lora_clear_btn.set_visible(True)
+        self.lora_scale.get_parent().set_visible(True)
+        is_sd15 = info.family == FAMILY_SD15
+        self.sd15_base_btn.set_visible(is_sd15)
+        self.sd15_clear_btn.set_visible(is_sd15 and self.sd15_base_path is not None)
+        self._rebuild_tag_toggles(info)
+        if announce:
+            if is_sd15:
+                self.status_label.set_label(
+                    f"Loaded LoRA: {os.path.basename(path)}. It's for Stable Diffusion 1.5, "
+                    "so morphs will use SD 1.5 at 768 px."
+                )
+            else:
+                self.status_label.set_label(f"Loaded LoRA: {os.path.basename(path)}")
+        return True
+
+    def _on_lora_clear_clicked(self, _btn):
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+            return
+        name = os.path.basename(self.lora_path or "")
+        self.lora_path = None
+        self.lora_family = None
+        self.lora_btn.set_label("Load Pooltoy LoRA (Optional)")
+        self.lora_clear_btn.set_visible(False)
+        self.lora_scale.get_parent().set_visible(False)
+        self.sd15_base_btn.set_visible(False)
+        self.sd15_clear_btn.set_visible(False)
+        self._clear_tag_toggles()
+        self.status_label.set_label(f"Stopped using LoRA {name}. Morphs will use SDXL.")
+
+    def _clear_tag_toggles(self):
+        child = self.tags_flow.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.tags_flow.remove(child)
+            child = nxt
+        self.tags_row.set_visible(False)
+
+    def _rebuild_tag_toggles(self, info):
+        self._clear_tag_toggles()
+
+        defaults = info.tags[len(info.trigger):]
+        chosen = self.lora_tag_choices.get(self.lora_path, defaults)
+        for tag in info.trigger:
+            check = Gtk.CheckButton(label=tag)
+            check.set_active(True)
+            check.set_sensitive(False)
+            check.set_tooltip_text("Trigger word: always used with this LoRA")
+            self.tags_flow.append(check)
+        for tag in info.available:
+            check = Gtk.CheckButton(label=tag)
+            check.set_active(tag in chosen)
+            check.connect("toggled", self._on_tag_toggled, tag)
+            self.tags_flow.append(check)
+        self.tags_row.set_visible(bool(info.trigger or info.available))
+
+    def _on_tag_toggled(self, btn: Gtk.CheckButton, tag: str):
+        if self.lora_path is None:
+            return
+        info = inspect_lora(self.lora_path)
+        chosen = list(self.lora_tag_choices.get(self.lora_path, info.tags[len(info.trigger):]))
+        if btn.get_active() and tag not in chosen:
+            chosen.append(tag)
+        elif not btn.get_active() and tag in chosen:
+            chosen.remove(tag)
+        self.lora_tag_choices[self.lora_path] = chosen
+
     def _on_sd15_base_clicked(self, _btn):
         if self.is_busy:
-            self.status_label.set_label("Wait for the current morph to finish, or cancel it.")
+            self.status_label.set_label(BUSY_MESSAGE)
             return
         dialog = Gtk.FileDialog(title="Select SD 1.5 Base Checkpoint (.safetensors)")
         ckpt_filter = Gtk.FileFilter()
@@ -562,11 +904,27 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 if problem:
                     self.status_label.set_label(f"Can't use {os.path.basename(path)}: {problem}")
                     return
-                self.sd15_base_path = path
-                self.sd15_base_btn.set_label(f"SD 1.5 Base: {os.path.basename(path)[:14]}")
-                self.status_label.set_label(f"Loaded SD 1.5 base: {os.path.basename(path)}")
+                self._apply_sd15_base(path, announce=True)
         except GLib.Error:
             pass
+
+    def _apply_sd15_base(self, path: str, announce: bool):
+        self.sd15_base_path = path
+        self.sd15_base_btn.set_label(f"SD 1.5 Base: {os.path.basename(path)[:14]}")
+        self.sd15_clear_btn.set_visible(self.lora_family == FAMILY_SD15)
+        if announce:
+            self.status_label.set_label(f"Loaded SD 1.5 base: {os.path.basename(path)}")
+
+    def _on_sd15_clear_clicked(self, _btn):
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+            return
+        self.sd15_base_path = None
+        self.sd15_base_btn.set_label("SD 1.5 Base: Default")
+        self.sd15_clear_btn.set_visible(False)
+        self.status_label.set_label("SD 1.5 morphs will use the default Stable Diffusion 1.5.")
+
+    # -------------------------------------------------------------- export
 
     def _on_save_clicked(self, _btn):
         if not self.result_image:
@@ -584,32 +942,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         except GLib.Error:
             pass
 
-    def _on_morph_clicked(self, _btn):
-        if self.is_busy:
-            self._cancel_morph()
-            return
-        if not self.source_image:
-            return
+    # ---------------------------------------------------------- busy state
 
-        if self.seed_random_check.get_active():
-            self.seed_spin.set_value(random.randint(0, SEED_MAX))
-        else:
-            self.seed_spin.update()  # commit a value typed without pressing Enter
-        seed = int(self.seed_spin.get_value())
-
-        self.is_busy = True
-        self.cancel_event = threading.Event()
-        self.morph_btn.set_label("Cancel")
-        self.morph_btn.remove_css_class("suggested-action")
-        self.morph_btn.add_css_class("destructive-action")
-        self.save_btn.set_sensitive(False)
-        self.progress.set_fraction(0.0)
-
-        bg_mode = BG_MODE_KEYS[self.bg_dropdown.get_selected()]
-        vinyl_style = VINYL_STYLE_KEYS[self.vinyl_dropdown.get_selected()]
+    def _collect_params(self, seed: int) -> MorphParams:
         quality = QUALITY_KEYS[self.quality_dropdown.get_selected()]
-
-        params = MorphParams(
+        return MorphParams(
             gloss=self.gloss_scale.get_value(),
             inflation=self.inflation_scale.get_value(),
             seam_prominence=self.seam_scale.get_value(),
@@ -618,18 +955,42 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             lora_path=self.lora_path,
             lora_scale=self.lora_scale.get_value(),
             sd15_base=self.sd15_base_path,
-            bg_mode=bg_mode,
-            vinyl_style=vinyl_style,
+            lora_tags=self.lora_tag_choices.get(self.lora_path) if self.lora_path else None,
+            bg_mode=BG_MODE_KEYS[self.bg_dropdown.get_selected()],
+            vinyl_style=VINYL_STYLE_KEYS[self.vinyl_dropdown.get_selected()],
             tint_rgb=self._get_selected_tint_rgb(),
             seed=seed,
             steps=QUALITY_STEPS[quality],
+            subject=self.subject_entry.get_text().strip(),
         )
 
-        src_copy = self.source_image.copy()
-        thread = threading.Thread(
-            target=self._worker_morph, args=(src_copy, params, self.cancel_event), daemon=True
-        )
-        thread.start()
+    def _next_seed(self) -> int:
+        if self.seed_random_check.get_active():
+            self.seed_spin.set_value(random.randint(0, SEED_MAX))
+        else:
+            self.seed_spin.update()  # commit a value typed without pressing Enter
+        return int(self.seed_spin.get_value())
+
+    def _enter_busy(self):
+        self.is_busy = True
+        self.cancel_event = threading.Event()
+        self.morph_btn.set_label("Cancel")
+        self.morph_btn.remove_css_class("suggested-action")
+        self.morph_btn.add_css_class("destructive-action")
+        self.morph_btn.set_sensitive(True)
+        self.save_btn.set_sensitive(False)
+        self.progress.set_fraction(0.0)
+
+    def _leave_busy(self):
+        self.is_busy = False
+        self.cancel_event = None
+        self.morph_btn.set_label("Morph!")
+        self.morph_btn.remove_css_class("destructive-action")
+        self.morph_btn.add_css_class("suggested-action")
+        self.morph_btn.set_sensitive(self.source_image is not None)
+        # A cancelled or failed run leaves the previous result (if any) exportable.
+        self.save_btn.set_sensitive(self.result_image is not None)
+        self.compare_btn.set_sensitive(self.result_image is not None)
 
     def _cancel_morph(self):
         if self.cancel_event is None or self.cancel_event.is_set():
@@ -639,68 +1000,291 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.morph_btn.set_label("Cancelling...")
         self.status_label.set_label("Cancelling after the current step...")
 
+    def _show_result(self, img: Image.Image, bg_mode: str):
+        self.result_image = img
+        self.output_canvas.set_result(img, is_transparent=(bg_mode == "transparent"))
+        self.compare_btn.set_sensitive(True)
+
+    # ------------------------------------------------------ morph + variations
+
+    def _on_morph_clicked(self, _btn):
+        if self.is_busy:
+            self._cancel_morph()
+            return
+        if not self.source_image:
+            return
+
+        first_seed = self._next_seed()
+        count = VARIATION_COUNTS[self.var_dropdown.get_selected()]
+        params_list = [
+            self._collect_params((first_seed + i) % (SEED_MAX + 1)) for i in range(count)
+        ]
+        self._clear_variations()
+        self._enter_busy()
+        # A batch may have pointed Compare at one of its photos.
+        self.output_canvas.set_compare_source(self.source_image)
+
+        src_copy = self.source_image.copy()
+        thread = threading.Thread(
+            target=self._worker_morph, args=(src_copy, params_list, self.cancel_event), daemon=True
+        )
+        thread.start()
+
     def _worker_morph(
-        self, src_img: Image.Image, params: MorphParams, cancel_event: threading.Event
+        self, src_img: Image.Image, params_list: List[MorphParams], cancel_event: threading.Event
     ):
-        def update_status(msg: str):
-            if not cancel_event.is_set():
-                GLib.idle_add(self.status_label.set_label, msg)
+        count = len(params_list)
+        for idx, params in enumerate(params_list):
+            prefix = f"Variation {idx + 1}/{count}: " if count > 1 else ""
 
-        def update_step(step: int, total: int):
-            if cancel_event.is_set():
+            def update_status(msg: str, prefix=prefix):
+                if not cancel_event.is_set():
+                    GLib.idle_add(self.status_label.set_label, prefix + msg)
+
+            def update_step(step: int, total: int, idx=idx, prefix=prefix):
+                if cancel_event.is_set():
+                    return
+                GLib.idle_add(self.progress.set_fraction, (idx + step / float(total)) / count)
+                GLib.idle_add(
+                    self.status_label.set_label,
+                    f"{prefix}Morphing vinyl surface... step {step}/{total}",
+                )
+
+            try:
+                out_img = self.engine.morph(
+                    src_img,
+                    params,
+                    status_cb=update_status,
+                    step_cb=update_step,
+                    cancel_event=cancel_event,
+                )
+            except MorphCancelled:
+                GLib.idle_add(self._on_morph_complete, params_list, "cancelled")
                 return
-            frac = step / float(total)
-            GLib.idle_add(self.progress.set_fraction, frac)
+            except Exception as exc:
+                GLib.idle_add(self._on_morph_complete, params_list, str(exc))
+                return
+            cache = self.engine.get_cache()
             GLib.idle_add(
-                self.status_label.set_label, f"Morphing vinyl surface... step {step}/{total}"
+                self._on_variation_done, Variation(out_img, cache, params.seed), params, count
+            )
+        GLib.idle_add(self._on_morph_complete, params_list, None)
+
+    def _on_variation_done(self, variation: Variation, params: MorphParams, count: int):
+        self.variations.append(variation)
+        index = len(self.variations) - 1
+        if count > 1:  # the count this run started with, not the dropdown now
+            self._add_variation_thumb(index)
+        if index == 0:
+            self._select_variation(0, bg_mode=params.bg_mode)
+
+    def _add_variation_thumb(self, index: int):
+        variation = self.variations[index]
+        thumb = variation.image.copy()
+        thumb.thumbnail((THUMB_SIZE, THUMB_SIZE))
+        picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pil_to_pixbuf(thumb)))
+        picture.set_size_request(THUMB_SIZE, THUMB_SIZE)
+        btn = Gtk.ToggleButton()
+        btn.set_child(picture)
+        btn.set_tooltip_text(f"Variation {index + 1} (seed {variation.seed})")
+        first = self.var_strip.get_first_child()
+        if first is not None:
+            btn.set_group(first)
+        btn.connect("toggled", self._on_variation_thumb_toggled, index)
+        self.var_strip.append(btn)
+        self.var_strip.set_visible(True)
+        if index == self.selected_variation:
+            btn.set_active(True)
+
+    def _on_variation_thumb_toggled(self, btn: Gtk.ToggleButton, index: int):
+        if btn.get_active() and index != self.selected_variation:
+            self._select_variation(index)
+
+    def _select_variation(self, index: int, bg_mode: Optional[str] = None):
+        variation = self.variations[index]
+        self.selected_variation = index
+        bg_mode = bg_mode or BG_MODE_KEYS[self.bg_dropdown.get_selected()]
+        image = variation.image
+        if not self.is_busy:
+            # Background switching and Export work on the selected variation.
+            self.engine.set_cache(variation.cache)
+            image = self.engine.recomposite_cached(bg_mode) or variation.image
+        self._show_result(image, bg_mode)
+        self.seed_spin.set_value(variation.seed)
+        thumb = self.var_strip.get_first_child()
+        i = 0
+        while thumb is not None:
+            if i == index and not thumb.get_active():
+                thumb.set_active(True)
+            thumb = thumb.get_next_sibling()
+            i += 1
+        if len(self.variations) > 1 and not self.is_busy:
+            self.save_btn.set_sensitive(True)
+            self.status_label.set_label(
+                f"Showing variation {index + 1} (seed {variation.seed}). "
+                "Untick Random to reuse this seed."
             )
 
-        try:
-            out_img = self.engine.morph(
-                src_img,
-                params,
-                status_cb=update_status,
-                step_cb=update_step,
-                cancel_event=cancel_event,
-            )
-            GLib.idle_add(self._on_morph_complete, out_img, params, None)
-        except MorphCancelled:
-            GLib.idle_add(self._on_morph_complete, None, params, "cancelled")
-        except Exception as exc:
-            GLib.idle_add(self._on_morph_complete, None, params, str(exc))
+    def _clear_variations(self):
+        self.variations = []
+        self.selected_variation = -1
+        child = self.var_strip.get_first_child()
+        while child is not None:
+            nxt = child.get_next_sibling()
+            self.var_strip.remove(child)
+            child = nxt
+        self.var_strip.set_visible(False)
 
-    def _on_morph_complete(
-        self, out_img: Optional[Image.Image], params: MorphParams, err: Optional[str]
-    ):
-        self.is_busy = False
-        self.cancel_event = None
-        self.morph_btn.set_label("Morph!")
-        self.morph_btn.remove_css_class("destructive-action")
-        self.morph_btn.add_css_class("suggested-action")
-        self.morph_btn.set_sensitive(True)
-        # A cancelled or failed run leaves the previous result (if any) exportable.
+    def _on_morph_complete(self, params_list: List[MorphParams], err: Optional[str]):
+        self._leave_busy()
+        if self.variations and 0 <= self.selected_variation < len(self.variations):
+            # Now that no morph is running, point background switching at the
+            # variation on screen.
+            self._select_variation(self.selected_variation)
         self.save_btn.set_sensitive(self.result_image is not None)
+        self._save_settings()
 
+        done = len(self.variations)
         if err == "cancelled":
-            self.status_label.set_label("Morph cancelled.")
             self.progress.set_fraction(0.0)
+            self.status_label.set_label(
+                f"Morph cancelled. Kept {done} finished variation{'s' if done != 1 else ''}."
+                if done else "Morph cancelled."
+            )
             return
         if err:
-            self.status_label.set_label(f"Error: {err}")
             self.progress.set_fraction(0.0)
+            self.status_label.set_label(f"Error: {err}")
             return
 
-        if out_img:
-            self.result_image = out_img
-            self.output_canvas.set_result(
-                out_img, is_transparent=(params.bg_mode == "transparent")
-            )
-            self.save_btn.set_sensitive(True)
-            self.progress.set_fraction(1.0)
+        self.progress.set_fraction(1.0)
+        if len(params_list) > 1:
             self.status_label.set_label(
-                f"Morph complete (seed {params.seed}). "
+                f"Made {done} variations. Click one below the result to pick it, then "
+                "click 'Export PNG'."
+            )
+        else:
+            self.status_label.set_label(
+                f"Morph complete (seed {params_list[0].seed}). "
                 "Switch 'Background' anytime or click 'Export PNG'."
             )
+
+    # --------------------------------------------------------------- batch
+
+    def _on_batch_clicked(self, _btn):
+        if self.is_busy:
+            self.status_label.set_label(BUSY_MESSAGE)
+            return
+        dialog = Gtk.FileDialog(title="Select a Folder of Photos to Morph")
+        dialog.select_folder(self, None, self._on_batch_folder_selected)
+
+    def _on_batch_folder_selected(self, dialog: Gtk.FileDialog, result):
+        try:
+            gfile = dialog.select_folder_finish(result)
+        except GLib.Error:
+            return
+        if not gfile or not gfile.get_path():
+            return
+        folder = gfile.get_path()
+        photos = sorted(
+            os.path.join(folder, name)
+            for name in os.listdir(folder)
+            if name.lower().endswith(IMAGE_EXTENSIONS)
+            and os.path.isfile(os.path.join(folder, name))
+        )
+        if not photos:
+            self.status_label.set_label(f"No PNG, JPG or WEBP photos in {folder}.")
+            return
+        out_dir = os.path.join(folder, "vinyl-morph-output")
+
+        base_params = self._collect_params(self._next_seed())
+        random_seeds = self.seed_random_check.get_active()
+        self._clear_variations()
+        self._enter_busy()
+        thread = threading.Thread(
+            target=self._worker_batch,
+            args=(photos, out_dir, base_params, random_seeds, self.cancel_event),
+            daemon=True,
+        )
+        thread.start()
+
+    def _worker_batch(
+        self,
+        photos: List[str],
+        out_dir: str,
+        base_params: MorphParams,
+        random_seeds: bool,
+        cancel_event: threading.Event,
+    ):
+        saved, failed = 0, []
+        count = len(photos)
+        last: Optional[Tuple[Image.Image, MorphParams, Image.Image]] = None
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except OSError as exc:
+            GLib.idle_add(self._on_batch_complete, 0, [], out_dir, f"Can't create {out_dir}: {exc}", None)
+            return
+
+        for idx, path in enumerate(photos):
+            name = os.path.basename(path)
+            if cancel_event.is_set():
+                break
+            seed = random.randint(0, SEED_MAX) if random_seeds else base_params.seed
+            params = dataclasses.replace(base_params, seed=seed)
+
+            def update_step(step: int, total: int, idx=idx, name=name):
+                if cancel_event.is_set():
+                    return
+                GLib.idle_add(self.progress.set_fraction, (idx + step / float(total)) / count)
+                GLib.idle_add(
+                    self.status_label.set_label,
+                    f"Batch {idx + 1}/{count}: {name} — step {step}/{total}",
+                )
+
+            GLib.idle_add(self.status_label.set_label, f"Batch {idx + 1}/{count}: {name}")
+            try:
+                photo = Image.open(path).convert("RGB")
+                out_img = self.engine.morph(
+                    photo, params, step_cb=update_step, cancel_event=cancel_event
+                )
+                stem = os.path.splitext(name)[0]
+                out_img.save(os.path.join(out_dir, f"{stem}_pooltoy.png"), format="PNG")
+                saved += 1
+                last = (out_img, params, photo)
+            except MorphCancelled:
+                break
+            except Exception as exc:  # keep going with the rest of the folder
+                failed.append(f"{name} ({exc})")
+        GLib.idle_add(self._on_batch_complete, saved, failed, out_dir, None, last)
+
+    def _on_batch_complete(
+        self,
+        saved: int,
+        failed: List[str],
+        out_dir: str,
+        err: Optional[str],
+        last: Optional[Tuple[Image.Image, MorphParams, Image.Image]],
+    ):
+        was_cancelled = self.cancel_event is not None and self.cancel_event.is_set()
+        if last is not None:
+            # Show the last batch result; Compare uses that photo, not the one
+            # loaded in the left panel.
+            self._show_result(last[0], last[1].bg_mode)
+            self.output_canvas.set_compare_source(last[2])
+        self._leave_busy()
+        self._save_settings()
+        if err:
+            self.progress.set_fraction(0.0)
+            self.status_label.set_label(f"Error: {err}")
+            return
+        self.progress.set_fraction(1.0 if saved and not was_cancelled else 0.0)
+        verb = "Batch cancelled" if was_cancelled else "Batch finished"
+        message = f"{verb}: saved {saved} pooltoy{'s' if saved != 1 else ''} to {out_dir}."
+        if failed:
+            message += f" Couldn't morph {len(failed)}: {', '.join(failed[:3])}"
+            if len(failed) > 3:
+                message += ", …"
+        self.status_label.set_label(message)
 
 
 class InflatoMorphApp(Adw.Application):

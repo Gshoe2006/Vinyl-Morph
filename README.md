@@ -13,6 +13,12 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Zero-Wait Background Switching:** Switch between **Original Background**, **Studio Backdrop**, and **Transparent PNG** (with live alpha checkerboard preview) instantaneously after morphing without re-running Stable Diffusion.
 - **Custom Pooltoy LoRA Support:** Load a `.safetensors` LoRA from the header bar. SDXL-family LoRAs (SDXL 1.0, Pony, Illustrious, NoobAI) run on SDXL; **SD 1.5 LoRAs** switch the app to Stable Diffusion 1.5 at 768 px automatically, with an optional custom SD 1.5 base checkpoint. Each LoRA's trigger word and material tags are read from the file. SD 2, SD3 and Flux LoRAs are refused with a clear message.
 - **Seed, Quality and Cancel:** Reproduce a result with its seed, trade speed for detail (Fast / Balanced / Best), and cancel a running morph. Drag a photo onto the Original Photo panel to load it.
+- **LoRA Tags:** Tick the material, valve, face and shape tags a LoRA was trained on (e.g. `ultragloss` vs `matte`, `valve on belly` vs `no valve`). Body tags are never offered. Choices are remembered per LoRA.
+- **Subject & Variations:** Name what's in the photo ("white puppy") and make 1, 2 or 4 variations at once, then pick one from the thumbnail strip.
+- **Compare:** Drag a before/after divider across the result.
+- **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it.
+- **More finishes:** Glitter Vinyl, Metallic Foil and Beach-Ball Stripes, alongside Natural, Tinted and Translucent.
+- **Remembers your settings** (sliders, finish, LoRA, tags, base model) in `~/.config/vinyl-morph/settings.json`.
 
 ## Install on CachyOS / Arch Linux (recommended)
 

@@ -40,6 +40,25 @@ DEFAULT_LORA_TAGS = [
     "pooltoy", "shiny body", "glossy body", "welded seams", "flat eyes", "flat mouth",
     "permanent smile", "inflatable plug cap",
 ]
+# Tags offered as toggles in the UI: only material, valve, face and shape
+# tags. A LoRA's other training tags are never offered: body tags for safety,
+# and scene/camera tags (beach, side view...) because the morphed subject is
+# cut out and placed back on the user's own photo.
+SAFE_TOGGLE_TAGS = [
+    "glossy", "ultragloss", "shiny", "shiny body", "glossy body", "matte",
+    "translucent", "translucent body", "clear body", "translucent glow",
+    "welded seams", "seams", "valve on belly", "valve on hip", "valve on back",
+    "valve on head", "no valve", "inflatable plug cap", "toy proportions", "chonk",
+    "slim", "thin arms", "flat face", "flat eyes", "flat mouth", "permanent smile",
+    "smile", "faceless", "closed eyes",
+]
+# Toggles offered for a LoRA with no recorded tags, from the Pool Toys v2 guide.
+DEFAULT_LORA_AVAILABLE = [
+    "pooltoy", "shiny body", "glossy body", "welded seams", "translucent body",
+    "translucent glow", "flat face", "flat eyes", "flat mouth", "permanent smile",
+    "faceless", "inflatable plug cap",
+]
+CLIP_MAX_TOKENS = 77
 
 
 @dataclass
@@ -59,6 +78,7 @@ class MorphParams:
     steps: int = 30                               # scheduler steps before img2img strength
     subject: str = ""                             # e.g. "white puppy"; empty = let SDXL infer it
     sd15_base: Optional[str] = None               # SD 1.5 checkpoint file; None = SD15_DEFAULT_BASE
+    lora_tags: Optional[List[str]] = None         # chosen tag toggles; None = the LoRA's defaults
 
 
 class MorphCancelled(Exception):
@@ -69,7 +89,9 @@ class MorphCancelled(Exception):
 class LoraInfo:
     family: Optional[str]                  # FAMILY_SDXL, FAMILY_SD15, or None if unusable
     problem: Optional[str] = None          # why it can't be used, when family is None
-    tags: List[str] = field(default_factory=list)  # trigger + material tags for the prompt
+    tags: List[str] = field(default_factory=list)       # trigger + default-on tags
+    trigger: List[str] = field(default_factory=list)    # always in the prompt
+    available: List[str] = field(default_factory=list)  # tags offered as toggles
 
 
 def _read_safetensors_header(path: str) -> Tuple[dict, List[str]]:
@@ -117,19 +139,20 @@ def inspect_lora(path: str) -> LoraInfo:
             f"This LoRA was made for {unsupported}, which Vinyl-Morph can't run. Choose one "
             "whose base model is SDXL 1.0, Pony, Illustrious, NoobAI or SD 1.5.",
         )
-    return LoraInfo(family, tags=_lora_prompt_tags(metadata))
+    trigger, defaults, available = _lora_prompt_tags(metadata)
+    return LoraInfo(family, tags=trigger + defaults, trigger=trigger, available=available)
 
 
-def _lora_prompt_tags(metadata: dict) -> List[str]:
-    """The LoRA's trigger word plus whichever material tags it was trained on."""
-    tags: List[str] = []
-    trigger = metadata.get("modelspec.trigger_phrase", "").strip()
-    if not trigger:
+def _lora_prompt_tags(metadata: dict) -> Tuple[List[str], List[str], List[str]]:
+    """Returns (trigger, default-on tags, tags offered as toggles) for a LoRA."""
+    trigger: List[str] = []
+    phrase = metadata.get("modelspec.trigger_phrase", "").strip()
+    if not phrase:
         match = re.search(r"trigger(?: word)?s?\s*[:=]\s*([^\n]+)",
                           metadata.get("ss_training_comment", ""), re.IGNORECASE)
-        trigger = match.group(1).strip() if match else ""
-    if trigger:
-        tags.extend(t.strip() for t in trigger.split(",") if t.strip())
+        phrase = match.group(1).strip() if match else ""
+    if phrase:
+        trigger = [t.strip() for t in phrase.split(",") if t.strip()]
 
     trained: set = set()
     try:
@@ -139,10 +162,16 @@ def _lora_prompt_tags(metadata: dict) -> List[str]:
         pass
     trained.discard("")  # some files record a single empty tag
     if trained:
-        tags.extend(t for t in LORA_MATERIAL_TAGS if t in trained and t not in tags)
-    elif not tags:
-        tags = list(DEFAULT_LORA_TAGS)
-    return tags
+        defaults = [t for t in LORA_MATERIAL_TAGS if t in trained and t not in trigger]
+        available = [t for t in SAFE_TOGGLE_TAGS if t in trained and t not in trigger]
+        for t in defaults:  # default-on tags are always offered too
+            if t not in available:
+                available.append(t)
+    elif trigger:
+        defaults, available = [], []
+    else:
+        defaults, available = list(DEFAULT_LORA_TAGS), list(DEFAULT_LORA_AVAILABLE)
+    return trigger, defaults, available
 
 
 def check_lora_compatibility(path: str) -> Optional[str]:
@@ -371,12 +400,45 @@ class InflatoEngine:
         lum_arr = np.array(lum, dtype=np.float32) / 255.0
         tint_arr = np.array(tint_rgb, dtype=np.float32).reshape((1, 1, 3))
 
-        if vinyl_style == "tinted":
+        if vinyl_style in ("tinted", "glitter"):
             shaded_tint = np.clip(
                 tint_arr * (0.35 + 0.85 * lum_arr[:, :, None]), 0, 255
             ).astype(np.uint8)
             tinted_pil = Image.fromarray(shaded_tint, mode="RGB")
             stylized = Image.blend(subject_img, tinted_pil, alpha=0.72)
+            if vinyl_style == "glitter":
+                # Sprinkle bright specks so img2img starts from a sparkly surface.
+                rng = np.random.default_rng(7)
+                arr = np.array(stylized, dtype=np.float32)
+                specks = rng.random(lum_arr.shape) > 0.985
+                arr[specks] = np.clip(arr[specks] * 0.4 + 255 * 0.6, 0, 255)
+                stylized = Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        elif vinyl_style == "metallic":
+            # Exaggerated contrast reads as mirror-like reflections.
+            mirror_lum = np.power(lum_arr, 1.8)
+            shaded = np.clip(
+                tint_arr * (0.15 + 1.0 * mirror_lum[:, :, None]) + 70.0 * np.power(lum_arr[:, :, None], 6),
+                0, 255,
+            ).astype(np.uint8)
+            stylized = ImageEnhance.Contrast(Image.fromarray(shaded, mode="RGB")).enhance(1.3)
+        elif vinyl_style == "beachball":
+            # Classic beach-ball panels: vertical stripes across the subject.
+            panel_colors = np.array(
+                [(230, 40, 40), (255, 255, 255), (250, 210, 30), (255, 255, 255),
+                 (30, 110, 230), (255, 255, 255)], dtype=np.float32,
+            )
+            width = subject_img.width
+            if subject_mask is not None:
+                cols = np.where(np.array(subject_mask).max(axis=0) > 127)[0]
+                x0, x1 = (cols.min(), cols.max()) if cols.size else (0, width - 1)
+            else:
+                x0, x1 = 0, width - 1
+            xs = np.clip((np.arange(width) - x0) / max(1, x1 - x0), 0, 0.9999)
+            stripe = panel_colors[(xs * len(panel_colors)).astype(int)]  # (W, 3)
+            shaded = np.clip(
+                stripe[None, :, :] * (0.4 + 0.75 * lum_arr[:, :, None]), 0, 255
+            ).astype(np.uint8)
+            stylized = Image.fromarray(shaded, mode="RGB")
         else:
             high_contrast_lum = np.power(lum_arr, 0.85)
             clear_tint = np.clip(
@@ -526,6 +588,24 @@ class InflatoEngine:
             color_word = color_label
             gloss = "mirror-gloss wet-look" if p.gloss > 0.65 else "smooth semi-gloss"
             material_desc = f"{gloss} {color_label} PVC vinyl, crisp specular reflections"
+        elif p.vinyl_style == "glitter":
+            color_word = f"{color_label} glitter"
+            material_desc = (
+                f"{color_label} glitter vinyl with embedded holographic sparkle flakes, "
+                f"glossy clear coat"
+            )
+        elif p.vinyl_style == "metallic":
+            color_word = f"metallic {color_label}"
+            material_desc = (
+                f"chrome-like metallic {color_label} foil vinyl, mirror reflections, "
+                f"high-shine balloon finish"
+            )
+        elif p.vinyl_style == "beachball":
+            color_word = "red, yellow, blue and white striped"
+            material_desc = (
+                "classic beach-ball vinyl with bold red, yellow, blue and white panels, "
+                "glossy highlights"
+            )
         else:
             color_word = "glossy"
             material_desc = (
@@ -586,7 +666,34 @@ class InflatoEngine:
             "plushie, stuffed animal, faceless, blob, shapeless, "
             "cluttered background, metallic, blurry, deformed, watermark, text"
         )
+        if p.vinyl_style == "metallic":
+            negative_prompt = negative_prompt.replace("metallic, ", "")
+        if lora_tags and "faceless" in lora_tags:
+            negative_prompt = negative_prompt.replace("faceless, ", "")
         return prompt, prompt_2, negative_prompt
+
+    def _fit_prompts(
+        self, p: MorphParams, family: str, lora_tags: List[str], keep: int
+    ) -> Tuple[str, Optional[str], str]:
+        """Builds the prompts, dropping trailing LoRA tags until `prompt` fits in
+        CLIP's 77 tokens. The first `keep` tags (the trigger) are never dropped."""
+        tags = list(lora_tags)
+        tokenizer = getattr(self.pipe, "tokenizer", None)
+        while True:
+            built = self._build_prompts(p, family, tags or None)
+            if tokenizer is None or len(tags) <= keep:
+                return built
+            if len(tokenizer(built[0]).input_ids) <= CLIP_MAX_TOKENS:
+                return built
+            tags.pop()
+
+    def get_cache(self) -> Optional[CachedMorphLayers]:
+        return self._cache
+
+    def set_cache(self, cache: Optional[CachedMorphLayers]):
+        """Selects which morph (e.g. one of several variations) background
+        switching and recompositing work on."""
+        self._cache = cache
 
     @staticmethod
     def _build_translucent_alpha(
@@ -715,9 +822,14 @@ class InflatoEngine:
             isolated_subject, subject_mask, params.inflation, valve_px
         )
 
-        prompt, prompt_2, neg_prompt = self._build_prompts(
-            params, family, lora_info.tags if lora_info else None
-        )
+        if lora_info is None:
+            prompt, prompt_2, neg_prompt = self._build_prompts(params, family, None)
+        else:
+            chosen = lora_info.tags[len(lora_info.trigger):] if params.lora_tags is None \
+                else [t for t in params.lora_tags if t not in lora_info.trigger]
+            prompt, prompt_2, neg_prompt = self._fit_prompts(
+                params, family, lora_info.trigger + chosen, keep=len(lora_info.trigger)
+            )
 
         # Tested on the reference photo (seed 42): below about 0.7 the photo
         # comes through unchanged; around 0.74 gives glossy vinyl; at 0.8 and

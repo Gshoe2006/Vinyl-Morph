@@ -1,0 +1,82 @@
+# Maintainer: Gshoe2006 <https://github.com/Gshoe2006>
+#
+# Vinyl-Morph for CachyOS / Arch Linux.
+#
+# PyTorch comes from pacman: install whichever build fits your GPU first
+# (python-pytorch-opt-rocm, python-pytorch-opt-cuda or python-pytorch-opt).
+# Each one provides "python-pytorch". The few Python packages that are not in
+# the CachyOS/Arch repos (diffusers, accelerate, peft, rembg, pymatting) go into
+# a per-user venv the first time `vinyl-morph` runs.
+#
+# Set VINYL_MORPH_REPO to build from a local clone instead of GitHub, e.g.
+#   VINYL_MORPH_REPO=file:///path/to/Vinyl-Morph makepkg -si
+
+pkgname=vinyl-morph-git
+_appname=vinyl-morph
+_appid=io.github.gshoe2006.VinylMorph
+pkgver=r1.0000000
+pkgrel=1
+pkgdesc="GTK4/Libadwaita app that morphs photos into glossy PVC pooltoys with local SDXL"
+arch=('any')
+url="https://github.com/Gshoe2006/Vinyl-Morph"
+license=('custom:unknown')
+depends=(
+  'python'
+  'python-gobject'
+  'python-cairo'
+  'gtk4'
+  'libadwaita'
+  'python-pip'
+  # AI stack available in the repos
+  'python-pytorch'
+  'python-transformers'
+  'python-huggingface-hub'
+  'python-safetensors'
+  'python-pillow'
+  'python-numpy'
+  'python-psutil'
+  'python-yaml'
+  # rembg runtime dependencies (rembg itself is installed with --no-deps)
+  'python-onnxruntime'
+  'python-opencv'
+  'python-scipy'
+  'python-scikit-image'
+  'python-pooch'
+  'python-jsonschema'
+  'python-tqdm'
+  'python-numba'
+)
+makedepends=('git')
+optdepends=(
+  'python-pytorch-opt-rocm: AMD GPU acceleration (ROCm)'
+  'python-pytorch-opt-cuda: NVIDIA GPU acceleration (CUDA)'
+  'libnotify: desktop notifications during first-run setup'
+)
+provides=("$_appname")
+conflicts=("$_appname")
+source=("$_appname::git+${VINYL_MORPH_REPO:-https://github.com/Gshoe2006/Vinyl-Morph.git}"
+        'vinyl-morph.sh'
+        "$_appid.desktop"
+        'requirements-pip.txt')
+sha256sums=('SKIP'
+            'SKIP'
+            'SKIP'
+            'SKIP')
+
+pkgver() {
+  cd "$_appname"
+  printf "r%s.%s" "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+package() {
+  cd "$_appname"
+
+  install -Dm644 app.py     "$pkgdir/usr/share/$_appname/app.py"
+  install -Dm644 backend.py "$pkgdir/usr/share/$_appname/backend.py"
+  install -Dm644 "$srcdir/requirements-pip.txt" "$pkgdir/usr/share/$_appname/requirements-pip.txt"
+
+  install -Dm755 "$srcdir/vinyl-morph.sh"       "$pkgdir/usr/bin/$_appname"
+  install -Dm644 "$srcdir/$_appid.desktop"    "$pkgdir/usr/share/applications/$_appid.desktop"
+  install -Dm644 vinyl-morph.svg              "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_appid.svg"
+  install -Dm644 README.md                    "$pkgdir/usr/share/doc/$_appname/README.md"
+}

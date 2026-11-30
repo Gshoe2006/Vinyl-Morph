@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Vinyl-Morph
+GenericName=Pooltoy Photo Morpher
+Comment=Morph human or animal photos into glossy PVC pooltoys with valves
+Exec=vinyl-morph
+Icon=io.github.gshoe2006.VinylMorph
+Terminal=false
+Type=Application
+Categories=Graphics;Photography;GTK;
+StartupNotify=true
+StartupWMClass=io.github.gshoe2006.VinylMorph

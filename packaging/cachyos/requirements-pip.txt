@@ -1,0 +1,7 @@
+# Python packages that are not in the CachyOS/Arch repos.
+# Installed into the per-user venv on first launch. Everything else
+# (torch, transformers, numpy, opencv, onnxruntime, ...) comes from pacman.
+diffusers>=0.29.0
+accelerate
+peft
+pymatting

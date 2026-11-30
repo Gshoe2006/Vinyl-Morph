@@ -13,7 +13,26 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Zero-Wait Background Switching:** Switch between **Original Background**, **Studio Backdrop**, and **Transparent PNG** (with live alpha checkerboard preview) instantaneously after morphing without re-running Stable Diffusion.
 - **Custom Pooltoy LoRA Support:** Load any SDXL `.safetensors` LoRA directly from the header bar.
 
-## Quick Install (Linux)
+## Install on CachyOS / Arch Linux (recommended)
+
+```bash
+git clone https://github.com/Gshoe2006/Vinyl-Morph.git
+cd Vinyl-Morph
+./install-cachyos.sh          # auto-detects GPU; or pass --rocm, --cuda or --cpu
+```
+
+This builds and installs a real pacman package (`vinyl-morph-git`) from [`packaging/cachyos/PKGBUILD`](packaging/cachyos/PKGBUILD):
+1. Installs the PyTorch build for your GPU from the repos (`python-pytorch-opt-rocm`, `python-pytorch-opt-cuda` or `python-pytorch-opt`).
+2. Installs GTK4, Libadwaita, transformers, OpenCV, onnxruntime and the rest from pacman.
+3. Adds the few packages not in the repos (`diffusers`, `accelerate`, `peft`, `rembg`, `pymatting`) to a per-user venv in `~/.local/share/vinyl-morph/venv`. PyTorch is pinned so pip never replaces the system build.
+
+Run it from your app menu or with `vinyl-morph`. If you upgrade Python or PyTorch, the venv rebuilds itself on the next launch. Uninstall with:
+
+```bash
+sudo pacman -R vinyl-morph-git && rm -rf ~/.local/share/vinyl-morph
+```
+
+## Quick Install (Other Linux distros)
 
 ```bash
 git clone https://github.com/Gshoe2006/Vinyl-Morph.git

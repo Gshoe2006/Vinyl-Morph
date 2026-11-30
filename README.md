@@ -11,7 +11,8 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
   - *Tinted Opaque PVC* (with custom GTK4 color swatch)
   - *Translucent Clear PVC* (see-through beach-ball vinyl with optical background refraction)
 - **Zero-Wait Background Switching:** Switch between **Original Background**, **Studio Backdrop**, and **Transparent PNG** (with live alpha checkerboard preview) instantaneously after morphing without re-running Stable Diffusion.
-- **Custom Pooltoy LoRA Support:** Load any SDXL `.safetensors` LoRA directly from the header bar.
+- **Custom Pooltoy LoRA Support:** Load a `.safetensors` LoRA from the header bar. SDXL-family LoRAs (SDXL 1.0, Pony, Illustrious, NoobAI) run on SDXL; **SD 1.5 LoRAs** switch the app to Stable Diffusion 1.5 at 768 px automatically, with an optional custom SD 1.5 base checkpoint. Each LoRA's trigger word and material tags are read from the file. SD 2, SD3 and Flux LoRAs are refused with a clear message.
+- **Seed, Quality and Cancel:** Reproduce a result with its seed, trade speed for detail (Fast / Balanced / Best), and cancel a running morph. Drag a photo onto the Original Photo panel to load it.
 
 ## Install on CachyOS / Arch Linux (recommended)
 
@@ -58,4 +59,5 @@ python3 app.py
 ## Hardware Notes
 - **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, edit `backend.py` to use `self.pipe.enable_sequential_cpu_offload()`.
 - **AMD GPU (ROCm):** Run `./install.sh --rocm` to install ROCm PyTorch wheels automatically.
-- **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph.
+- **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
+- **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.

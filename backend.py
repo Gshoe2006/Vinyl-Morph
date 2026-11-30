@@ -1,7 +1,10 @@
+import gc
+import json
 import math
+import re
 import threading
-from dataclasses import dataclass
-from typing import Callable, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Callable, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -12,8 +15,31 @@ from diffusers import (
     AutoencoderKL,
     ControlNetModel,
     DPMSolverMultistepScheduler,
+    StableDiffusionControlNetImg2ImgPipeline,
     StableDiffusionXLControlNetImg2ImgPipeline,
 )
+
+FAMILY_SDXL = "sdxl"
+FAMILY_SD15 = "sd15"
+FAMILY_LABELS = {FAMILY_SDXL: "SDXL", FAMILY_SD15: "Stable Diffusion 1.5"}
+
+SD15_DEFAULT_BASE = "stable-diffusion-v1-5/stable-diffusion-v1-5"
+SD15_DEPTH_CONTROLNET = "lllyasviel/control_v11f1p_sd15_depth"
+
+# Trigger tags of booru-tagged pooltoy/inflatable LoRAs that describe the
+# material or face. When a LoRA's training tags include any of these, they are
+# added to the prompt. Body tags from such LoRAs are never added; the negative
+# prompt pushes against them.
+LORA_MATERIAL_TAGS = [
+    "pooltoy", "pool toy", "inflatable", "shiny body", "glossy body", "glossy",
+    "ultragloss", "shiny", "welded seams", "seams", "toy proportions", "flat eyes",
+    "flat mouth", "permanent smile", "inflatable plug cap", "valve on belly", "valve",
+]
+# Used for a LoRA whose file records no training tags (e.g. Pool Toys v2).
+DEFAULT_LORA_TAGS = [
+    "pooltoy", "shiny body", "glossy body", "welded seams", "flat eyes", "flat mouth",
+    "permanent smile", "inflatable plug cap",
+]
 
 
 @dataclass
@@ -32,52 +58,110 @@ class MorphParams:
     seed: int = -1
     steps: int = 30                               # scheduler steps before img2img strength
     subject: str = ""                             # e.g. "white puppy"; empty = let SDXL infer it
+    sd15_base: Optional[str] = None               # SD 1.5 checkpoint file; None = SD15_DEFAULT_BASE
 
 
 class MorphCancelled(Exception):
     """Raised by InflatoEngine.morph when its cancel event is set."""
 
 
-def check_lora_compatibility(path: str) -> Optional[str]:
-    """Returns why a LoRA file can't be used with the SDXL pipeline, or None if it can.
+@dataclass
+class LoraInfo:
+    family: Optional[str]                  # FAMILY_SDXL, FAMILY_SD15, or None if unusable
+    problem: Optional[str] = None          # why it can't be used, when family is None
+    tags: List[str] = field(default_factory=list)  # trigger + material tags for the prompt
+
+
+def _read_safetensors_header(path: str) -> Tuple[dict, List[str]]:
+    from safetensors import safe_open
+
+    with safe_open(path, framework="pt") as f:
+        return f.metadata() or {}, list(f.keys())
+
+
+def inspect_lora(path: str) -> LoraInfo:
+    """Works out which model family a LoRA is for, and which tags trigger it.
 
     Reads only the safetensors header (metadata and tensor names), so it is
     instant and loads no weights. When the file gives no clear answer it is
-    allowed, and an incompatible file still fails with an error when loaded.
+    treated as SDXL; a wrong guess still fails with an error when loaded.
     """
     try:
-        from safetensors import safe_open
-
-        with safe_open(path, framework="pt") as f:
-            metadata = f.metadata() or {}
-            keys = list(f.keys())
+        metadata, keys = _read_safetensors_header(path)
     except Exception:
-        return "Not a readable .safetensors LoRA file."
+        return LoraInfo(None, "Not a readable .safetensors LoRA file.")
 
-    family = None
     base = metadata.get("ss_base_model_version", "").lower()
     arch = metadata.get("modelspec.architecture", "").lower()
+    unsupported = None
+    family = FAMILY_SDXL
     if base.startswith("sd_v1") or arch.startswith("stable-diffusion-v1"):
-        family = "Stable Diffusion 1.5"
+        family = FAMILY_SD15
     elif base.startswith("sd_v2") or arch.startswith("stable-diffusion-v2"):
-        family = "Stable Diffusion 2"
+        unsupported = "Stable Diffusion 2"
     elif "flux" in base or "flux" in arch or any("double_blocks" in k for k in keys):
-        family = "Flux"
+        unsupported = "Flux"
     elif "sd3" in base or arch.startswith("stable-diffusion-v3"):
-        family = "Stable Diffusion 3"
+        unsupported = "Stable Diffusion 3"
     elif not base and not arch:
         # No metadata: SDXL LoRAs in kohya format train two text encoders
-        # (lora_te1_/lora_te2_); SD 1.x/2.x ones have a single lora_te_.
+        # (lora_te1_/lora_te2_); SD 1.x ones have a single lora_te_.
         has_single_te = any(k.startswith("lora_te_") for k in keys)
         has_dual_te = any(k.startswith(("lora_te1_", "lora_te2_")) for k in keys)
         if has_single_te and not has_dual_te:
-            family = "Stable Diffusion 1.5 or 2"
+            family = FAMILY_SD15
 
-    if family:
-        return (
-            f"This LoRA was made for {family}, and Vinyl-Morph uses SDXL. Choose one whose "
-            "base model is SDXL 1.0, Pony, Illustrious or NoobAI."
+    if unsupported:
+        return LoraInfo(
+            None,
+            f"This LoRA was made for {unsupported}, which Vinyl-Morph can't run. Choose one "
+            "whose base model is SDXL 1.0, Pony, Illustrious, NoobAI or SD 1.5.",
         )
+    return LoraInfo(family, tags=_lora_prompt_tags(metadata))
+
+
+def _lora_prompt_tags(metadata: dict) -> List[str]:
+    """The LoRA's trigger word plus whichever material tags it was trained on."""
+    tags: List[str] = []
+    trigger = metadata.get("modelspec.trigger_phrase", "").strip()
+    if not trigger:
+        match = re.search(r"trigger(?: word)?s?\s*[:=]\s*([^\n]+)",
+                          metadata.get("ss_training_comment", ""), re.IGNORECASE)
+        trigger = match.group(1).strip() if match else ""
+    if trigger:
+        tags.extend(t.strip() for t in trigger.split(",") if t.strip())
+
+    trained: set = set()
+    try:
+        for dataset in json.loads(metadata.get("ss_tag_frequency", "{}")).values():
+            trained.update(t.strip().lower() for t in dataset)
+    except (ValueError, AttributeError):
+        pass
+    trained.discard("")  # some files record a single empty tag
+    if trained:
+        tags.extend(t for t in LORA_MATERIAL_TAGS if t in trained and t not in tags)
+    elif not tags:
+        tags = list(DEFAULT_LORA_TAGS)
+    return tags
+
+
+def check_lora_compatibility(path: str) -> Optional[str]:
+    """Returns why a LoRA file can't be used, or None if it can."""
+    return inspect_lora(path).problem
+
+
+def check_sd15_checkpoint(path: str) -> Optional[str]:
+    """Returns why a file isn't a usable SD 1.5 base checkpoint, or None if it is."""
+    try:
+        metadata, keys = _read_safetensors_header(path)
+    except Exception:
+        return "Not a readable .safetensors checkpoint."
+    if any(k.startswith("lora_") or ".lora_" in k for k in keys[:50]):
+        return "This is a LoRA, not a base checkpoint. Load it with the LoRA button."
+    if any(k.startswith("conditioner.embedders.1") for k in keys):
+        return "This is an SDXL checkpoint. The SD 1.5 base must be an SD 1.5 model."
+    if not any(k.startswith("cond_stage_model.transformer") for k in keys):
+        return "This doesn't look like an SD 1.5 checkpoint (no CLIP text encoder found)."
     return None
 
 
@@ -97,7 +181,9 @@ class InflatoEngine:
         self.rembg_session = None
         self.depth_processor: Optional[DPTImageProcessor] = None
         self.depth_model: Optional[DPTForDepthEstimation] = None
-        self.pipe: Optional[StableDiffusionXLControlNetImg2ImgPipeline] = None
+        self.pipe = None  # SDXL or SD 1.5 ControlNet img2img pipeline, per self.family
+        self.family: Optional[str] = None
+        self._sd15_base_loaded: Optional[str] = None
         self._loaded_lora: Optional[str] = None
         self._cache: Optional[CachedMorphLayers] = None
 
@@ -107,7 +193,18 @@ class InflatoEngine:
     def clear_cache(self):
         self._cache = None
 
-    def load_models(self, status_cb: Optional[Callable[[str], None]] = None):
+    def load_models(
+        self,
+        status_cb: Optional[Callable[[str], None]] = None,
+        family: str = FAMILY_SDXL,
+        sd15_base: Optional[str] = None,
+    ):
+        """Loads the shared models and the pipeline for `family`.
+
+        Only one diffusion pipeline is kept: switching family (or SD 1.5 base
+        checkpoint) frees the current one first, since both together would not
+        fit in an integrated GPU's share of memory.
+        """
         def notify(msg: str):
             if status_cb:
                 status_cb(msg)
@@ -116,16 +213,73 @@ class InflatoEngine:
             notify("Loading rembg subject isolation model (isnet-general-use)...")
             self.rembg_session = new_session("isnet-general-use")
 
-        if self.pipe is not None:
+        if self.depth_model is None:
+            notify("Loading MiDaS depth estimator...")
+            self.depth_processor = DPTImageProcessor.from_pretrained("Intel/dpt-hybrid-midas")
+            self.depth_model = DPTForDepthEstimation.from_pretrained(
+                "Intel/dpt-hybrid-midas",
+                torch_dtype=self.dtype,
+            ).to(self.device)
+
+        wanted_base = sd15_base if family == FAMILY_SD15 else None
+        if self.pipe is not None and self.family == family and self._sd15_base_loaded == wanted_base:
             return
 
-        notify("Loading MiDaS depth estimator...")
-        self.depth_processor = DPTImageProcessor.from_pretrained("Intel/dpt-hybrid-midas")
-        self.depth_model = DPTForDepthEstimation.from_pretrained(
-            "Intel/dpt-hybrid-midas",
-            torch_dtype=self.dtype,
-        ).to(self.device)
+        if self.pipe is not None:
+            notify(f"Unloading {FAMILY_LABELS[self.family]} to switch models...")
+            self.pipe = None
+            self._loaded_lora = None
+            gc.collect()
+            if self.device == "cuda":
+                torch.cuda.empty_cache()
 
+        if family == FAMILY_SD15:
+            self._load_sd15(notify, sd15_base)
+        else:
+            self._load_sdxl(notify)
+        self.family = family
+        self._sd15_base_loaded = wanted_base
+
+    def _load_sd15(self, notify: Callable[[str], None], base_path: Optional[str]):
+        notify("Loading SD 1.5 Depth ControlNet...")
+        try:
+            controlnet = ControlNetModel.from_pretrained(
+                SD15_DEPTH_CONTROLNET, torch_dtype=self.dtype, use_safetensors=True,
+                variant="fp16" if self.device == "cuda" else None,
+            )
+        except (OSError, ValueError):
+            controlnet = ControlNetModel.from_pretrained(
+                SD15_DEPTH_CONTROLNET, torch_dtype=self.dtype, use_safetensors=True
+            )
+
+        if base_path:
+            notify("Loading SD 1.5 base checkpoint from file...")
+            self.pipe = StableDiffusionControlNetImg2ImgPipeline.from_single_file(
+                base_path, controlnet=controlnet, torch_dtype=self.dtype,
+                safety_checker=None, requires_safety_checker=False,
+            )
+        else:
+            notify("Loading Stable Diffusion 1.5 pipeline...")
+            self.pipe = StableDiffusionControlNetImg2ImgPipeline.from_pretrained(
+                SD15_DEFAULT_BASE, controlnet=controlnet, torch_dtype=self.dtype,
+                use_safetensors=True, variant="fp16" if self.device == "cuda" else None,
+                safety_checker=None, requires_safety_checker=False,
+            )
+        self.pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+            self.pipe.scheduler.config, use_karras_sigmas=True
+        )
+        # SD 1.5 runs attention at its highest-resolution UNet level (SDXL
+        # doesn't). Without a memory-efficient attention kernel (experimental
+        # on ROCm) a 768 px image builds multi-GB score matrices and runs out
+        # of memory, so compute attention in slices and decode the VAE in tiles.
+        self.pipe.enable_attention_slicing()
+        self.pipe.vae.enable_tiling()
+        if self.device == "cuda":
+            self.pipe.enable_model_cpu_offload()
+        else:
+            self.pipe.to("cpu")
+
+    def _load_sdxl(self, notify: Callable[[str], None]):
         notify("Loading SDXL Depth ControlNet & FP16 VAE...")
         controlnet = ControlNetModel.from_pretrained(
             "diffusers/controlnet-depth-sdxl-1.0-small",
@@ -159,11 +313,13 @@ class InflatoEngine:
             self.pipe.to("cpu")
 
     @staticmethod
-    def _fit_sdxl_dimensions(img: Image.Image) -> Tuple[int, int]:
+    def _fit_dimensions(img: Image.Image, side: int) -> Tuple[int, int]:
+        """Scales to about side x side pixels in total, in multiples of 64."""
         w, h = img.size
-        scale = math.sqrt((1024 * 1024) / (w * h))
-        new_w = max(512, int(round((w * scale) / 64.0)) * 64)
-        new_h = max(512, int(round((h * scale) / 64.0)) * 64)
+        scale = math.sqrt((side * side) / (w * h))
+        floor = side // 2
+        new_w = max(floor, int(round((w * scale) / 64.0)) * 64)
+        new_h = max(floor, int(round((h * scale) / 64.0)) * 64)
         return new_w, new_h
 
     def _extract_subject_mask(self, image: Image.Image) -> Image.Image:
@@ -347,8 +503,10 @@ class InflatoEngine:
         overlay = overlay.filter(ImageFilter.GaussianBlur(radius=0.8))
         return Image.alpha_composite(base, overlay).convert("RGB")
 
-    def _build_prompts(self, p: MorphParams) -> Tuple[str, str, str]:
-        """Returns (prompt, prompt_2, negative_prompt).
+    def _build_prompts(
+        self, p: MorphParams, family: str = FAMILY_SDXL, lora_tags: Optional[List[str]] = None
+    ) -> Tuple[str, Optional[str], str]:
+        """Returns (prompt, prompt_2, negative_prompt); prompt_2 is None for SD 1.5.
 
         SDXL has two text encoders and each reads only 77 CLIP tokens, so the
         description is split: `prompt` (CLIP ViT-L) says what the object is and
@@ -399,20 +557,27 @@ class InflatoEngine:
             f"same pose and face, printed cartoon eyes and nose, clear plastic air valve, "
             f"dark studio backdrop"
         )
-        if p.lora_path:
-            # Material and face trigger tags of booru-tagged pooltoy LoRAs. Only
-            # these are used: body tags from such LoRAs go in the negative prompt.
-            lora_tags = (
-                "pooltoy, shiny body, glossy body, welded seams, flat eyes, flat mouth, "
-                "permanent smile, inflatable plug cap"
-            )
+        if lora_tags:
+            # The LoRA's trigger and material/face tags (see _lora_prompt_tags).
+            tags = list(lora_tags)
             if p.vinyl_style == "translucent":
-                lora_tags += ", translucent body"
-            prompt = f"{lora_tags}, {prompt}"
-        prompt_2 = (
+                tags.append("translucent body")
+            prompt = f"{', '.join(tags)}, {prompt}"
+        prompt_2: Optional[str] = (
             f"{material_desc}, {inflation_desc}, {seam_desc}, small clear plastic inflation "
             f"valve with stopper plug, product photography, rim lighting"
         )
+        if family == FAMILY_SD15:
+            # SD 1.5 has a single 77-token text encoder, so this is a shorter
+            # prompt: the core description plus the first material phrase.
+            prompt = (
+                f"inflatable {color_word} vinyl pool toy shaped like a {subject}, same pose "
+                f"and face, printed cartoon eyes, clear plastic air valve, "
+                f"{material_desc.split(',')[0]}"
+            )
+            if lora_tags:
+                prompt = f"{', '.join(tags)}, {prompt}"
+            prompt_2 = None
 
         negative_prompt = (
             "nipples, breasts, ass, bulge, crotch, nude, navel, "
@@ -484,7 +649,12 @@ class InflatoEngine:
             if cancel_event is not None and cancel_event.is_set():
                 raise MorphCancelled()
 
-        self.load_models(status_cb=status_cb)
+        lora_info = inspect_lora(params.lora_path) if params.lora_path else None
+        if lora_info is not None and lora_info.problem:
+            raise ValueError(lora_info.problem)
+        family = lora_info.family if lora_info else FAMILY_SDXL
+
+        self.load_models(status_cb=status_cb, family=family, sd15_base=params.sd15_base)
         check_cancel()
 
         if params.lora_path != self._loaded_lora:
@@ -497,7 +667,10 @@ class InflatoEngine:
                 self.pipe.load_lora_weights(params.lora_path)
                 self._loaded_lora = params.lora_path
 
-        target_w, target_h = self._fit_sdxl_dimensions(source_img)
+        # SD 1.5 (and LoRAs for it) are trained around 512-768 px; SDXL at 1024.
+        target_w, target_h = self._fit_dimensions(
+            source_img, 768 if family == FAMILY_SD15 else 1024
+        )
         work_img = source_img.convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
 
         subject_mask: Optional[Image.Image] = None
@@ -542,7 +715,9 @@ class InflatoEngine:
             isolated_subject, subject_mask, params.inflation, valve_px
         )
 
-        prompt, prompt_2, neg_prompt = self._build_prompts(params)
+        prompt, prompt_2, neg_prompt = self._build_prompts(
+            params, family, lora_info.tags if lora_info else None
+        )
 
         # Tested on the reference photo (seed 42): below about 0.7 the photo
         # comes through unchanged; around 0.74 gives glossy vinyl; at 0.8 and
@@ -578,9 +753,10 @@ class InflatoEngine:
 
         cross_attn_kwargs = {"scale": params.lora_scale} if self._loaded_lora else None
 
+        extra_prompt_kwargs = {"prompt_2": prompt_2} if prompt_2 is not None else {}
         morphed_studio = self.pipe(
             prompt=prompt,
-            prompt_2=prompt_2,
+            **extra_prompt_kwargs,
             negative_prompt=neg_prompt,
             image=init_img,
             control_image=depth_img,

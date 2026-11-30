@@ -12,7 +12,14 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 from PIL import Image
 
-from backend import InflatoEngine, MorphCancelled, MorphParams, check_lora_compatibility
+from backend import (
+    FAMILY_SD15,
+    InflatoEngine,
+    MorphCancelled,
+    MorphParams,
+    check_sd15_checkpoint,
+    inspect_lora,
+)
 
 
 BG_MODE_KEYS = ["original", "studio", "transparent"]
@@ -200,6 +207,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.source_image: Optional[Image.Image] = None
         self.result_image: Optional[Image.Image] = None
         self.lora_path: Optional[str] = None
+        self.sd15_base_path: Optional[str] = None  # None = default Stable Diffusion 1.5
         self.is_busy = False
         self.cancel_event: Optional[threading.Event] = None
 
@@ -220,6 +228,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.lora_btn = Gtk.Button(label="Load Pooltoy LoRA (Optional)")
         self.lora_btn.connect("clicked", self._on_lora_clicked)
         header.pack_start(self.lora_btn)
+
+        self.sd15_base_btn = Gtk.Button(label="SD 1.5 Base: Default")
+        self.sd15_base_btn.set_tooltip_text("Choose an SD 1.5 checkpoint to use with SD 1.5 LoRAs")
+        self.sd15_base_btn.connect("clicked", self._on_sd15_base_clicked)
+        self.sd15_base_btn.set_visible(False)  # shown while an SD 1.5 LoRA is loaded
+        header.pack_start(self.sd15_base_btn)
 
         self.save_btn = Gtk.Button(label="Export PNG")
         self.save_btn.set_sensitive(False)
@@ -492,7 +506,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         if self.is_busy:
             self.status_label.set_label("Wait for the current morph to finish, or cancel it.")
             return
-        dialog = Gtk.FileDialog(title="Select SDXL Pooltoy LoRA (.safetensors)")
+        dialog = Gtk.FileDialog(title="Select Pooltoy LoRA for SDXL or SD 1.5 (.safetensors)")
         lora_filter = Gtk.FileFilter()
         lora_filter.set_name("Safetensors LoRA")
         lora_filter.add_pattern("*.safetensors")
@@ -506,15 +520,51 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             gfile = dialog.open_finish(result)
             if gfile:
                 path = gfile.get_path()
-                problem = check_lora_compatibility(path)
-                if problem:
+                info = inspect_lora(path)
+                if info.problem:
                     # Keep whatever LoRA was loaded before.
-                    self.status_label.set_label(f"Can't use {os.path.basename(path)}: {problem}")
+                    self.status_label.set_label(f"Can't use {os.path.basename(path)}: {info.problem}")
                     return
                 self.lora_path = path
                 self.lora_btn.set_label(f"LoRA: {os.path.basename(self.lora_path)[:18]}")
                 self.lora_scale.get_parent().set_visible(True)
-                self.status_label.set_label(f"Loaded LoRA: {os.path.basename(path)}")
+                is_sd15 = info.family == FAMILY_SD15
+                self.sd15_base_btn.set_visible(is_sd15)
+                if is_sd15:
+                    self.status_label.set_label(
+                        f"Loaded LoRA: {os.path.basename(path)}. It's for Stable Diffusion 1.5, "
+                        "so morphs will use SD 1.5 at 768 px."
+                    )
+                else:
+                    self.status_label.set_label(f"Loaded LoRA: {os.path.basename(path)}")
+        except GLib.Error:
+            pass
+
+    def _on_sd15_base_clicked(self, _btn):
+        if self.is_busy:
+            self.status_label.set_label("Wait for the current morph to finish, or cancel it.")
+            return
+        dialog = Gtk.FileDialog(title="Select SD 1.5 Base Checkpoint (.safetensors)")
+        ckpt_filter = Gtk.FileFilter()
+        ckpt_filter.set_name("Safetensors checkpoint")
+        ckpt_filter.add_pattern("*.safetensors")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(ckpt_filter)
+        dialog.set_filters(filters)
+        dialog.open(self, None, self._on_sd15_base_selected)
+
+    def _on_sd15_base_selected(self, dialog: Gtk.FileDialog, result):
+        try:
+            gfile = dialog.open_finish(result)
+            if gfile:
+                path = gfile.get_path()
+                problem = check_sd15_checkpoint(path)
+                if problem:
+                    self.status_label.set_label(f"Can't use {os.path.basename(path)}: {problem}")
+                    return
+                self.sd15_base_path = path
+                self.sd15_base_btn.set_label(f"SD 1.5 Base: {os.path.basename(path)[:14]}")
+                self.status_label.set_label(f"Loaded SD 1.5 base: {os.path.basename(path)}")
         except GLib.Error:
             pass
 
@@ -567,6 +617,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             valve_xy=self.input_canvas.valve_xy,
             lora_path=self.lora_path,
             lora_scale=self.lora_scale.get_value(),
+            sd15_base=self.sd15_base_path,
             bg_mode=bg_mode,
             vinyl_style=vinyl_style,
             tint_rgb=self._get_selected_tint_rgb(),

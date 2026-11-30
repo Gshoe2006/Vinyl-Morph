@@ -1819,6 +1819,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     # ---------------------------------------------------------- preferences
 
     def open_preferences(self):
+        if self._processing_rows is not None:
+            return  # already open (e.g. Ctrl+, pressed again)
         page = Adw.PreferencesPage()
 
         processing = Adw.PreferencesGroup(title="Processing")

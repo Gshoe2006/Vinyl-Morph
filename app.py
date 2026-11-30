@@ -63,7 +63,7 @@ PREVIEW_COUNT = 4
 
 # Mask overlay: the canvas accent blue the valve marker also uses.
 MASK_TINT_RGB = (51, 191, 255)
-MASK_TINT_ALPHA = 110
+MASK_TINT_ALPHA = 89  # 0.35, as the valve marker fill
 MASK_EDIT_SIDE = 1024
 BRUSH_SIZE_MIN, BRUSH_SIZE_MAX = 0.01, 0.15
 
@@ -98,7 +98,7 @@ class Variation:
 
 
 def mask_overlay_pixbuf(mask: Image.Image) -> GdkPixbuf.Pixbuf:
-    """Tints the subject area of a cut-out mask in the canvas accent blue."""
+    """Tints the subject area of a mask in the canvas accent blue."""
     alpha = np.asarray(mask.convert("L"), dtype=np.uint16)
     h, w = alpha.shape
     rgba = np.empty((h, w, 4), dtype=np.uint8)
@@ -111,7 +111,7 @@ def mask_overlay_pixbuf(mask: Image.Image) -> GdkPixbuf.Pixbuf:
 
 class InteractiveImageCanvas(Gtk.DrawingArea):
     """Displays the input image, lets the user click to place the PVC air valve,
-    and in mask mode shows the cut-out mask and paints it with a brush."""
+    and in mask mode shows the subject mask and paints it with a brush."""
 
     def __init__(self):
         super().__init__()
@@ -130,6 +130,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         self.brush_erase: bool = False
         self.brush_size: float = 0.05  # fraction of the photo's longer side
         self.on_mask_painted = None    # called after each brush stroke
+        self.paint_locked = False      # set while a morph or mask load runs
         self._mask_pixbuf: Optional[GdkPixbuf.Pixbuf] = None
         self._pointer: Optional[Tuple[float, float]] = None
         self._drag_origin = (0.0, 0.0)
@@ -187,6 +188,8 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         return ((x - dx) / dw * self.mask.width, (y - dy) / dh * self.mask.height)
 
     def _paint(self, x: float, y: float):
+        if self.paint_locked:
+            return
         pt = self._to_mask_xy(x, y)
         if pt is None:
             return
@@ -208,7 +211,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
             self._paint(x, y)
 
     def _on_drag_end(self, _gesture, _offset_x: float, _offset_y: float):
-        if self.mask_mode and self.on_mask_painted is not None:
+        if self.mask_mode and not self.paint_locked and self.on_mask_painted is not None:
             self.on_mask_painted()
 
     def _on_motion(self, _controller, x: float, y: float):
@@ -259,7 +262,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
             if self._pointer is not None:
                 r = self.brush_size * max(dw, dh)
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
-                cr.set_line_width(1.6)
+                cr.set_line_width(2.0)  # as the Compare divider
                 cr.arc(self._pointer[0], self._pointer[1], r, 0, 6.28318)
                 cr.stroke()
             return  # the valve marker would hide the mask edge being painted
@@ -451,7 +454,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         # Cut-out mask for the loaded photo: rembg's, and the one the user painted.
         self.auto_mask: Optional[Image.Image] = None
+        self.mask_edited = False  # only a painted mask replaces rembg in the morph
         self.mask_loading = False
+        self._processing_rows = None  # (group, rows) of an open Preferences dialog
         self._photo_token = 0  # bumped per photo, so a late mask isn't applied to the next one
 
         # Preferences (the Settings page).
@@ -537,15 +542,15 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         left_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         left_col.set_hexpand(True)
-        # Both title rows share a height, so the panels line up even though only
-        # the right one has a Compare button.
+        # Both title rows share a height, so the panels line up even if their
+        # toggle buttons (Edit Mask, Compare) differ in height.
         title_rows = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)
         orig_title = Gtk.CenterBox()
         lbl_orig = Gtk.Label(label="Original Photo")
         lbl_orig.add_css_class("title-4")
         orig_title.set_center_widget(lbl_orig)
         self.mask_btn = Gtk.ToggleButton(label="Edit Mask")
-        self.mask_btn.set_tooltip_text("Show the cut-out and paint parts in or out of it")
+        self.mask_btn.set_tooltip_text("Show the mask of what gets morphed and paint parts in or out of it")
         self.mask_btn.set_sensitive(False)
         self.mask_btn.connect("toggled", self._on_mask_toggled)
         orig_title.set_end_widget(self.mask_btn)
@@ -566,12 +571,14 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.brush_strip.set_halign(Gtk.Align.CENTER)
         self.brush_strip.set_visible(False)  # shown while Edit Mask is on
         self.brush_add_btn = Gtk.ToggleButton(label="Add")
-        self.brush_add_btn.set_tooltip_text("Paint parts of the photo into the cut-out")
+        self.brush_add_btn.set_tooltip_text("Paint parts of the photo into the mask")
         self.brush_add_btn.set_active(True)
         self.brush_erase_btn = Gtk.ToggleButton(label="Erase")
-        self.brush_erase_btn.set_tooltip_text("Paint parts of the photo out of the cut-out")
+        self.brush_erase_btn.set_tooltip_text("Paint parts of the photo out of the mask")
         self.brush_erase_btn.set_group(self.brush_add_btn)
         self.brush_erase_btn.connect("toggled", self._on_brush_mode_toggled)
+        brush_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        brush_box.set_valign(Gtk.Align.CENTER)
         brush_lbl = Gtk.Label(label="Brush:")
         self.brush_scale = Gtk.Scale.new_with_range(
             Gtk.Orientation.HORIZONTAL, BRUSH_SIZE_MIN, BRUSH_SIZE_MAX, 0.01
@@ -581,10 +588,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.brush_scale.set_size_request(120, -1)
         self.brush_scale.set_tooltip_text("Brush size")
         self.brush_scale.connect("value-changed", self._on_brush_size_changed)
+        brush_box.append(brush_lbl)
+        brush_box.append(self.brush_scale)
         mask_reset_btn = Gtk.Button(label="Reset")
-        mask_reset_btn.set_tooltip_text("Go back to the automatic cut-out")
+        mask_reset_btn.set_tooltip_text("Go back to the automatic mask")
         mask_reset_btn.connect("clicked", self._on_mask_reset_clicked)
-        for widget in (self.brush_add_btn, self.brush_erase_btn, brush_lbl, self.brush_scale, mask_reset_btn):
+        for widget in (self.brush_add_btn, self.brush_erase_btn, brush_box, mask_reset_btn):
             self.brush_strip.append(widget)
         left_col.append(self.brush_strip)
         panels_box.append(left_col)
@@ -1018,7 +1027,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         if not active or self.input_canvas.mask is not None or self.source_image is None:
             if active:
                 self.status_label.set_label(
-                    "Drag on the photo to paint the cut-out. Blue is what gets morphed."
+                    "Drag on the photo to paint the mask. Blue is what gets morphed."
+                )
+            elif self.mask_edited:
+                self.status_label.set_label(
+                    "Morphs of this photo keep using your edited mask. "
+                    "Reset it under Edit Mask to go back to the automatic one."
                 )
             return
         if self.is_busy:
@@ -1026,6 +1040,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.status_label.set_label(BUSY_MESSAGE)
             return
         self.mask_loading = True
+        self._sync_work_state()
         btn.set_sensitive(False)
         self.morph_btn.set_sensitive(False)
         self.preview_btn.set_sensitive(False)
@@ -1045,6 +1060,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_mask_ready(self, mask: Optional[Image.Image], token: int, err: Optional[str]):
         self.mask_loading = False
+        self._sync_work_state()
         has_photo = self.source_image is not None
         self.mask_btn.set_sensitive(has_photo)
         self.morph_btn.set_sensitive(has_photo)
@@ -1058,11 +1074,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.auto_mask = mask
         self.input_canvas.set_mask(mask)
         self.status_label.set_label(
-            "Drag on the photo to paint the cut-out. Blue is what gets morphed."
+            "Drag on the photo to paint the mask. Blue is what gets morphed."
         )
 
     def _on_mask_painted(self):
-        self.status_label.set_label("Edited the cut-out. The next morph uses it.")
+        self.mask_edited = True
+        self.status_label.set_label("Edited the mask. Morphs of this photo use it.")
 
     def _on_brush_mode_toggled(self, btn: Gtk.ToggleButton):
         self.input_canvas.brush_erase = btn.get_active()
@@ -1073,8 +1090,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_mask_reset_clicked(self, _btn):
         if self.auto_mask is not None:
+            self.mask_edited = False
             self.input_canvas.set_mask(self.auto_mask)
-            self.status_label.set_label("Back to the automatic cut-out.")
+            self.status_label.set_label("Back to the automatic mask.")
 
     # -------------------------------------------------------------- photos
 
@@ -1126,6 +1144,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.source_image = image
         self._photo_token += 1
         self.auto_mask = None
+        self.mask_edited = False
         self.engine.clear_cache()
         self.result_image = None
         self.result_params = None
@@ -1371,7 +1390,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _collect_params(self, seed: int, preview: bool = False) -> MorphParams:
         quality = QUALITY_KEYS[self.quality_dropdown.get_selected()]
-        mask = self.input_canvas.mask
+        # Only a mask the user painted replaces rembg's own cut-out.
+        mask = self.input_canvas.mask if self.mask_edited else None
         return MorphParams(
             gloss=self.gloss_scale.get_value(),
             inflation=self.inflation_scale.get_value(),
@@ -1413,6 +1433,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.preview_btn.set_sensitive(False)
         self.mask_btn.set_sensitive(False)
         self.progress.set_fraction(0.0)
+        self._sync_work_state()
 
     def _leave_busy(self):
         self.is_busy = False
@@ -1427,6 +1448,21 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         # a draft isn't worth exporting.
         self.save_btn.set_sensitive(self.result_image is not None and not self._showing_preview())
         self.compare_btn.set_sensitive(self.result_image is not None)
+        self._sync_work_state()
+
+    def _sync_work_state(self):
+        """Locks what can't change while a morph or mask is being worked on: the
+        brush, and the Processing rows of an open Preferences dialog."""
+        working = self.is_busy or self.mask_loading
+        self.brush_strip.set_sensitive(not working)
+        self.input_canvas.paint_locked = working
+        if self._processing_rows:
+            group, rows = self._processing_rows
+            group.set_description(
+                "Available once the current task finishes." if working else None
+            )
+            for row in rows:
+                row.set_sensitive(not working)
 
     def _cancel_morph(self):
         if self.cancel_event is None or self.cancel_event.is_set():
@@ -1586,7 +1622,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             image = self._recomposite(bg_mode) or variation.image
         params = variation.params
         if params is not None:
-            params = dataclasses.replace(params, bg_mode=bg_mode, subject_mask=None)
+            params = dataclasses.replace(
+                params, bg_mode=bg_mode, subject_mask=None,
+                output_size=self.output_size, edge_softness=self.edge_softness,
+            )
         self._show_result(image, bg_mode, params)
         self.seed_spin.set_value(variation.seed)
         thumb = self.var_strip.get_first_child()
@@ -1783,8 +1822,6 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         page = Adw.PreferencesPage()
 
         processing = Adw.PreferencesGroup(title="Processing")
-        if self.is_busy or self.mask_loading:
-            processing.set_description("Wait for the current morph to finish to change these.")
         devices = list_devices()
         device_keys = [key for key, _ in devices]
         device_row = Adw.ComboRow(title="Device", subtitle="Where morphs run")
@@ -1799,8 +1836,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.low_memory,
         )
         for row in (device_row, memory_row):
-            row.set_sensitive(not (self.is_busy or self.mask_loading))
             processing.add(row)
+        self._processing_rows = (processing, (device_row, memory_row))
+        self._sync_work_state()
 
         def apply_processing(*_args):
             self.device_choice = device_keys[device_row.get_selected()]
@@ -1819,13 +1857,13 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         output = Adw.PreferencesGroup(title="Output")
         size_row = Adw.ComboRow(
             title="Output size",
-            subtitle="Generation size is sharper; the photo's size matches the original",
+            subtitle="Generation size is sharper; the photo's size matches the original.",
         )
         size_row.set_model(Gtk.StringList.new(OUTPUT_SIZE_LABELS))
         size_row.set_selected(OUTPUT_SIZE_KEYS.index(self.output_size))
         output.add(size_row)
 
-        edge_row = Adw.ActionRow(title="Edge softness", subtitle="Blur on the cut-out's edge")
+        edge_row = Adw.ActionRow(title="Edge softness", subtitle="Blur on the edge of the morphed toy")
         edge_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0.0, EDGE_SOFTNESS_MAX, 0.5)
         edge_scale.set_value(self.edge_softness)
         edge_scale.set_draw_value(True)
@@ -1841,6 +1879,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self._save_settings()
             if self.is_busy or not self.engine.has_cache():
                 return  # the next morph uses them
+            self.status_label.set_label("Updated the result with the new output settings.")
             bg_mode = BG_MODE_KEYS[self.bg_dropdown.get_selected()]
             image = self._recomposite(bg_mode)
             if image is not None:
@@ -1855,13 +1894,19 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         edge_scale.connect("value-changed", apply_output)
         page.add(output)
 
+        def forget_rows(*_args):
+            self._processing_rows = None
+            return False
+
         if hasattr(Adw, "PreferencesDialog"):  # libadwaita 1.5+
             dialog = Adw.PreferencesDialog()
             dialog.add(page)
+            dialog.connect("closed", forget_rows)
             dialog.present(self)
         else:
             window = Adw.PreferencesWindow(transient_for=self, modal=True)
             window.add(page)
+            window.connect("close-request", forget_rows)
             window.present()
 
 

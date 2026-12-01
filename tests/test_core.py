@@ -186,3 +186,10 @@ def test_every_prompt_fits_in_77_clip_tokens(clip_token_count):
         assert clip_token_count(neg) <= core.CLIP_MAX_TOKENS
         if prompt_2 is not None:
             assert clip_token_count(prompt_2) <= core.CLIP_MAX_TOKENS
+
+
+def test_edge_guide_stays_gentle_enough_for_the_valve():
+    # Tuned on GPU: 0.6 or a full-length guide erased the valve and the vinyl look.
+    assert core.EDGE_CONTROLNET.startswith("diffusers/controlnet-canny-sdxl")
+    assert 0.2 <= core.EDGE_CONTROLNET_SCALE <= 0.5
+    assert 0.3 <= core.EDGE_GUIDANCE_END < 1.0

@@ -67,6 +67,11 @@ esac
 
 pip install -r "$APP_DIR/requirements.txt"
 pip install "rembg[cpu]"
+# The ROCm build carries GPU kernels for every AMD family (~11 GB); keep this
+# machine's. Set VINYL_MORPH_KEEP_ALL_GPUS=1 to keep them all.
+if [ "$BACKEND" = rocm ] && [ "${VINYL_MORPH_KEEP_ALL_GPUS:-}" != 1 ]; then
+    python3 "$APP_DIR/rocm_prune.py" "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+fi
 
 # 4. Create run.sh helper & Linux Desktop Launcher
 echo "[4/4] Creating launcher script and desktop entry..."

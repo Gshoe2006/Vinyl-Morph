@@ -133,6 +133,15 @@ def controlnet_scale(puffiness: float) -> float:
     return min(0.80, max(0.45, 0.78 - puffiness * 0.25))
 
 
+# Edge guide (SDXL): a canny ControlNet next to the depth one keeps faces,
+# hair and outlines in place; without it a person's hair often became a hat.
+# Tuned on a robin, a corgi and a person: at 0.4, released after 60% of the
+# steps so the vinyl surface and the valve still form (0.6 erased the valve).
+EDGE_CONTROLNET = "diffusers/controlnet-canny-sdxl-1.0-small"
+EDGE_CONTROLNET_SCALE = 0.4
+EDGE_GUIDANCE_END = 0.6
+
+
 def depth_blur_radius(puffiness: float) -> float:
     # The blur is what makes the result read as inflated: a sharp depth map
     # makes SDXL paint the real animal again. It also softens the face, which

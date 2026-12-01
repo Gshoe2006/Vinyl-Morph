@@ -15,6 +15,9 @@
 #   VINYL_MORPH_TORCH=rocm|cuda|cpu   force a PyTorch build (default: detect the GPU)
 #   VINYL_MORPH_ROCM_INDEX=URL        PyTorch wheel index for AMD GPUs
 #   VINYL_MORPH_APP_DIR, VINYL_MORPH_PYTHON, VINYL_MORPH_DATA_DIR   paths (set by bundles)
+#   VINYL_MORPH_KEEP_ALL_GPUS=1   keep PyTorch's kernels for every AMD GPU family
+#                           (by default only this machine's families are kept,
+#                           which saves about 10 GB)
 #   VINYL_MORPH_NO_VENV=1   install into a plain folder on PYTHONPATH instead of a
 #                           venv (the AppImage: its Python moves every run, which
 #                           breaks a venv)
@@ -37,7 +40,7 @@ ROCM_INDEX="${VINYL_MORPH_ROCM_INDEX:-https://download.pytorch.org/whl/rocm10.0}
 notify() {
     echo "vinyl-morph: $1" >&2
     if [ ! -t 2 ] && command -v notify-send >/dev/null 2>&1; then
-        notify-send -a Vinyl-Morph -i io.github.gshoe2006.VinylMorph "Vinyl-Morph" "$1" || true
+        notify-send -a Vinyl-Morph -i io.github.gshoe2006.VinylMorph "Vinyl-Morph" "$1" 2>/dev/null || true
     fi
 }
 
@@ -61,11 +64,26 @@ detect_torch() {
     fi
 }
 
+# This machine's AMD GPU families (e.g. "gfx1036 gfx1101"), or "all" when
+# pruning is turned off.
+gpu_families() {
+    if [ "${VINYL_MORPH_KEEP_ALL_GPUS:-}" = 1 ]; then
+        echo all
+    else
+        PYTHONPATH="$APP_DIR" "$PYTHON" -c 'import rocm_prune; print(" ".join(sorted(rocm_prune.machine_families())))' \
+            2>/dev/null || echo unknown
+    fi
+}
+
 expected_stamp() {
     {
         cat "$REQ"
         "$PYTHON" -c 'import sys; print(sys.version)'
         echo "torch=$TORCH_BUILD"
+        # A pruned ROCm install only runs on the GPU families it was set up for.
+        if [ "$TORCH_BUILD" = rocm ]; then
+            echo "gpus=$(gpu_families)"
+        fi
     } | sha256sum | cut -d' ' -f1
 }
 
@@ -95,6 +113,10 @@ install_steps() {
         *) echo "unknown PyTorch build: $TORCH_BUILD (use rocm, cuda or cpu)"; return 1 ;;
     esac
     "${pip[@]}" -r "$REQ" pymatting "rembg[cpu]" || return 1
+    # The ROCm build carries kernels for every AMD GPU family (~11 GB); keep ours.
+    if [ "$TORCH_BUILD" = rocm ] && [ "${VINYL_MORPH_KEEP_ALL_GPUS:-}" != 1 ]; then
+        run_python "$APP_DIR/rocm_prune.py" "$(site_dir)" || return 1
+    fi
     run_python -c 'import torch, diffusers, transformers, rembg' || return 1
     rm -rf "$TMPDIR"
     set +x
@@ -103,7 +125,7 @@ install_steps() {
 setup_venv() {
     mkdir -p "$DATA_DIR"
     notify "First-run setup: installing PyTorch ($TORCH_BUILD) and the image models' libraries. This takes a few minutes and several GB."
-    if ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' 2>/dev/null; then
+    if ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Gtk, Adw' 2>/dev/null; then
         notify "GTK4, libadwaita or PyGObject is missing. Install your distribution's packages for them (see the README) and try again."
         exit 1
     fi
@@ -124,6 +146,15 @@ run_python() {
         PYTHONPATH="$SITE${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON" "$@"
     else
         "$VENV/bin/python" "$@"
+    fi
+}
+
+# Where the ML packages are installed.
+site_dir() {
+    if [ "${VINYL_MORPH_NO_VENV:-}" = 1 ]; then
+        echo "$SITE"
+    else
+        "$VENV/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])'
     fi
 }
 

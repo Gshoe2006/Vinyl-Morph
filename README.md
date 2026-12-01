@@ -34,7 +34,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 
 ## Install a package
 
-Download the package for your distribution from the [latest release](https://github.com/Gshoe2006/Vinyl-Morph/releases/latest). Each one installs only the app (under 1 MB) and uses your system's GTK4 and libadwaita. The first launch installs PyTorch for your graphics card (AMD, NVIDIA or CPU), which is 2–5 GB, into `~/.local/share/vinyl-morph`. The first morph then downloads the image models, about 7 GB.
+Download the package for your distribution from the [latest release](https://github.com/Gshoe2006/Vinyl-Morph/releases/latest). Each one installs only the app (under 1 MB) and uses your system's GTK4 and libadwaita. The first launch installs PyTorch for your graphics card (AMD, NVIDIA or CPU) into `~/.local/share/vinyl-morph`: about 7–8 GB for AMD (the download is 18 GB, but only your GPU's kernels are kept; set `VINYL_MORPH_KEEP_ALL_GPUS=1` to keep all), 2–5 GB otherwise. The first morph then downloads the image models, about 7.5 GB.
 
 | Distribution | Package | Install |
 |---|---|---|
@@ -118,7 +118,7 @@ With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every op
 - **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, turn on **Low memory mode** in Preferences; it offloads layer by layer (slower, least VRAM).
 - **CPU only:** SDXL in full precision needs about 14 GB of RAM. **Low memory mode** runs it in bfloat16, which needs about half that; on a 4-core CPU a Fast morph took about 3 minutes in testing.
 - **AMD GPU (ROCm):** `./install.sh` detects AMD and NVIDIA GPUs and installs the matching PyTorch build (override with `--rocm`, `--cuda` or `--cpu`). The ROCm build was tested on an RX 7800 XT. If an older install left the NVIDIA build on an AMD machine, morphs run on the CPU: run `./install.sh` again. Set `VINYL_MORPH_ROCM_INDEX` to use another PyTorch ROCm wheel index.
-- **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
+- **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7.5 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
 - **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.
 
 ## License
@@ -128,7 +128,7 @@ Vinyl-Morph is free software: you can redistribute it and/or modify it under the
 The models it downloads have their own licenses, which apply to how you use them and what you make with them:
 - Stable Diffusion XL base 1.0: CreativeML Open RAIL++-M
 - Stable Diffusion 1.5 (used only with SD 1.5 LoRAs): CreativeML Open RAIL-M
-- SDXL and SD 1.5 depth ControlNets, the SDXL fp16 VAE, MiDaS (Intel/dpt-hybrid-midas) and rembg's isnet-general-use: see each model's page on Hugging Face or GitHub
+- SDXL and SD 1.5 depth ControlNets, the SDXL canny (edge) ControlNet, the SDXL fp16 VAE, MiDaS (Intel/dpt-hybrid-midas) and rembg's isnet-general-use: see each model's page on Hugging Face or GitHub
 - Real-ESRGAN: BSD 3-Clause
 
 LoRAs and checkpoints you load yourself keep their own licenses.

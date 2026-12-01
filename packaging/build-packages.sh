@@ -23,7 +23,7 @@ FORMATS=("$@")
 stage() {
     local dest="$1"
     install -Dm755 "$ROOT/packaging/common/vinyl-morph" "$dest/usr/bin/vinyl-morph"
-    for f in app.py backend.py core.py upscale.py cli.py requirements.txt vinyl-morph.svg; do
+    for f in app.py backend.py core.py upscale.py cli.py rocm_prune.py requirements.txt vinyl-morph.svg; do
         install -Dm644 "$ROOT/$f" "$dest/usr/share/vinyl-morph/$f"
     done
     install -Dm644 "$ROOT/packaging/cachyos/$APP_ID.desktop" "$dest/usr/share/applications/$APP_ID.desktop"
@@ -80,7 +80,10 @@ Summary:        Turn photos of people and animals into glossy inflatable pool to
 License:        GPL-3.0-or-later
 URL:            https://github.com/Gshoe2006/Vinyl-Morph
 BuildArch:      noarch
-Requires:       python3 >= 3.10, python3-gobject, python3-cairo, gtk4, libadwaita
+Requires:       python3 >= 3.10, python3-gobject, python3-cairo, gobject-introspection, gtk4, libadwaita
+# rembg's native dependencies from Fedora: PyPI has no wheels of these for
+# new Pythons (Fedora 45 ships 3.15), and the venv sees system packages.
+Requires:       python3-onnxruntime, python3-scikit-image
 Recommends:     pciutils, libnotify
 
 %description

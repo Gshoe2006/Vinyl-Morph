@@ -10,6 +10,18 @@ import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 
 
+def test_edge_map_traces_the_subject_only():
+    img = Image.new("RGB", (64, 64), (38, 40, 44))
+    img.paste((240, 120, 30), (8, 8, 28, 28))    # the subject
+    img.paste((240, 240, 240), (40, 40, 60, 60))  # something outside the mask
+    mask = Image.new("L", (64, 64), 0)
+    mask.paste(255, (4, 4, 32, 32))
+    edges = np.asarray(backend.InflatoEngine._edge_map(img, mask).convert("L")) > 0
+    assert edges[:34, :34].any() and not edges[38:, 38:].any()
+    assert backend.InflatoEngine._control_images("depth", "edges") == ["depth", "edges"]
+    assert backend.InflatoEngine._control_images("depth", None) == "depth"  # SD 1.5
+
+
 def test_device_list_starts_with_auto_and_cpu():
     keys = [k for k, _ in backend.list_devices()]
     assert keys[:2] == [backend.DEVICE_AUTO, backend.DEVICE_CPU]

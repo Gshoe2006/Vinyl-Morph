@@ -16,6 +16,7 @@ from diffusers import (
     StableDiffusionControlNetImg2ImgPipeline,
     StableDiffusionXLControlNetImg2ImgPipeline,
 )
+from diffusers.models import MultiControlNetModel
 
 from upscale import Upscaler
 
@@ -25,6 +26,9 @@ from core import (  # noqa: F401
     CLIP_MAX_TOKENS,
     DEVICE_AUTO,
     DEVICE_CPU,
+    EDGE_CONTROLNET,
+    EDGE_CONTROLNET_SCALE,
+    EDGE_GUIDANCE_END,
     OUTPUT_SIZE_GENERATION,
     OUTPUT_SIZE_ORIGINAL,
     PREVIEW_SIDE,
@@ -296,12 +300,18 @@ class InflatoEngine:
         self._place_pipeline()
 
     def _load_sdxl(self, notify: Callable[[str], None]):
-        notify("Loading SDXL Depth ControlNet & FP16 VAE...")
-        controlnet = ControlNetModel.from_pretrained(
+        notify("Loading SDXL depth and edge ControlNets & FP16 VAE...")
+        depth_controlnet = ControlNetModel.from_pretrained(
             "diffusers/controlnet-depth-sdxl-1.0-small",
             torch_dtype=self.dtype,
             use_safetensors=True,
         )
+        edge_controlnet = ControlNetModel.from_pretrained(
+            EDGE_CONTROLNET,
+            torch_dtype=self.dtype,
+            use_safetensors=True,
+        )
+        controlnet = MultiControlNetModel([depth_controlnet, edge_controlnet])
         vae = AutoencoderKL.from_pretrained(
             "madebyollin/sdxl-vae-fp16-fix",
             torch_dtype=self.dtype,
@@ -484,6 +494,20 @@ class InflatoEngine:
             draw.ellipse((vx - r // 3, vy - r // 3, vx + r // 3, vy + r // 3), fill=252)
 
         return Image.merge("RGB", (depth_img, depth_img, depth_img))
+
+    @staticmethod
+    def _edge_map(image: Image.Image, mask: Optional[Image.Image]) -> Image.Image:
+        """Canny edges of the subject (its outline, face and hair) for the edge ControlNet."""
+        from skimage.feature import canny  # a rembg dependency
+
+        gray = np.asarray(image.convert("L"), dtype=np.float64) / 255.0
+        # Matches OpenCV's Canny(60, 140) after a 5x5 blur, which the tuning used:
+        # sparser maps (sigma 2) lost curly hair, and the hat came back.
+        edges = canny(gray, sigma=1.0, low_threshold=0.18, high_threshold=0.42)
+        if mask is not None:  # the subject only, not the studio background
+            near = np.asarray(mask.convert("L").filter(ImageFilter.MaxFilter(9))) > 64
+            edges &= near
+        return Image.fromarray(edges.astype(np.uint8) * 255).convert("RGB")
 
     @staticmethod
     def _stamp_valve_guide(image: Image.Image, valve_px: Tuple[int, int]) -> Image.Image:
@@ -692,6 +716,10 @@ class InflatoEngine:
             isolated_subject, subject_mask, params.inflation, valve_px
         )
 
+        edge_img = None
+        if family == FAMILY_SDXL:
+            edge_img = self._edge_map(isolated_subject, subject_mask)
+
         if lora_info is None:
             prompt, prompt_2, neg_prompt = build_prompts(params, family, None)
         else:
@@ -740,9 +768,15 @@ class InflatoEngine:
         )
         if prompt_2 is not None:
             shared_kwargs["prompt_2"] = prompt_2
+        if edge_img is not None:
+            shared_kwargs.update(
+                controlnet_conditioning_scale=[cn_scale, EDGE_CONTROLNET_SCALE],
+                control_guidance_start=[0.0, 0.0],
+                control_guidance_end=[1.0, EDGE_GUIDANCE_END],
+            )
         morphed_studio = self.pipe(
             image=init_img,
-            control_image=depth_img,
+            control_image=self._control_images(depth_img, edge_img),
             strength=strength,
             generator=generator,
             **shared_kwargs,
@@ -751,7 +785,7 @@ class InflatoEngine:
 
         if params.detail_pass and not params.preview and subject_mask is not None:
             morphed_studio = self._detail_pass(
-                morphed_studio, depth_img, subject_mask, params, family,
+                morphed_studio, depth_img, edge_img, subject_mask, params, family,
                 shared_kwargs, status_cb,
             )
             check_cancel()
@@ -779,10 +813,16 @@ class InflatoEngine:
 
         return self.recomposite_cached(params.bg_mode)
 
+    @staticmethod
+    def _control_images(depth_img: Image.Image, edge_img: Optional[Image.Image]):
+        """The SDXL pipeline takes [depth, edges]; SD 1.5 only the depth map."""
+        return depth_img if edge_img is None else [depth_img, edge_img]
+
     def _detail_pass(
         self,
         morphed: Image.Image,
         depth_img: Image.Image,
+        edge_img: Optional[Image.Image],
         subject_mask: Image.Image,
         params: MorphParams,
         family: str,
@@ -820,13 +860,16 @@ class InflatoEngine:
         box = (x0, y0, x1, y1)
         crop_img = morphed.crop(box).resize((tw, th), Image.Resampling.LANCZOS)
         crop_depth = depth_img.crop(box).resize((tw, th), Image.Resampling.BICUBIC)
+        crop_edges = None
+        if edge_img is not None:
+            crop_edges = edge_img.crop(box).resize((tw, th), Image.Resampling.NEAREST)
         generator = None
         if params.seed >= 0:
             generator = torch.Generator(device="cpu").manual_seed(params.seed + 1)
         try:
             refined = self.pipe(
                 image=crop_img,
-                control_image=crop_depth,
+                control_image=self._control_images(crop_depth, crop_edges),
                 strength=0.35,  # keep the composition; add detail
                 generator=generator,
                 **shared_kwargs,

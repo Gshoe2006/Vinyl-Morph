@@ -65,3 +65,11 @@ def test_appimage_keeps_its_libraries_away_from_host_tools():
     apprun = read("packaging", "appimage", "AppRun")
     assert "LD_LIBRARY_PATH" not in apprun.split("# AppImage entry point")[1].split("HERE=")[1]
     assert "LD_LIBRARY_PATH" in read("packaging", "appimage", "vinyl-morph-python")
+
+
+def test_rpm_requires_what_fedora_needs():
+    # Without gobject-introspection GTK can't import (no cairo typelib); onnxruntime and
+    # scikit-image have no PyPI wheels for Fedora 45's Python 3.15.
+    spec = read("packaging", "build-packages.sh")
+    for dep in ("gobject-introspection", "python3-onnxruntime", "python3-scikit-image"):
+        assert re.search(rf"^Requires:.*\b{re.escape(dep)}\b", spec, re.M), dep

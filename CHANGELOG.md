@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 ### Changed
+- Shapes survive the morph much better: an edge (canny) ControlNet now guides SDXL alongside
+  the depth one, keeping faces, beaks, ears and hair in place. In testing, a person's curly
+  hair no longer turns into a hat, and a robin keeps its head on seeds where it used to warp.
+  It adds a 0.6 GB download on the first morph and no measurable time per morph.
 - AMD installs are about 11 GB smaller: after installing PyTorch for ROCm, the launcher and
   `install.sh` keep GPU kernels only for the AMD GPU families in your computer (an RX 7800 XT
   setup went from 19 GB to 7.6 GB). Adding a GPU of another family reinstalls them

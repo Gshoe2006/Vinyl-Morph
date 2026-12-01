@@ -21,7 +21,8 @@ def read(*parts):
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("script", [
     "packaging/common/vinyl-morph", "packaging/build-packages.sh",
-    "packaging/appimage/build-appimage.sh", "packaging/flatpak/vinyl-morph-flatpak",
+    "packaging/appimage/build-appimage.sh", "packaging/appimage/AppRun",
+    "packaging/appimage/vinyl-morph-python", "packaging/flatpak/vinyl-morph-flatpak",
 ])
 def test_packaging_scripts_parse(script):
     path = os.path.join(ROOT, script)
@@ -57,3 +58,10 @@ def test_packages_ship_every_module():
     script = read("packaging", "build-packages.sh")
     for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "requirements.txt"):
         assert module in script
+
+
+def test_appimage_keeps_its_libraries_away_from_host_tools():
+    # LD_LIBRARY_PATH in AppRun made the host's bash load the bundle's readline.
+    apprun = read("packaging", "appimage", "AppRun")
+    assert "LD_LIBRARY_PATH" not in apprun.split("# AppImage entry point")[1].split("HERE=")[1]
+    assert "LD_LIBRARY_PATH" in read("packaging", "appimage", "vinyl-morph-python")

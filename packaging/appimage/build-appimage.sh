@@ -59,13 +59,16 @@ for f in app.py backend.py core.py upscale.py cli.py requirements.txt vinyl-morp
     install -Dm644 "$ROOT/$f" "$APPDIR/usr/share/vinyl-morph/$f"
 done
 install -Dm755 "$ROOT/packaging/common/vinyl-morph" "$APPDIR/usr/libexec/vinyl-morph-launcher"
+install -Dm755 "$ROOT/packaging/appimage/vinyl-morph-python" "$APPDIR/usr/bin/vinyl-morph-python"
 install -Dm644 "$ROOT/packaging/cachyos/$APP_ID.desktop" "$APPDIR/usr/share/applications/$APP_ID.desktop"
 install -Dm644 "$ROOT/vinyl-morph.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/$APP_ID.svg"
 install -Dm644 "$ROOT/packaging/common/$APP_ID.metainfo.xml" "$APPDIR/usr/share/metainfo/$APP_ID.appdata.xml"
 install -Dm644 "$ROOT/LICENSE" "$APPDIR/usr/share/licenses/vinyl-morph/LICENSE"
 cp "$ROOT/packaging/cachyos/$APP_ID.desktop" "$APPDIR/$APP_ID.desktop"
 cp "$ROOT/vinyl-morph.svg" "$APPDIR/$APP_ID.svg"
-cp "$ROOT/vinyl-morph.svg" "$APPDIR/.DirIcon"
+# .DirIcon must be a PNG; fall back to the SVG where rsvg-convert is missing.
+rsvg-convert -w 256 -h 256 "$ROOT/vinyl-morph.svg" -o "$APPDIR/.DirIcon" 2>/dev/null \
+    || cp "$ROOT/vinyl-morph.svg" "$APPDIR/.DirIcon"
 
 # GTK reads its settings schemas from here; compile the bundled ones.
 glib-compile-schemas "$APPDIR/usr/share/glib-2.0/schemas"

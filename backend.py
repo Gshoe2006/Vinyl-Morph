@@ -501,7 +501,9 @@ class InflatoEngine:
         from skimage.feature import canny  # a rembg dependency
 
         gray = np.asarray(image.convert("L"), dtype=np.float64) / 255.0
-        edges = canny(gray, sigma=2.0, low_threshold=0.08, high_threshold=0.2)
+        # Matches OpenCV's Canny(60, 140) after a 5x5 blur, which the tuning used:
+        # sparser maps (sigma 2) lost curly hair, and the hat came back.
+        edges = canny(gray, sigma=1.0, low_threshold=0.18, high_threshold=0.42)
         if mask is not None:  # the subject only, not the studio background
             near = np.asarray(mask.convert("L").filter(ImageFilter.MaxFilter(9))) > 64
             edges &= near

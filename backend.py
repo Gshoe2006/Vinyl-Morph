@@ -420,7 +420,9 @@ class InflatoEngine:
         if len(xs) == 0:
             return int(mask.width * 0.32), int(mask.height * 0.36)
         y_min, y_max = ys.min(), ys.max()
-        target_y = int(y_min + (y_max - y_min) * 0.40)
+        # Mid-body: at 0.40 a corgi's second valve (its ears make the outline
+        # tall) sat on its chin, where a stem melted into the face.
+        target_y = int(y_min + (y_max - y_min) * 0.52)
         row_xs = np.where(arr[target_y])[0]
         if len(row_xs) > 0:
             return int(row_xs.min() + (row_xs.max() - row_xs.min()) * 0.30), target_y

@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-01
 
 ### Added
 - **Shape Guide** slider: how closely the toy follows the photo's outlines, face and hair.

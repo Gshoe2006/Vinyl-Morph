@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.2.0" date="2026-12-01">
+      <description>
+        <p>Turbo quality renders about three times faster, a Shape Guide slider trades likeness against toy look, and valves come in four designs with an optional second valve. SD 1.5 LoRAs keep their shapes too.</p>
+      </description>
+    </release>
     <release version="0.1.3" date="2026-12-01">
       <description>
         <p>Faces, ears and hair keep their shape much better thanks to an edge guide, AMD installs are about 11 GB smaller, and the Fedora package works on Fedora 45.</p>

@@ -86,8 +86,13 @@ TURBO_GUIDANCE = 1.5
 # - Person (standing man): 0.45/0.70 and 0.30/0.60 stayed photo-like; 0.6/0.9
 #   was the most toy-like while keeping the figure. People stay the weakest
 #   subject without a pooltoy LoRA.
+# Re-checked with the edge guide (Balanced, seeds 7/11/42): it keeps a robin's
+# beak and eyes at higher Puffiness, so Small animal went from 0.25/0.65 to
+# 0.45/0.75, the most toy-like setting that kept the face. Pet: 0.45-0.70
+# looked alike. Person: Vinyl 1.0 or Puffiness 0.75 lost the valve without
+# looking more like a toy.
 SUBJECT_TYPES = {
-    "small_animal": (0.25, 0.65),
+    "small_animal": (0.45, 0.75),
     "pet": (0.55, 0.75),
     "person": (0.60, 0.90),
 }

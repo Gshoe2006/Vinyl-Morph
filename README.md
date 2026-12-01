@@ -26,7 +26,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Before/After and Inflation GIF:** Export a side-by-side comparison, or an animation of the toy inflating and deflating (same seed, five inflation levels).
 - **Shortcuts:** Ctrl+O open, Ctrl+V paste a photo, Ctrl+Enter morph, Esc cancel, Ctrl+E export, Ctrl+, preferences.
 - **Puffiness and Vinyl Strength:** two sliders instead of one Inflation slider. Puffiness sets how rounded the toy is (lower keeps beaks, eyes and thin legs); Vinyl Strength sets how much of the photo is repainted as glossy vinyl. The defaults give the same result as the old slider.
-- **Subject Type:** *Small animal*, *Pet* and *Person* set both sliders in one step. *Small animal* comes from test runs on a robin photo; the other two are starting points.
+- **Subject Type:** *Small animal*, *Pet* and *Person* set both sliders in one step, with values tuned from test runs on a robin, a corgi puppy and a standing man. People remain the hardest subject without a pooltoy LoRA.
 - **Edit Mask:** see the mask of what gets morphed before morphing, and paint parts in or out of it with a brush.
 - **Quick Preview:** four small, fast drafts with different seeds. Pick one and click **Morph!** to render it at full quality.
 - **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, keep on-screen results at the sharper **generation size**, and set the **edge softness** of the morphed toy.

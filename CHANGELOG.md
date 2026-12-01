@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- `install.sh` installs the PyTorch build for the GPU it finds (NVIDIA, AMD or none) instead of
+  always the NVIDIA one, which made AMD machines run every morph on the CPU. Both installers no
+  longer mistake "Intel Corporation" for an AMD GPU.
+- GPUs PyTorch lists but can't run on (such as a Radeon 610M iGPU with the ROCm build) are
+  refused in Preferences and the CLI, and Automatic skips them.
+- Ctrl+Enter still morphs while painting the mask with the keyboard.
+
+### Added
+- Paint the mask with the keyboard: arrow keys move the brush, Space or Enter paints,
+  + or - resizes.
+
+### Changed
+- Subject types tuned from test sweeps: Small animal 0.25/0.65 (was 0.25/0.75), Person 0.6/0.9
+  (was 0.45/0.7); Pet stays 0.55/0.75.
+
 ## [0.1.0] - 2026-11-30
 
 First release.

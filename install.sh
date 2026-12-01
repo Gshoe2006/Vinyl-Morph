@@ -5,13 +5,30 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$APP_DIR/.venv"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 DESKTOP_DIR="$HOME/.local/share/applications"
-USE_ROCM=false
+BACKEND=auto
+# PyTorch wheel index for AMD GPUs; override with VINYL_MORPH_ROCM_INDEX.
+# rocm10.0 is the one tested on an RX 7800 XT (torch 2.15.0, Python 3.14).
+ROCM_INDEX="${VINYL_MORPH_ROCM_INDEX:-https://download.pytorch.org/whl/rocm10.0}"
 
 for arg in "$@"; do
     case "$arg" in
-        --rocm) USE_ROCM=true ;;
+        --rocm) BACKEND=rocm ;;
+        --cuda) BACKEND=cuda ;;
+        --cpu)  BACKEND=cpu ;;
+        *) echo "Unknown option: $arg (use --rocm, --cuda or --cpu)"; exit 1 ;;
     esac
 done
+
+if [ "$BACKEND" = auto ]; then
+    gpus="$(lspci 2>/dev/null | grep -iE 'vga|3d|display' || true)"
+    if grep -qi nvidia <<<"$gpus"; then
+        BACKEND=cuda
+    elif grep -qiE '\b(amd|ati|radeon)\b' <<<"$gpus"; then
+        BACKEND=rocm
+    else
+        BACKEND=cpu
+    fi
+fi
 
 echo "=== Vinyl-Morph (InflatoMorph) Linux Installer ==="
 
@@ -41,9 +58,12 @@ pip install --upgrade pip wheel
 
 # 3. Install PyTorch + Diffusers + Rembg
 echo "[3/4] Installing PyTorch, SDXL Diffusers, ControlNet, and rembg..."
-if [ "$USE_ROCM" = true ]; then
-    pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm6.2
-fi
+echo "      PyTorch build: $BACKEND  (override with --rocm, --cuda or --cpu)"
+case "$BACKEND" in
+    rocm) pip install --upgrade torch torchvision --index-url "$ROCM_INDEX" ;;
+    cpu)  pip install --upgrade torch torchvision --index-url https://download.pytorch.org/whl/cpu ;;
+    cuda) pip install --upgrade torch torchvision ;;  # PyPI's default build is for NVIDIA
+esac
 
 pip install -r "$APP_DIR/requirements.txt"
 pip install "rembg[cpu]"

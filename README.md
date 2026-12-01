@@ -98,7 +98,7 @@ With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every op
 - **Choosing a device:** Preferences lists the CPU and each GPU PyTorch can see. Automatic uses the first GPU, or the CPU if there is none.
 - **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, turn on **Low memory mode** in Preferences; it offloads layer by layer (slower, least VRAM).
 - **CPU only:** SDXL in full precision needs about 14 GB of RAM. **Low memory mode** runs it in bfloat16, which needs about half that; on a 4-core CPU a Fast morph took about 3 minutes in testing.
-- **AMD GPU (ROCm):** Run `./install.sh --rocm` to install ROCm PyTorch wheels automatically.
+- **AMD GPU (ROCm):** `./install.sh` detects AMD and NVIDIA GPUs and installs the matching PyTorch build (override with `--rocm`, `--cuda` or `--cpu`). The ROCm build was tested on an RX 7800 XT. If an older install left the NVIDIA build on an AMD machine, morphs run on the CPU: run `./install.sh` again. Set `VINYL_MORPH_ROCM_INDEX` to use another PyTorch ROCm wheel index.
 - **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
 - **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.
 

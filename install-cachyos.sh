@@ -42,7 +42,7 @@ if [ -z "$BACKEND" ]; then
     gpus="$(lspci 2>/dev/null | grep -iE 'vga|3d|display' || true)"
     if grep -qi nvidia <<<"$gpus"; then
         BACKEND=cuda
-    elif grep -qiE 'amd|ati|radeon' <<<"$gpus"; then
+    elif grep -qiE '\b(amd|ati|radeon)\b' <<<"$gpus"; then
         BACKEND=rocm
     else
         BACKEND=cpu

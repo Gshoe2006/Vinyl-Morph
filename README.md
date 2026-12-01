@@ -34,7 +34,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 
 ## Install a package
 
-Download the package for your distribution from the [latest release](https://github.com/Gshoe2006/Vinyl-Morph/releases/latest). Each one installs only the app (under 1 MB) and uses your system's GTK4 and libadwaita. The first launch installs PyTorch for your graphics card (AMD, NVIDIA or CPU), which is 2–5 GB, into `~/.local/share/vinyl-morph`. The first morph then downloads the image models, about 7 GB.
+Download the package for your distribution from the [latest release](https://github.com/Gshoe2006/Vinyl-Morph/releases/latest). Each one installs only the app (under 1 MB) and uses your system's GTK4 and libadwaita. The first launch installs PyTorch for your graphics card (AMD, NVIDIA or CPU) into `~/.local/share/vinyl-morph`: about 7–8 GB for AMD (the download is 18 GB, but only your GPU's kernels are kept; set `VINYL_MORPH_KEEP_ALL_GPUS=1` to keep all), 2–5 GB otherwise. The first morph then downloads the image models, about 7 GB.
 
 | Distribution | Package | Install |
 |---|---|---|

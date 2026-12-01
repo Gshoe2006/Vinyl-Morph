@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- AMD installs are about 11 GB smaller: after installing PyTorch for ROCm, the launcher and
+  `install.sh` keep GPU kernels only for the AMD GPU families in your computer (an RX 7800 XT
+  setup went from 19 GB to 7.6 GB). Adding a GPU of another family reinstalls them
+  automatically; `VINYL_MORPH_KEEP_ALL_GPUS=1` keeps every family.
+
 ## [0.1.2] - 2026-12-01
 
 ### Added

@@ -55,7 +55,7 @@ for deb in "$WORK"/debs/*.deb; do
 done
 
 echo "== Adding Vinyl-Morph $VERSION"
-for f in app.py backend.py core.py upscale.py cli.py requirements.txt vinyl-morph.svg; do
+for f in app.py backend.py core.py upscale.py cli.py rocm_prune.py requirements.txt vinyl-morph.svg; do
     install -Dm644 "$ROOT/$f" "$APPDIR/usr/share/vinyl-morph/$f"
 done
 install -Dm755 "$ROOT/packaging/common/vinyl-morph" "$APPDIR/usr/libexec/vinyl-morph-launcher"

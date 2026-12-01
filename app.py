@@ -22,6 +22,7 @@ from backend import (
     InflatoEngine,
     MorphCancelled,
     MorphParams,
+    check_device,
     check_sd15_checkpoint,
     inspect_lora,
     list_devices,
@@ -548,7 +549,15 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._build_ui()
         self._install_actions()
         self._load_settings()
+        unusable = check_device(self.device_choice)
+        if unusable:  # a saved GPU this PyTorch build can't run on
+            self.device_choice = DEVICE_AUTO
         self.engine.configure(self.device_choice, self.low_memory)
+        if unusable:
+            self.status_label.set_label(
+                f"The GPU chosen in Preferences can't run morphs with this PyTorch build, "
+                f"so Vinyl-Morph picked one automatically ({self.engine.device_label()})."
+            )
         if self.status_label.get_label().startswith("Backend ready"):
             self.status_label.set_label(self._ready_message())
         self.connect("close-request", self._on_close_request)
@@ -2326,7 +2335,18 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._sync_work_state()
 
         def apply_processing(*_args):
-            self.device_choice = device_keys[device_row.get_selected()]
+            chosen = device_keys[device_row.get_selected()]
+            problem = check_device(chosen)
+            if problem:
+                # PyTorch lists this GPU but can't run on it: keep the previous device.
+                self.status_label.set_label(
+                    f"{dict(devices)[chosen]} can't run morphs with this PyTorch build "
+                    f"({problem}). Choose another device."
+                )
+                previous = device_keys.index(self.device_choice) if self.device_choice in device_keys else 0
+                device_row.set_selected(previous)
+                return
+            self.device_choice = chosen
             self.low_memory = memory_switch.get_active()
             if self.engine.configure(self.device_choice, self.low_memory):
                 self.status_label.set_label(

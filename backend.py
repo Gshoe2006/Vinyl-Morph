@@ -77,13 +77,38 @@ def list_devices() -> List[Tuple[str, str]]:
     return devices
 
 
+_device_problems: dict = {}
+
+
+def check_device(device: str) -> Optional[str]:
+    """Why a device can't run morphs, or None if it can. A GPU is probed with a
+    tiny half-precision operation: PyTorch can list a GPU it has no kernels
+    for (e.g. the ROCm build and a Radeon 610M iGPU), which then fails every
+    morph with "invalid kernel file". The answer is cached per device."""
+    if not device.startswith("cuda"):
+        return None
+    if device not in _device_problems:
+        try:
+            x = torch.ones(8, device=device, dtype=torch.float16) * 2 + 1
+            torch.cuda.synchronize(device)
+            float(x.sum())
+            _device_problems[device] = None
+        except Exception as exc:  # a GPU PyTorch can't use; the others still work
+            _device_problems[device] = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+    return _device_problems[device]
+
+
 def resolve_device(device: str) -> str:
-    """Turns a device key into a torch device string, falling back to the CPU
-    when the chosen GPU is not there (e.g. a saved setting from another machine)."""
-    available = {key for key, _ in list_devices()}
+    """Turns a device key into a torch device string. Automatic picks the first
+    GPU that passes check_device, else the CPU; a GPU that is not there (e.g. a
+    saved setting from another machine) falls back to the CPU."""
+    keys = [key for key, _ in list_devices()]
     if device == DEVICE_AUTO:
-        return "cuda:0" if "cuda:0" in available else DEVICE_CPU
-    return device if device in available else DEVICE_CPU
+        for key in keys:
+            if key.startswith("cuda") and check_device(key) is None:
+                return key
+        return DEVICE_CPU
+    return device if device in keys else DEVICE_CPU
 
 
 class InflatoEngine:

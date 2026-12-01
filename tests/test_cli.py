@@ -95,3 +95,24 @@ def test_version_flag(capsys):
         cli.main(["--version"])
     assert exit_info.value.code == 0
     assert core.__version__ in capsys.readouterr().out
+
+
+def test_a_gpu_pytorch_cannot_run_is_refused(monkeypatch, tmp_path, capsys):
+    import sys
+    import types
+
+    photo = tmp_path / "x.jpg"
+    photo.write_bytes(b"")
+    fake = types.ModuleType("backend")
+    fake.list_devices = lambda: [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:1", "GPU 1: iGPU")]
+    fake.check_device = lambda d: "invalid kernel file" if d == "cuda:1" else None
+    fake.InflatoEngine = fake.MorphCancelled = None
+    monkeypatch.setitem(sys.modules, "backend", fake)
+    pytest.importorskip("PIL")
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([str(photo), "--device", "cuda:1"])
+    assert exit_info.value.code == 2
+    assert "invalid kernel file" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli.main([str(photo), "--device", "cuda:9"])
+    assert "unknown device" in capsys.readouterr().err

@@ -64,3 +64,19 @@ def test_export_without_upscale_follows_the_output_choices():
     engine = _engine_with_cache()
     engine.recomposite_cached("studio", output_size=backend.OUTPUT_SIZE_GENERATION)
     assert engine.export_image("studio", upscale=False).size == (64, 96)
+
+
+def test_check_device_skips_the_cpu_and_caches(monkeypatch):
+    assert backend.check_device("cpu") is None
+    monkeypatch.setitem(backend._device_problems, "cuda:7", "invalid kernel file")
+    assert backend.check_device("cuda:7") == "invalid kernel file"
+
+
+def test_automatic_skips_a_gpu_pytorch_cannot_run(monkeypatch):
+    devices = [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:0", "GPU 0: iGPU"), ("cuda:1", "GPU 1: dGPU")]
+    monkeypatch.setattr(backend, "list_devices", lambda: devices)
+    monkeypatch.setattr(backend, "check_device",
+                        lambda d: "invalid kernel file" if d == "cuda:0" else None)
+    assert backend.resolve_device("auto") == "cuda:1"
+    monkeypatch.setattr(backend, "check_device", lambda d: "invalid kernel file")
+    assert backend.resolve_device("auto") == "cpu"

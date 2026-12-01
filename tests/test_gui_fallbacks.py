@@ -87,3 +87,22 @@ def test_switch_row_fallback_toggles_the_setting(monkeypatch, tmp_path):
         result["low_memory"] = win.low_memory
 
     assert run_in_app(monkeypatch, tmp_path, check)["low_memory"] is True
+
+
+def test_preferences_refuse_a_gpu_pytorch_cannot_run(monkeypatch, tmp_path):
+    devices = [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:1", "GPU 1: Radeon 610M")]
+    monkeypatch.setattr(vm, "list_devices", lambda: devices)
+    monkeypatch.setattr(vm, "check_device",
+                        lambda d: "invalid kernel file" if d == "cuda:1" else None)
+
+    def check(win, result):
+        win.open_preferences()
+        _group, (device_row, _memory_row) = win._processing_rows
+        device_row.set_selected(2)  # the GPU that fails
+        result["choice"] = win.device_choice
+        result["row"] = device_row.get_selected()
+        result["status"] = win.status_label.get_label()
+
+    result = run_in_app(monkeypatch, tmp_path, check)
+    assert result["choice"] == "auto" and result["row"] == 0
+    assert "can't run morphs" in result["status"] and "Radeon 610M" in result["status"]

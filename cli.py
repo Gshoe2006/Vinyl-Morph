@@ -204,7 +204,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     from PIL import Image
 
     from backend import InflatoEngine, MorphCancelled
+    from backend import check_device, list_devices
 
+    if args.device not in dict(list_devices()):
+        parser.error(f"unknown device {args.device!r}; see --list-devices")
+    problem = check_device(args.device)
+    if problem:
+        parser.error(f"{args.device} can't run morphs with this PyTorch build ({problem}); "
+                     "choose another device (see --list-devices)")
     engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
     print(f"Device: {engine.device_label()}", flush=True)
     failed = 0

@@ -1,0 +1,67 @@
+"""Packaging stays in step with the app. Pure Python; runs in CI."""
+import os
+import re
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+
+import pytest
+
+import core
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP_ID = "io.github.gshoe2006.VinylMorph"
+
+
+def read(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("script", [
+    "packaging/common/vinyl-morph", "packaging/build-packages.sh",
+    "packaging/appimage/build-appimage.sh", "packaging/appimage/AppRun",
+    "packaging/appimage/vinyl-morph-python", "packaging/flatpak/vinyl-morph-flatpak",
+])
+def test_packaging_scripts_parse(script):
+    path = os.path.join(ROOT, script)
+    if not os.path.exists(path):
+        pytest.skip(f"{script} not present")
+    subprocess.run(["bash", "-n", path], check=True)
+
+
+def test_aur_package_is_the_current_release():
+    pkgbuild = read("packaging", "aur", "vinyl-morph", "PKGBUILD")
+    srcinfo = read("packaging", "aur", "vinyl-morph", ".SRCINFO")
+    assert re.search(rf"^pkgver={re.escape(core.__version__)}$", pkgbuild, re.M)
+    assert f"pkgver = {core.__version__}" in srcinfo
+    assert f"#tag=v{core.__version__}" in srcinfo  # .SRCINFO regenerated after the bump
+
+
+def test_appstream_lists_this_release_first():
+    root = ET.fromstring(read("packaging", "common", f"{APP_ID}.metainfo.xml"))
+    assert root.findtext("id") == APP_ID
+    assert root.findtext("project_license") == "GPL-3.0-or-later"
+    first = root.find("releases/release")
+    assert first is not None and first.get("version") == core.__version__
+
+
+def test_launcher_runs_the_installed_app_and_cli():
+    launcher = read("packaging", "common", "vinyl-morph")
+    assert '"$APP_DIR/app.py"' in launcher and '"$APP_DIR/cli.py"' in launcher
+    # The same GPU detection as install.sh: whole-word AMD match, NVIDIA first.
+    assert r"'\b(amd|ati|radeon)\b'" in launcher
+
+
+def test_packages_ship_every_module():
+    script = read("packaging", "build-packages.sh")
+    for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "requirements.txt"):
+        assert module in script
+
+
+def test_appimage_keeps_its_libraries_away_from_host_tools():
+    # LD_LIBRARY_PATH in AppRun made the host's bash load the bundle's readline.
+    apprun = read("packaging", "appimage", "AppRun")
+    assert "LD_LIBRARY_PATH" not in apprun.split("# AppImage entry point")[1].split("HERE=")[1]
+    assert "LD_LIBRARY_PATH" in read("packaging", "appimage", "vinyl-morph-python")

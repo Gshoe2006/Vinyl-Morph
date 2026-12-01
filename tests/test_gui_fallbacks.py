@@ -99,11 +99,19 @@ def test_preferences_refuse_a_gpu_pytorch_cannot_run(monkeypatch, tmp_path):
         win.open_preferences()
         _group, (device_row, _memory_row) = win._processing_rows
         device_row.set_selected(2)  # the GPU that fails
+        result["probing"] = win.device_probing  # checked in the background
+        context = GLib.MainContext.default()
+        for _ in range(200):  # wait for the background check to report
+            if not win.device_probing:
+                break
+            context.iteration(False)
+            GLib.usleep(10000)
         result["choice"] = win.device_choice
         result["row"] = device_row.get_selected()
         result["status"] = win.status_label.get_label()
 
     result = run_in_app(monkeypatch, tmp_path, check)
+    assert result["probing"] is True
     assert result["choice"] == "auto" and result["row"] == 0
     assert "can't run morphs" in result["status"] and "Radeon 610M" in result["status"]
 
@@ -128,3 +136,37 @@ def test_a_saved_gpu_pytorch_cannot_run_falls_back_at_startup(monkeypatch, tmp_p
     result = run_in_app(monkeypatch, tmp_path, check)
     assert result["choice"] == "auto"
     assert result["status"].startswith("GPU 1: Radeon 610M can't run morphs")
+
+
+def test_the_startup_gpu_check_runs_off_the_main_thread(monkeypatch, tmp_path):
+    import threading
+
+    calls = []
+    release = threading.Event()
+
+    def slow_check(device):
+        calls.append(threading.current_thread() is threading.main_thread())
+        release.wait(5)  # a slow first GPU set-up
+        return None
+
+    monkeypatch.setattr(vm, "check_device", slow_check)
+
+    def check(win, result):
+        result["probing"] = win.device_probing
+        result["status"] = win.status_label.get_label()
+        win._on_morph_clicked(None)
+        result["morph_refused"] = win.status_label.get_label() == vm.BUSY_MESSAGE
+        release.set()
+        context = GLib.MainContext.default()
+        for _ in range(300):
+            if not win.device_probing:
+                break
+            context.iteration(False)
+            GLib.usleep(10000)
+        result["probing_after"] = win.device_probing
+
+    result = run_in_app(monkeypatch, tmp_path, check)
+    assert calls and not any(calls)  # never on the main thread
+    assert result["probing"] and result["status"].startswith("Checking the graphics card")
+    assert result["morph_refused"]
+    assert result["probing_after"] is False

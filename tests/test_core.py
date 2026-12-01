@@ -53,6 +53,12 @@ def test_sdxl_lora_detected(make_lora):
     ({"ss_base_model_version": "sd_v2"}, SD15_KEYS, "Stable Diffusion 2"),
     ({"modelspec.architecture": "flux-1-dev/lora"}, ["x"], "Flux"),
     ({}, ["lora_unet_double_blocks_0_img_attn_proj.lora_down.weight"], "Flux"),
+    # An Anima LoRA (diffusion transformer), by its metadata and by its layers alone.
+    ({"ss_base_model_version": "anima", "modelspec.architecture": "anima/lora"},
+     ["diffusion_model.blocks.0.adaln_modulation_mlp.1.lora_A.weight"], "diffusion transformer"),
+    ({}, ["diffusion_model.blocks.0.self_attn.q_proj.lora_A.weight",
+          "diffusion_model.blocks.1.mlp.layer1.lora_B.weight"], "diffusion transformer"),
+    ({"ss_base_model_version": "mystery_v9"}, SDXL_KEYS, '"mystery_v9"'),
     ({"ss_base_model_version": "sd3"}, ["x"], "Stable Diffusion 3"),
 ])
 def test_unsupported_families_are_refused_by_name(make_lora, metadata, keys, name):

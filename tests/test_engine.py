@@ -80,3 +80,15 @@ def test_automatic_skips_a_gpu_pytorch_cannot_run(monkeypatch):
     assert backend.resolve_device("auto") == "cuda:1"
     monkeypatch.setattr(backend, "check_device", lambda d: "invalid kernel file")
     assert backend.resolve_device("auto") == "cpu"
+
+
+def test_device_checked_knows_when_a_probe_is_needed(monkeypatch):
+    devices = [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:0", "GPU 0"), ("cuda:1", "GPU 1")]
+    monkeypatch.setattr(backend, "list_devices", lambda: devices)
+    monkeypatch.setattr(backend, "_device_problems", {"cuda:0": None})
+    assert backend.device_checked("cpu")
+    assert backend.device_checked("cuda:0")
+    assert not backend.device_checked("cuda:1")
+    assert not backend.device_checked("auto")  # cuda:1 is still unchecked
+    backend._device_problems["cuda:1"] = "invalid kernel file"
+    assert backend.device_checked("auto")

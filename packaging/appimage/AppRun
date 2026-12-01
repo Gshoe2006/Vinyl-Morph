@@ -1,0 +1,12 @@
+#!/bin/bash
+# AppImage entry point. Only the bundled Python sees the bundle's libraries
+# (through vinyl-morph-python): exporting LD_LIBRARY_PATH here would make the
+# host's own bash and tools load the bundle's older libraries and crash.
+HERE="$(dirname "$(readlink -f "$0")")"
+U="$HERE/usr"
+
+export VINYL_MORPH_APPDIR="$HERE"
+export VINYL_MORPH_APP_DIR="$U/share/vinyl-morph"
+export VINYL_MORPH_PYTHON="$U/bin/vinyl-morph-python"
+export VINYL_MORPH_NO_VENV=1
+exec "$U/libexec/vinyl-morph-launcher" "$@"

@@ -1,0 +1,24 @@
+#!/bin/sh
+# The AppImage's Python 3.12 with its bundled PyGObject, GTK4 and libadwaita.
+# The library paths are set here, for Python alone, not for the host's tools.
+U="$(dirname "$(dirname "$(readlink -f "$0")")")"
+
+export LD_LIBRARY_PATH="$U/lib/x86_64-linux-gnu:$U/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONHOME="$U"
+# The launcher puts the per-user packages first; the bundle's come after.
+export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$U/lib/python3/dist-packages"
+export GI_TYPELIB_PATH="$U/lib/x86_64-linux-gnu/girepository-1.0"
+export GSETTINGS_SCHEMA_DIR="$U/share/glib-2.0/schemas"
+export XDG_DATA_DIRS="$U/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GTK_EXE_PREFIX="$U"
+export GTK_DATA_PREFIX="$U"
+# Image loaders (SVG icons): a cache for this mount point.
+LOADERS="$U/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders"
+if [ -d "$LOADERS" ]; then
+    export GDK_PIXBUF_MODULEDIR="$LOADERS"
+    CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/vinyl-morph/pixbuf-loaders.cache"
+    mkdir -p "$(dirname "$CACHE")"
+    "$U/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders" > "$CACHE" 2>/dev/null \
+        && export GDK_PIXBUF_MODULE_FILE="$CACHE"
+fi
+exec "$U/bin/python3.12" "$@"

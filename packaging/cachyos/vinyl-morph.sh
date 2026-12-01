@@ -33,6 +33,28 @@ expected_stamp() {
     } | sha256sum | cut -d' ' -f1
 }
 
+# The install steps. Each is checked: inside "{ ...; } || ..." bash ignores
+# set -e, so a failed step must stop the function explicitly.
+install_steps() {
+    set -x
+    rm -rf "$VENV" || return 1
+    /usr/bin/python3 -m venv --system-site-packages "$VENV" || return 1
+
+    # Never let pip replace the pacman-provided PyTorch with a PyPI wheel.
+    local constraints="$VENV/constraints.txt"
+    /usr/bin/python3 -c 'import importlib.metadata as m; print("torch==" + m.version("torch"))' \
+        > "$constraints" || return 1
+
+    "$VENV/bin/pip" install --disable-pip-version-check --no-input \
+        --constraint "$constraints" -r "$REQ" || return 1
+    # rembg's own requirements are all satisfied from pacman (opencv,
+    # onnxruntime, scikit-image, ...). --no-deps stops pip from pulling
+    # opencv-python-headless and onnxruntime wheels from PyPI as well.
+    "$VENV/bin/pip" install --disable-pip-version-check --no-input --no-deps rembg || return 1
+    "$VENV/bin/python" -c 'import diffusers, accelerate, peft, rembg' || return 1
+    set +x
+}
+
 setup_venv() {
     mkdir -p "$DATA_DIR"
     notify "First-run setup: installing diffusers, accelerate, peft and rembg (a few minutes)…"
@@ -42,27 +64,13 @@ setup_venv() {
         exit 1
     fi
 
-    {
-        set -x
-        rm -rf "$VENV"
-        /usr/bin/python3 -m venv --system-site-packages "$VENV"
-
-        # Never let pip replace the pacman-provided PyTorch with a PyPI wheel.
-        constraints="$VENV/constraints.txt"
-        /usr/bin/python3 -c 'import importlib.metadata as m; print("torch==" + m.version("torch"))' > "$constraints"
-
-        "$VENV/bin/pip" install --disable-pip-version-check --no-input \
-            --constraint "$constraints" -r "$REQ"
-        # rembg's own requirements are all satisfied from pacman (opencv,
-        # onnxruntime, scikit-image, ...). --no-deps stops pip from pulling
-        # opencv-python-headless and onnxruntime wheels from PyPI as well.
-        "$VENV/bin/pip" install --disable-pip-version-check --no-input --no-deps rembg
-        "$VENV/bin/python" -c 'import diffusers, accelerate, peft, rembg'
-        set +x
-    } >"$LOG" 2>&1 || {
+    local status=0
+    # The steps trace into the log; keep that trace off the terminal.
+    { install_steps >"$LOG" 2>&1 || status=$?; set +x; } 2>/dev/null
+    if [ "$status" -ne 0 ]; then
         notify "Setup failed. See $LOG"
         exit 1
-    }
+    fi
 
     expected_stamp > "$STAMP"
     notify "Setup complete."

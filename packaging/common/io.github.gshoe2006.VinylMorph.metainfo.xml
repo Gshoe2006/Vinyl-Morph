@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.gshoe2006.VinylMorph</id>
+  <name>Vinyl-Morph</name>
+  <summary>Turn photos of people and animals into glossy inflatable pool toys</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.gshoe2006">
+    <name>Gshoe2006</name>
+  </developer>
+  <description>
+    <p>
+      Vinyl-Morph turns a photo of a person or an animal into a glossy inflatable
+      PVC pool toy, with welded seams and a clear air valve. Everything runs on
+      your own computer with Stable Diffusion XL; nothing is uploaded.
+    </p>
+    <ul>
+      <li>Puffiness and Vinyl Strength sliders, and presets for small animals, pets and people</li>
+      <li>Six vinyl finishes, from clear tinted PVC to beach-ball stripes</li>
+      <li>Edit the cut-out mask with a brush, place the valve, and preview several seeds quickly</li>
+      <li>Pooltoy LoRA support, batch folders, before/after images and inflation GIFs</li>
+      <li>Runs on AMD and NVIDIA GPUs, or on the CPU</li>
+    </ul>
+    <p>
+      The first start downloads PyTorch for your graphics card and, on the first
+      morph, the image models (about 7 GB).
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.gshoe2006.VinylMorph.desktop</launchable>
+  <url type="homepage">https://github.com/Gshoe2006/Vinyl-Morph</url>
+  <url type="bugtracker">https://github.com/Gshoe2006/Vinyl-Morph/issues</url>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <internet>first-run</internet>
+  </requires>
+  <releases>
+    <release version="0.1.1" date="2026-12-01">
+      <description>
+        <p>Installs the right PyTorch build for AMD GPUs, skips GPUs PyTorch can't use, adds keyboard mask painting and tunes the subject presets.</p>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-11-30">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

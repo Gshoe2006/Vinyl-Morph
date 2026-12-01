@@ -1,0 +1,98 @@
+name: Packages
+
+# Builds the .deb, .rpm, AppImage and Flatpak bundle. On pull requests and
+# manual runs they are kept as workflow artifacts; on a v* tag they are also
+# attached to that tag's GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - "*.py"
+      - "requirements.txt"
+      - ".github/workflows/packages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write  # attach the packages to the release
+
+jobs:
+  deb-rpm-appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install packaging tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rpm appstream desktop-file-utils libglib2.0-bin
+
+      - name: Validate metadata
+        run: |
+          appstreamcli validate --no-net packaging/common/io.github.gshoe2006.VinylMorph.metainfo.xml
+          desktop-file-validate packaging/cachyos/io.github.gshoe2006.VinylMorph.desktop
+
+      - name: Build .deb and .rpm
+        run: packaging/build-packages.sh
+
+      - name: Build AppImage
+        run: packaging/appimage/build-appimage.sh
+
+      - name: Install the .deb and start it
+        run: |
+          sudo apt-get install -y -qq ./dist/*.deb xvfb
+          test -x /usr/bin/vinyl-morph
+          python3 -c "import ast,sys; ast.parse(open('/usr/share/vinyl-morph/app.py').read())"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: dist/*
+
+  flatpak:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install flatpak-builder and the GNOME runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user --noninteractive -y flathub org.gnome.Platform//51 org.gnome.Sdk//51
+
+      - name: Build the Flatpak bundle
+        run: |
+          VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' core.py)"
+          flatpak-builder --user --force-clean --repo=repo build-dir \
+              packaging/flatpak/io.github.gshoe2006.VinylMorph.yml
+          mkdir -p dist
+          flatpak build-bundle repo "dist/Vinyl-Morph-$VERSION-x86_64.flatpak" \
+              io.github.gshoe2006.VinylMorph \
+              --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flatpak
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [deb-rpm-appimage, flatpak]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Attach the packages to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Create the release if the tag was pushed without one.
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+                 --title "Vinyl-Morph ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md."
+          gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber

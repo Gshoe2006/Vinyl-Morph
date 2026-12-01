@@ -32,7 +32,26 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, keep on-screen results at the sharper **generation size**, and set the **edge softness** of the morphed toy.
 - **Command line:** morph photos or whole folders without the window; results carry the same settings as the app's exports (see below).
 
-## Install on CachyOS / Arch Linux (recommended)
+## Install a package
+
+Download the package for your distribution from the [latest release](https://github.com/Gshoe2006/Vinyl-Morph/releases/latest). Each one installs only the app (under 1 MB) and uses your system's GTK4 and libadwaita. The first launch installs PyTorch for your graphics card (AMD, NVIDIA or CPU), which is 2–5 GB, into `~/.local/share/vinyl-morph`. The first morph then downloads the image models, about 7 GB.
+
+| Distribution | Package | Install |
+|---|---|---|
+| Debian 12+, Ubuntu 24.04+, Mint, Pop!_OS | `vinyl-morph_<version>_all.deb` | `sudo apt install ./vinyl-morph_*_all.deb` |
+| Fedora 40+ | `vinyl-morph-<version>-1.noarch.rpm` | `sudo dnf install ./vinyl-morph-*.noarch.rpm` |
+| Arch, CachyOS, Manjaro | AUR `vinyl-morph` | `yay -S vinyl-morph` (or `vinyl-morph-git`, or build from source as below) |
+| Any distribution, sandboxed | `Vinyl-Morph-<version>-x86_64.flatpak` | `flatpak install --user ./Vinyl-Morph-*.flatpak` (needs Flathub for the GNOME runtime) |
+| Any distribution, one file | `Vinyl-Morph-<version>-x86_64.AppImage` | `chmod +x Vinyl-Morph-*.AppImage && ./Vinyl-Morph-*.AppImage` |
+
+- **Choosing the PyTorch build:** run `VINYL_MORPH_TORCH=rocm` (or `cuda`, or `cpu`) `vinyl-morph --setup` to choose it yourself.
+- **The AppImage** bundles Python, GTK4 and libadwaita, so it also runs where those aren't installed. It uses your system's graphics drivers.
+- **The Flatpak** shares the model download folders (`~/.cache/huggingface`, `~/.u2net`) with a regular install, so the models aren't downloaded twice.
+- **openSUSE** names its GTK packages differently from Fedora, so the `.rpm` may not install there. Use the Flatpak or the AppImage instead.
+
+Build the packages yourself with `packaging/build-packages.sh` (`.deb` and `.rpm`), `packaging/appimage/build-appimage.sh` (on Ubuntu 24.04), or the Flatpak manifest in `packaging/flatpak/`.
+
+## Install on CachyOS / Arch Linux (from source)
 
 ```bash
 git clone https://github.com/Gshoe2006/Vinyl-Morph.git

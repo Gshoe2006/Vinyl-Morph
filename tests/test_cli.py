@@ -71,7 +71,48 @@ def test_folder_input_lists_only_photos(tmp_path):
     assert [os.path.basename(p) for p in cli.collect_photos(str(tmp_path))] == ["a.jpg", "b.png"]
 
 
-def test_list_devices_runs(capsys):
+def test_list_devices_prints_each_device(capsys, monkeypatch):
+    # A stand-in backend, so this runs in CI without PyTorch.
+    import sys
+    import types
+
+    fake = types.ModuleType("backend")
+    fake.list_devices = lambda: [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:0", "GPU 0: Test")]
+    monkeypatch.setitem(sys.modules, "backend", fake)
+    assert cli.main(["--list-devices"]) == 0
+    out = capsys.readouterr().out
+    assert "cuda:0" in out and "GPU 0: Test" in out and "cpu" in out
+
+
+def test_list_devices_with_the_real_backend(capsys):
     pytest.importorskip("torch")
     assert cli.main(["--list-devices"]) == 0
     assert "cpu" in capsys.readouterr().out
+
+
+def test_version_flag(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--version"])
+    assert exit_info.value.code == 0
+    assert core.__version__ in capsys.readouterr().out
+
+
+def test_a_gpu_pytorch_cannot_run_is_refused(monkeypatch, tmp_path, capsys):
+    import sys
+    import types
+
+    photo = tmp_path / "x.jpg"
+    photo.write_bytes(b"")
+    fake = types.ModuleType("backend")
+    fake.list_devices = lambda: [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:1", "GPU 1: iGPU")]
+    fake.check_device = lambda d: "invalid kernel file" if d == "cuda:1" else None
+    fake.InflatoEngine = fake.MorphCancelled = None
+    monkeypatch.setitem(sys.modules, "backend", fake)
+    pytest.importorskip("PIL")
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([str(photo), "--device", "cuda:1"])
+    assert exit_info.value.code == 2
+    assert "invalid kernel file" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        cli.main([str(photo), "--device", "cuda:9"])
+    assert "unknown device" in capsys.readouterr().err

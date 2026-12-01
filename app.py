@@ -22,6 +22,7 @@ from backend import (
     InflatoEngine,
     MorphCancelled,
     MorphParams,
+    check_device,
     check_sd15_checkpoint,
     inspect_lora,
     list_devices,
@@ -160,6 +161,19 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         motion.connect("leave", self._on_leave)
         self.add_controller(motion)
 
+        # Keyboard painting, for mask mode: arrows move the brush, Space or
+        # Enter paints, + and - change the brush size.
+        self._key_brush = (0.5, 0.5)  # normalized position on the photo
+        self._has_focus = False
+        self.on_brush_size_key = None  # called with the new size after + or -
+        keys = Gtk.EventControllerKey.new()
+        keys.connect("key-pressed", self._on_key_pressed)
+        self.add_controller(keys)
+        focus = Gtk.EventControllerFocus.new()
+        focus.connect("enter", lambda _c: self._set_focus_shown(True))
+        focus.connect("leave", lambda _c: self._set_focus_shown(False))
+        self.add_controller(focus)
+
     def set_pil_image(self, img: Image.Image):
         self.pixbuf = pil_to_pixbuf(img)
         self._img_size = img.size
@@ -182,7 +196,55 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
     def set_mask_mode(self, enabled: bool):
         self.mask_mode = enabled
         self.set_cursor_from_name("crosshair" if enabled or self.manual_mode else "default")
+        self.set_focusable(enabled)  # reachable with Tab while painting
         self.queue_draw()
+
+    def _set_focus_shown(self, focused: bool):
+        self._has_focus = focused
+        self.queue_draw()
+
+    def _key_brush_xy(self) -> Tuple[float, float]:
+        dx, dy, dw, dh = self._img_rect
+        return dx + self._key_brush[0] * dw, dy + self._key_brush[1] * dh
+
+    def _on_key_pressed(self, _controller, keyval: int, _keycode: int, state) -> bool:
+        if not self.mask_mode or self.mask is None:
+            return False
+        if state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
+            return False  # leave Ctrl/Alt combinations (Ctrl+Enter morphs) to the window
+        step = 0.08 if state & Gdk.ModifierType.SHIFT_MASK else 0.02
+        moves = {
+            Gdk.KEY_Left: (-step, 0), Gdk.KEY_Right: (step, 0),
+            Gdk.KEY_Up: (0, -step), Gdk.KEY_Down: (0, step),
+            Gdk.KEY_KP_Left: (-step, 0), Gdk.KEY_KP_Right: (step, 0),
+            Gdk.KEY_KP_Up: (0, -step), Gdk.KEY_KP_Down: (0, step),
+        }
+        if keyval in moves:
+            mx, my = moves[keyval]
+            x, y = self._key_brush
+            self._key_brush = (min(1.0, max(0.0, x + mx)), min(1.0, max(0.0, y + my)))
+            self._pointer = None  # show the keyboard brush, not the last mouse position
+            self.queue_draw()
+            return True
+        if keyval in (Gdk.KEY_space, Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if self.paint_locked:
+                return True
+            self._paint(*self._key_brush_xy())
+            if self.on_mask_painted is not None:
+                self.on_mask_painted()
+            return True
+        if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add,
+                      Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            if self.paint_locked:
+                return True  # the brush controls are locked while a morph runs
+            grow = keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add)
+            size = self.brush_size + (0.01 if grow else -0.01)
+            self.brush_size = min(BRUSH_SIZE_MAX, max(BRUSH_SIZE_MIN, round(size, 2)))
+            if self.on_brush_size_key is not None:
+                self.on_brush_size_key(self.brush_size)
+            self.queue_draw()
+            return True
+        return False
 
     def set_manual_mode(self, enabled: bool):
         self.manual_mode = enabled
@@ -210,6 +272,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
     def _on_drag_begin(self, _gesture, x: float, y: float):
         self._drag_origin = (x, y)
         if self.mask_mode:
+            self.grab_focus()  # so the keys work on the photo just clicked
             self._paint(x, y)
 
     def _on_drag_update(self, _gesture, offset_x: float, offset_y: float):
@@ -267,11 +330,15 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
             Gdk.cairo_set_source_pixbuf(cr, self._mask_pixbuf, 0, 0)
             cr.paint()
             cr.restore()
-            if self._pointer is not None:
+            # The brush: at the mouse, or where the keys put it while focused.
+            brush = self._pointer
+            if brush is None and self._has_focus:
+                brush = (dx + self._key_brush[0] * dw, dy + self._key_brush[1] * dh)
+            if brush is not None:
                 r = self.brush_size * max(dw, dh)
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
                 cr.set_line_width(2.0)  # as the Compare divider
-                cr.arc(self._pointer[0], self._pointer[1], r, 0, 6.28318)
+                cr.arc(brush[0], brush[1], r, 0, 6.28318)
                 cr.stroke()
             return  # the valve marker would hide the mask edge being painted
 
@@ -482,7 +549,21 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._build_ui()
         self._install_actions()
         self._load_settings()
+        unusable = check_device(self.device_choice)
+        saved_label = dict(list_devices()).get(self.device_choice, self.device_choice)
+        if unusable:  # a saved GPU this PyTorch build can't run on
+            self.device_choice = DEVICE_AUTO
         self.engine.configure(self.device_choice, self.low_memory)
+        if unusable:
+            restored = self.status_label.get_label()
+            message = (
+                f"{saved_label} can't run morphs with this PyTorch build, so morphs will run on "
+                f"{self.engine.device_label()} (Automatic)."
+            )
+            # Keep the "Restored your last settings…" message, if there is one.
+            self.status_label.set_label(
+                f"{restored} {message}" if restored.startswith("Restored") else message
+            )
         if self.status_label.get_label().startswith("Backend ready"):
             self.status_label.set_label(self._ready_message())
         self.connect("close-request", self._on_close_request)
@@ -598,7 +679,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         lbl_orig.add_css_class("title-4")
         orig_title.set_center_widget(lbl_orig)
         self.mask_btn = Gtk.ToggleButton(label="Edit Mask")
-        self.mask_btn.set_tooltip_text("Show the mask of what gets morphed and paint parts in or out of it")
+        self.mask_btn.set_tooltip_text(
+            "Show the mask of what gets morphed and paint parts in or out of it. "
+            "On the photo, arrow keys move the brush (Shift for bigger steps), Space or Enter "
+            "paints, and + or - resize it."
+        )
         self.mask_btn.set_sensitive(False)
         self.mask_btn.connect("toggled", self._on_mask_toggled)
         orig_title.set_end_widget(self.mask_btn)
@@ -608,6 +693,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         left_frame = Gtk.Frame()
         self.input_canvas = InteractiveImageCanvas()
         self.input_canvas.on_mask_painted = self._on_mask_painted
+        self.input_canvas.on_brush_size_key = lambda size: self.brush_scale.set_value(size)
         left_frame.set_child(self.input_canvas)
 
         drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
@@ -1146,7 +1232,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         if not active or self.input_canvas.mask is not None or self.source_image is None:
             if active:
                 self.status_label.set_label(
-                    "Drag on the photo to paint the mask. Blue is what gets morphed."
+                    "Drag on the photo to paint the mask, or press Tab and use the arrow keys and Space. "
+                    "Blue is what gets morphed."
                 )
             elif self.mask_edited:
                 self.status_label.set_label(
@@ -1193,7 +1280,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.auto_mask = mask
         self.input_canvas.set_mask(mask)
         self.status_label.set_label(
-            "Drag on the photo to paint the mask. Blue is what gets morphed."
+            "Drag on the photo to paint the mask, or press Tab and use the arrow keys and Space. "
+            "Blue is what gets morphed."
         )
 
     def _on_mask_painted(self):
@@ -2252,8 +2340,27 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._processing_rows = (processing, (device_row, memory_row))
         self._sync_work_state()
 
+        reverting = [False]  # set while the row is put back, so that change is ignored
+
         def apply_processing(*_args):
-            self.device_choice = device_keys[device_row.get_selected()]
+            if reverting[0]:
+                return
+            chosen = device_keys[device_row.get_selected()]
+            problem = check_device(chosen)
+            if problem:
+                # PyTorch lists this GPU but can't run on it: keep the previous device.
+                self.status_label.set_label(
+                    f"{dict(devices)[chosen]} can't run morphs with this PyTorch build "
+                    f"({problem}). Choose another device."
+                )
+                previous = device_keys.index(self.device_choice) if self.device_choice in device_keys else 0
+                reverting[0] = True
+                try:
+                    device_row.set_selected(previous)
+                finally:
+                    reverting[0] = False
+                return
+            self.device_choice = chosen
             self.low_memory = memory_switch.get_active()
             if self.engine.configure(self.device_choice, self.low_memory):
                 self.status_label.set_label(

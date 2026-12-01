@@ -26,7 +26,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Before/After and Inflation GIF:** Export a side-by-side comparison, or an animation of the toy inflating and deflating (same seed, five inflation levels).
 - **Shortcuts:** Ctrl+O open, Ctrl+V paste a photo, Ctrl+Enter morph, Esc cancel, Ctrl+E export, Ctrl+, preferences.
 - **Puffiness and Vinyl Strength:** two sliders instead of one Inflation slider. Puffiness sets how rounded the toy is (lower keeps beaks, eyes and thin legs); Vinyl Strength sets how much of the photo is repainted as glossy vinyl. The defaults give the same result as the old slider.
-- **Subject Type:** *Small animal*, *Pet* and *Person* set both sliders in one step. *Small animal* comes from test runs on a robin photo; the other two are starting points.
+- **Subject Type:** *Small animal*, *Pet* and *Person* set both sliders in one step, with values tuned from test runs on a robin, a corgi puppy and a standing man. People remain the hardest subject without a pooltoy LoRA.
 - **Edit Mask:** see the mask of what gets morphed before morphing, and paint parts in or out of it with a brush.
 - **Quick Preview:** four small, fast drafts with different seeds. Pick one and click **Morph!** to render it at full quality.
 - **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, keep on-screen results at the sharper **generation size**, and set the **edge softness** of the morphed toy.
@@ -98,7 +98,7 @@ With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every op
 - **Choosing a device:** Preferences lists the CPU and each GPU PyTorch can see. Automatic uses the first GPU, or the CPU if there is none.
 - **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, turn on **Low memory mode** in Preferences; it offloads layer by layer (slower, least VRAM).
 - **CPU only:** SDXL in full precision needs about 14 GB of RAM. **Low memory mode** runs it in bfloat16, which needs about half that; on a 4-core CPU a Fast morph took about 3 minutes in testing.
-- **AMD GPU (ROCm):** Run `./install.sh --rocm` to install ROCm PyTorch wheels automatically.
+- **AMD GPU (ROCm):** `./install.sh` detects AMD and NVIDIA GPUs and installs the matching PyTorch build (override with `--rocm`, `--cuda` or `--cpu`). The ROCm build was tested on an RX 7800 XT. If an older install left the NVIDIA build on an AMD machine, morphs run on the CPU: run `./install.sh` again. Set `VINYL_MORPH_ROCM_INDEX` to use another PyTorch ROCm wheel index.
 - **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
 - **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.
 

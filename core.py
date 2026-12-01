@@ -67,13 +67,19 @@ PREVIEW_STEPS = 10
 
 QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
 
-# Subject types: (Puffiness, Vinyl Strength). "Small animal" comes from test
-# runs on a robin photo, where high Puffiness lost the beak, eyes and legs;
-# "Pet" and "Person" are starting points, not tuned values.
+# Subject types: (Puffiness, Vinyl Strength), from Best-quality test sweeps
+# over several seeds, with no LoRA:
+# - Small animal (robin): high Puffiness loses the beak, eyes and legs; Vinyl
+#   0.65 kept the gloss and gave legs on more seeds than 0.75 or 0.55.
+# - Pet (sitting corgi puppy): 0.55/0.75 kept the shape on every seed and
+#   looked like glossy vinyl on most; 0.35/0.65 was less glossy, no better.
+# - Person (standing man): 0.45/0.70 and 0.30/0.60 stayed photo-like; 0.6/0.9
+#   was the most toy-like while keeping the figure. People stay the weakest
+#   subject without a pooltoy LoRA.
 SUBJECT_TYPES = {
-    "small_animal": (0.25, 0.75),
+    "small_animal": (0.25, 0.65),
     "pet": (0.55, 0.75),
-    "person": (0.45, 0.70),
+    "person": (0.60, 0.90),
 }
 SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
 

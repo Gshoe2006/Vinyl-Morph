@@ -17,8 +17,9 @@ def test_version_is_semver():
 
 
 def test_changelog_starts_with_this_version():
-    first = re.search(r"^## \[([^\]]+)\]", read("CHANGELOG.md"), re.MULTILINE)
-    assert first and first.group(1) == core.__version__
+    versions = re.findall(r"^## \[([^\]]+)\]", read("CHANGELOG.md"), re.MULTILINE)
+    released = [v for v in versions if v != "Unreleased"]
+    assert released and released[0] == core.__version__
 
 
 def test_license_is_gpl3_everywhere():

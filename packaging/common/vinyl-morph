@@ -125,7 +125,7 @@ install_steps() {
 setup_venv() {
     mkdir -p "$DATA_DIR"
     notify "First-run setup: installing PyTorch ($TORCH_BUILD) and the image models' libraries. This takes a few minutes and several GB."
-    if ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1")' 2>/dev/null; then
+    if ! "$PYTHON" -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Gtk, Adw' 2>/dev/null; then
         notify "GTK4, libadwaita or PyGObject is missing. Install your distribution's packages for them (see the README) and try again."
         exit 1
     fi

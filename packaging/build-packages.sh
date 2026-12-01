@@ -80,7 +80,10 @@ Summary:        Turn photos of people and animals into glossy inflatable pool to
 License:        GPL-3.0-or-later
 URL:            https://github.com/Gshoe2006/Vinyl-Morph
 BuildArch:      noarch
-Requires:       python3 >= 3.10, python3-gobject, python3-cairo, gtk4, libadwaita
+Requires:       python3 >= 3.10, python3-gobject, python3-cairo, gobject-introspection, gtk4, libadwaita
+# rembg's native dependencies from Fedora: PyPI has no wheels of these for
+# new Pythons (Fedora 45 ships 3.15), and the venv sees system packages.
+Requires:       python3-onnxruntime, python3-scikit-image
 Recommends:     pciutils, libnotify
 
 %description

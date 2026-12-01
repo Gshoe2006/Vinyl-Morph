@@ -18,11 +18,13 @@ from PIL.PngImagePlugin import PngInfo
 
 from backend import (
     DEVICE_AUTO,
+    DEVICE_CPU,
     FAMILY_SD15,
     InflatoEngine,
     MorphCancelled,
     MorphParams,
     check_device,
+    resolve_device,
     check_sd15_checkpoint,
     inspect_lora,
     list_devices,
@@ -514,7 +516,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         super().__init__(application=app, title="Vinyl-Morph (InflatoMorph)")
         self.set_default_size(1260, 860)
 
-        self.engine = InflatoEngine()
+        # Starts on the CPU so creating it probes no GPU; the chosen device is
+        # checked in the background once the window is up (_start_device_check).
+        self.engine = InflatoEngine(device=DEVICE_CPU)
         self.source_image: Optional[Image.Image] = None
         self.result_image: Optional[Image.Image] = None
         self.lora_path: Optional[str] = None
@@ -536,6 +540,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.auto_mask: Optional[Image.Image] = None
         self.mask_edited = False  # only a painted mask replaces rembg in the morph
         self.mask_loading = False
+        self.device_probing = False  # a GPU check is running in the background
         self._photo_token = 0  # bumped per photo, so a late mask isn't applied to the next one
         self._processing_rows = None  # (group, rows) of an open Preferences dialog
 
@@ -549,24 +554,53 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._build_ui()
         self._install_actions()
         self._load_settings()
-        unusable = check_device(self.device_choice)
-        saved_label = dict(list_devices()).get(self.device_choice, self.device_choice)
-        if unusable:  # a saved GPU this PyTorch build can't run on
+        self.connect("close-request", self._on_close_request)
+        self._start_device_check()
+
+    # ------------------------------------------------------------- device
+
+    @property
+    def _working(self) -> bool:
+        """A morph, a mask load or a GPU check is running."""
+        return self.is_busy or self.mask_loading or self.device_probing
+
+    def _start_device_check(self):
+        """Checks the saved device in the background: the first use of a GPU can
+        take a few seconds, which would freeze the window on the main thread."""
+        self.device_probing = True
+        self._sync_work_state()
+        if self.status_label.get_label().startswith("Backend ready"):
+            self.status_label.set_label("Checking the graphics card...")
+        choice = self.device_choice
+
+        def work():
+            problem = check_device(choice)
+            # Warms the cache for Automatic too, so configure() is instant afterwards.
+            resolve_device(DEVICE_AUTO if problem else choice)
+            GLib.idle_add(self._on_device_checked, choice, problem)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_device_checked(self, choice: str, problem: Optional[str]):
+        saved_label = dict(list_devices()).get(choice, choice)
+        if problem:  # a saved GPU this PyTorch build can't run on
             self.device_choice = DEVICE_AUTO
         self.engine.configure(self.device_choice, self.low_memory)
-        if unusable:
-            restored = self.status_label.get_label()
+        self.device_probing = False
+        self._sync_work_state()
+        label = self.status_label.get_label()
+        if problem:
             message = (
                 f"{saved_label} can't run morphs with this PyTorch build, so morphs will run on "
                 f"{self.engine.device_label()} (Automatic)."
             )
             # Keep the "Restored your last settings…" message, if there is one.
             self.status_label.set_label(
-                f"{restored} {message}" if restored.startswith("Restored") else message
+                f"{label} {message}" if label.startswith("Restored") else message
             )
-        if self.status_label.get_label().startswith("Backend ready"):
+        elif label.startswith(("Backend ready", "Checking the graphics card")):
             self.status_label.set_label(self._ready_message())
-        self.connect("close-request", self._on_close_request)
+        return False
 
     # ------------------------------------------------------------------ UI
 
@@ -1321,13 +1355,13 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         add("about", self.open_about)
 
     def _on_morph_shortcut(self):
-        if self.is_busy or self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
         elif self.source_image is not None:
             self._on_morph_clicked(None)
 
     def _on_export_shortcut(self):
-        if self.is_busy or self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
         elif self.result_image is not None:
             self._on_save_clicked(None)
@@ -1436,7 +1470,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         return self._load_source_photo(files[0].get_path())
 
     def _load_source_photo(self, path: str) -> bool:
-        if self.is_busy or self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
             return False
         try:
@@ -1500,7 +1534,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         return True
 
     def _paste_photo(self):
-        if self.is_busy or self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
             return
         clipboard = self.get_clipboard()
@@ -1697,7 +1731,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         return info
 
     def _ask_save_path(self, title: str, name: str, on_path, needs_result: bool = True):
-        if self.is_busy or self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
             return
         if needs_result and not self.result_image:
@@ -1888,7 +1922,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     def _sync_work_state(self):
         """Locks what can't change while a morph or mask is being worked on: the
         brush, and the Processing rows of an open Preferences dialog."""
-        working = self.is_busy or self.mask_loading
+        working = self._working
         self.brush_strip.set_sensitive(not working)
         self.input_canvas.paint_locked = working
         if self._processing_rows:
@@ -1935,7 +1969,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         if self.is_busy:
             self._cancel_morph()
             return
-        if self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
             return
         if not self.source_image:
@@ -1955,7 +1989,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._start_morph(params_list)
 
     def _on_preview_clicked(self, _btn):
-        if self.is_busy or self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
             return
         if not self.source_image:
@@ -2187,7 +2221,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     # --------------------------------------------------------------- batch
 
     def _on_batch_clicked(self, _btn):
-        if self.is_busy or self.mask_loading:
+        if self._working:
             self.status_label.set_label(BUSY_MESSAGE)
             return
         dialog = Gtk.FileDialog(title="Select a Folder of Photos to Morph")
@@ -2341,12 +2375,35 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._sync_work_state()
 
         reverting = [False]  # set while the row is put back, so that change is ignored
+        checked = set()  # GPUs already checked while this dialog is open
 
         def apply_processing(*_args):
             if reverting[0]:
                 return
             chosen = device_keys[device_row.get_selected()]
-            problem = check_device(chosen)
+            if chosen.startswith("cuda") and chosen not in checked:
+                # The first check of a GPU can take seconds: run it off the main thread.
+                self.device_probing = True
+                self._sync_work_state()
+                self.status_label.set_label(f"Checking {dict(devices)[chosen]}...")
+
+                def work():
+                    problem = check_device(chosen)
+                    GLib.idle_add(finish_check, chosen, problem)
+
+                threading.Thread(target=work, daemon=True).start()
+                return
+            apply_choice(chosen, check_device(chosen))
+
+        def finish_check(chosen, problem):
+            checked.add(chosen)
+            self.device_probing = False
+            self._sync_work_state()
+            if device_keys[device_row.get_selected()] == chosen:
+                apply_choice(chosen, problem)
+            return False
+
+        def apply_choice(chosen, problem):
             if problem:
                 # PyTorch lists this GPU but can't run on it: keep the previous device.
                 self.status_label.set_label(

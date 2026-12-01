@@ -1,0 +1,89 @@
+"""The window's dialogs on older libadwaita: Preferences, About and switch rows
+have fallbacks for versions without AdwPreferencesDialog/AdwAboutDialog (1.5)
+or AdwSwitchRow (1.4). Needs GTK, libadwaita, PyTorch and a display, so it is
+skipped in CI; run locally with:  xvfb-run -a python -m pytest tests/test_gui_fallbacks.py
+"""
+import os
+
+import pytest
+
+if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+    pytest.skip("needs a display (try xvfb-run)", allow_module_level=True)
+gi = pytest.importorskip("gi")
+pytest.importorskip("torch")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
+
+import app as vm  # noqa: E402
+
+NEW_WIDGETS = ("PreferencesDialog", "AboutDialog", "SwitchRow")
+
+
+class OldAdw:
+    """Adw as libadwaita 1.3 would look: the newer widgets are missing."""
+
+    def __getattr__(self, name):
+        if name in NEW_WIDGETS:
+            raise AttributeError(name)
+        return getattr(Adw, name)
+
+
+def run_in_app(monkeypatch, tmp_path, check):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(vm, "SETTINGS_PATH", str(tmp_path / "config" / "settings.json"))
+    application = vm.InflatoMorphApp()
+    result = {}
+
+    def go():
+        try:
+            check(application.props.active_window, result)
+        except Exception as exc:  # reported after the main loop stops
+            result["error"] = exc
+        finally:
+            application.quit()
+        return False
+
+    application.connect("activate", lambda *_: GLib.timeout_add(500, go))
+    application.run(None)
+    if "error" in result:
+        raise result["error"]
+    return result
+
+
+def toplevel_types():
+    return {type(w).__name__ for w in Gtk.Window.list_toplevels() if w.get_visible()}
+
+
+def test_preferences_and_about_fall_back_to_windows(monkeypatch, tmp_path):
+    monkeypatch.setattr(vm, "Adw", OldAdw())
+
+    def check(win, result):
+        win.open_preferences()
+        GLib.MainContext.default().iteration(False)
+        result["after_prefs"] = toplevel_types()
+        rows = win._processing_rows
+        assert rows is not None
+        group, (device_row, memory_row) = rows
+        assert type(memory_row).__name__ == "ActionRow"  # SwitchRow fallback
+        win.open_about()
+        GLib.MainContext.default().iteration(False)
+        result["after_about"] = toplevel_types()
+
+    result = run_in_app(monkeypatch, tmp_path, check)
+    assert "PreferencesWindow" in result["after_prefs"]
+    assert "AboutWindow" in result["after_about"]
+
+
+def test_switch_row_fallback_toggles_the_setting(monkeypatch, tmp_path):
+    monkeypatch.setattr(vm, "Adw", OldAdw())
+
+    def check(win, result):
+        win.open_preferences()
+        _group, (_device_row, memory_row) = win._processing_rows
+        switch = memory_row.get_activatable_widget()
+        switch.set_active(True)
+        result["low_memory"] = win.low_memory
+
+    assert run_in_app(monkeypatch, tmp_path, check)["low_memory"] is True

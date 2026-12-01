@@ -550,13 +550,19 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._install_actions()
         self._load_settings()
         unusable = check_device(self.device_choice)
+        saved_label = dict(list_devices()).get(self.device_choice, self.device_choice)
         if unusable:  # a saved GPU this PyTorch build can't run on
             self.device_choice = DEVICE_AUTO
         self.engine.configure(self.device_choice, self.low_memory)
         if unusable:
+            restored = self.status_label.get_label()
+            message = (
+                f"{saved_label} can't run morphs with this PyTorch build, so morphs will run on "
+                f"{self.engine.device_label()} (Automatic)."
+            )
+            # Keep the "Restored your last settings…" message, if there is one.
             self.status_label.set_label(
-                f"The GPU chosen in Preferences can't run morphs with this PyTorch build, "
-                f"so Vinyl-Morph picked one automatically ({self.engine.device_label()})."
+                f"{restored} {message}" if restored.startswith("Restored") else message
             )
         if self.status_label.get_label().startswith("Backend ready"):
             self.status_label.set_label(self._ready_message())
@@ -2334,7 +2340,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._processing_rows = (processing, (device_row, memory_row))
         self._sync_work_state()
 
+        reverting = [False]  # set while the row is put back, so that change is ignored
+
         def apply_processing(*_args):
+            if reverting[0]:
+                return
             chosen = device_keys[device_row.get_selected()]
             problem = check_device(chosen)
             if problem:
@@ -2344,7 +2354,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     f"({problem}). Choose another device."
                 )
                 previous = device_keys.index(self.device_choice) if self.device_choice in device_keys else 0
-                device_row.set_selected(previous)
+                reverting[0] = True
+                try:
+                    device_row.set_selected(previous)
+                finally:
+                    reverting[0] = False
                 return
             self.device_choice = chosen
             self.low_memory = memory_switch.get_active()

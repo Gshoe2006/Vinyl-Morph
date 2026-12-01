@@ -106,3 +106,25 @@ def test_preferences_refuse_a_gpu_pytorch_cannot_run(monkeypatch, tmp_path):
     result = run_in_app(monkeypatch, tmp_path, check)
     assert result["choice"] == "auto" and result["row"] == 0
     assert "can't run morphs" in result["status"] and "Radeon 610M" in result["status"]
+
+
+def test_a_saved_gpu_pytorch_cannot_run_falls_back_at_startup(monkeypatch, tmp_path):
+    import json
+    import os
+
+    devices = [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:1", "GPU 1: Radeon 610M")]
+    monkeypatch.setattr(vm, "list_devices", lambda: devices)
+    monkeypatch.setattr(vm, "check_device",
+                        lambda d: "invalid kernel file" if d == "cuda:1" else None)
+    os.makedirs(tmp_path / "config", exist_ok=True)
+    with open(tmp_path / "config" / "settings.json", "w") as f:
+        json.dump({"preferences": {"device": "cuda:1"}}, f)
+
+    def check(win, result):
+        result["choice"] = win.device_choice
+        result["status"] = win.status_label.get_label()
+
+    # _apply_preferences checks the device against vm.list_devices too.
+    result = run_in_app(monkeypatch, tmp_path, check)
+    assert result["choice"] == "auto"
+    assert result["status"].startswith("GPU 1: Radeon 610M can't run morphs")

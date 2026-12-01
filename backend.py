@@ -324,6 +324,10 @@ class InflatoEngine:
         # "max" slices one attention head at a time: the detail pass renders
         # SD 1.5 at 1.5x, where even 4 heads at once need ~3.5 GB.
         self.pipe.enable_attention_slicing("max")
+        # The pipeline doesn't reach into MultiControlNetModel: without this the
+        # ControlNets ran full attention and needed 13.7 GB instead of 3.3 GB.
+        for net in getattr(self.pipe.controlnet, "nets", []):
+            net.set_attention_slice("max")
         self.pipe.vae.enable_tiling()
         self._place_pipeline()
 

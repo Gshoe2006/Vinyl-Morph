@@ -1,0 +1,9 @@
+#!/bin/sh
+# Starts Vinyl-Morph inside the Flatpak sandbox through the shared launcher.
+export VINYL_MORPH_APP_DIR=/app/share/vinyl-morph
+export VINYL_MORPH_PYTHON=/usr/bin/python3
+export VINYL_MORPH_DATA_DIR="${XDG_DATA_HOME:-$HOME/.var/app/io.github.gshoe2006.VinylMorph/data}/vinyl-morph"
+# Use the host's model caches (shared in the manifest) instead of downloading again.
+export HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
+export U2NET_HOME="${U2NET_HOME:-$HOME/.u2net}"
+exec /app/libexec/vinyl-morph-launcher "$@"

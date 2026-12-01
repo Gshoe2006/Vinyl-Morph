@@ -1,0 +1,42 @@
+# Flatpak manifest for Vinyl-Morph.
+#
+# Build and install for your user from a checkout:
+#   flatpak-builder --user --install --force-clean build-dir \
+#       packaging/flatpak/io.github.gshoe2006.VinylMorph.yml
+#   flatpak run io.github.gshoe2006.VinylMorph
+#
+# The GNOME runtime provides Python, PyGObject, GTK4 and libadwaita. PyTorch
+# (2-5 GB, different per GPU) is installed on first run into the app's data
+# folder by the shared launcher, like the other packages.
+app-id: io.github.gshoe2006.VinylMorph
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: vinyl-morph
+finish-args:
+  - --share=network        # first-run PyTorch install and the model downloads
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=all           # GPU compute: /dev/kfd and /dev/dri (AMD), /dev/nvidia* (NVIDIA)
+  # Share the model caches with a host install, so 7 GB aren't downloaded twice.
+  - --filesystem=~/.cache/huggingface:create
+  - --filesystem=~/.u2net:create
+modules:
+  - name: vinyl-morph
+    buildsystem: simple
+    build-commands:
+      - for f in app.py backend.py core.py upscale.py cli.py requirements.txt vinyl-morph.svg; do
+          install -Dm644 "$f" "/app/share/vinyl-morph/$f"; done
+      - install -Dm755 packaging/common/vinyl-morph /app/libexec/vinyl-morph-launcher
+      - install -Dm755 packaging/flatpak/vinyl-morph-flatpak /app/bin/vinyl-morph
+      - install -Dm644 packaging/cachyos/io.github.gshoe2006.VinylMorph.desktop
+          /app/share/applications/io.github.gshoe2006.VinylMorph.desktop
+      - install -Dm644 vinyl-morph.svg
+          /app/share/icons/hicolor/scalable/apps/io.github.gshoe2006.VinylMorph.svg
+      - install -Dm644 packaging/common/io.github.gshoe2006.VinylMorph.metainfo.xml
+          /app/share/metainfo/io.github.gshoe2006.VinylMorph.metainfo.xml
+      - install -Dm644 LICENSE /app/share/licenses/vinyl-morph/LICENSE
+    sources:
+      - type: dir
+        path: ../..

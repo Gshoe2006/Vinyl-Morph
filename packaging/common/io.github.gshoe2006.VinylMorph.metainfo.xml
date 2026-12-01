@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.1.2" date="2026-12-01">
+      <description>
+        <p>Packages for every Linux distribution (deb, rpm, Flatpak, AppImage, AUR), a GPU check that no longer freezes the window, a first-run setup that stops on errors, and clear refusals for incompatible LoRAs.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-01">
       <description>
         <p>Installs the right PyTorch build for AMD GPUs, skips GPUs PyTorch can't use, adds keyboard mask painting and tunes the subject presets.</p>

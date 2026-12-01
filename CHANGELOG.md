@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.2] - 2026-12-01
+
+### Added
+- Packages for every Linux distribution, attached to each release: `.deb` (Debian, Ubuntu),
+  `.rpm` (Fedora), Flatpak, AppImage, and a stable AUR package. The first launch installs
+  PyTorch for your GPU (AMD, NVIDIA or CPU) into a per-user folder.
+
+### Fixed
+- The window no longer freezes while a GPU is first checked: the check runs in the background
+  at startup and in Preferences.
+- First-run setup no longer reports success when a step failed (this affected the CachyOS
+  launcher too).
+- LoRAs made for models Vinyl-Morph can't run, such as Anima or other diffusion transformers,
+  are refused with a clear message instead of being silently ignored.
+
 ## [0.1.1] - 2026-12-01
 
 ### Fixed

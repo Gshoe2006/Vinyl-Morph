@@ -10,7 +10,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 APP_ID = "io.github.gshoe2006.VinylMorph"
 APP_WEBSITE = "https://github.com/Gshoe2006/Vinyl-Morph"
 

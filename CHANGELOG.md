@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.1] - 2026-12-01
 
 ### Fixed
 - `install.sh` installs the PyTorch build for the GPU it finds (NVIDIA, AMD or none) instead of

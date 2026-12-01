@@ -98,6 +98,13 @@ def check_device(device: str) -> Optional[str]:
     return _device_problems[device]
 
 
+def device_checked(device: str) -> bool:
+    """Whether choosing `device` needs no GPU probe (the answers are cached)."""
+    if device == DEVICE_AUTO:
+        return all(k in _device_problems for k, _ in list_devices() if k.startswith("cuda"))
+    return not device.startswith("cuda") or device in _device_problems
+
+
 def resolve_device(device: str) -> str:
     """Turns a device key into a torch device string. Automatic picks the first
     GPU that passes check_device, else the CPU; a GPU that is not there (e.g. a

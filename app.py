@@ -24,6 +24,7 @@ from backend import (
     MorphCancelled,
     MorphParams,
     check_device,
+    device_checked,
     resolve_device,
     check_sd15_checkpoint,
     inspect_lora,
@@ -575,8 +576,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         def work():
             problem = check_device(choice)
-            # Warms the cache for Automatic too, so configure() is instant afterwards.
-            resolve_device(DEVICE_AUTO if problem else choice)
+            # Check every GPU now, so later choices in Preferences (Automatic
+            # included) and configure() read cached answers on the main thread.
+            for key, _label in list_devices():
+                check_device(key)
+            resolve_device(DEVICE_AUTO)
             GLib.idle_add(self._on_device_checked, choice, problem)
 
         threading.Thread(target=work, daemon=True).start()
@@ -598,7 +602,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.status_label.set_label(
                 f"{label} {message}" if label.startswith("Restored") else message
             )
-        elif label.startswith(("Backend ready", "Checking the graphics card")):
+        elif label.startswith(("Backend ready", "Checking the graphics card")) or label == BUSY_MESSAGE:
+            # BUSY_MESSAGE: something was tried during the check; it's done now.
             self.status_label.set_label(self._ready_message())
         return False
 
@@ -1275,7 +1280,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     "Reset it under Edit Mask to go back to the automatic one."
                 )
             return
-        if self.is_busy:
+        if self._working:
             btn.set_active(False)
             self.status_label.set_label(BUSY_MESSAGE)
             return
@@ -2375,20 +2380,23 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._sync_work_state()
 
         reverting = [False]  # set while the row is put back, so that change is ignored
-        checked = set()  # GPUs already checked while this dialog is open
 
         def apply_processing(*_args):
             if reverting[0]:
                 return
             chosen = device_keys[device_row.get_selected()]
-            if chosen.startswith("cuda") and chosen not in checked:
+            if not device_checked(chosen):
                 # The first check of a GPU can take seconds: run it off the main thread.
                 self.device_probing = True
                 self._sync_work_state()
                 self.status_label.set_label(f"Checking {dict(devices)[chosen]}...")
 
                 def work():
-                    problem = check_device(chosen)
+                    if chosen == DEVICE_AUTO:  # probes each GPU until one works
+                        resolve_device(DEVICE_AUTO)
+                        problem = None
+                    else:
+                        problem = check_device(chosen)
                     GLib.idle_add(finish_check, chosen, problem)
 
                 threading.Thread(target=work, daemon=True).start()
@@ -2396,11 +2404,13 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             apply_choice(chosen, check_device(chosen))
 
         def finish_check(chosen, problem):
-            checked.add(chosen)
             self.device_probing = False
             self._sync_work_state()
-            if device_keys[device_row.get_selected()] == chosen:
+            dialog_open = self._processing_rows is not None and self._processing_rows[1][0] is device_row
+            if dialog_open and device_keys[device_row.get_selected()] == chosen:
                 apply_choice(chosen, problem)
+            else:  # the dialog was closed while checking: apply nothing
+                self.status_label.set_label(self._ready_message())
             return False
 
         def apply_choice(chosen, problem):

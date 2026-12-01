@@ -227,6 +227,23 @@ def read_safetensors_header(path: str) -> Tuple[dict, List[str]]:
     return {str(k): str(v) for k, v in metadata.items()}, list(header.keys())
 
 
+# Base-model names SDXL-family LoRAs record (ss_base_model_version or
+# modelspec.architecture); Pony, Illustrious and NoobAI are SDXL fine-tunes.
+_SDXL_MARKERS = ("sdxl", "stable-diffusion-xl", "pony", "illustrious", "noobai")
+
+
+def _is_transformer_lora(keys: List[str]) -> bool:
+    """True when every LoRA layer targets a diffusion transformer's blocks
+    (diffusion_model.blocks..., transformer_blocks...) and none an SD UNet or
+    text encoder, which SD 1.5 and SDXL pipelines would silently ignore."""
+    sd_layers = ("lora_unet_", "lora_te", "unet.", "text_encoder", "lora_unet.")
+    if not keys or any(k.startswith(sd_layers) or ".unet." in k for k in keys):
+        return False
+    dit = [k for k in keys if k.startswith(("diffusion_model.", "transformer.", "model.diffusion_model."))
+           and ("blocks." in k or "transformer_blocks" in k)]
+    return len(dit) == len(keys)
+
+
 def inspect_lora(path: str) -> LoraInfo:
     """Works out which model family a LoRA is for, and which tags trigger it.
 
@@ -251,6 +268,12 @@ def inspect_lora(path: str) -> LoraInfo:
         unsupported = "Flux"
     elif "sd3" in base or arch.startswith("stable-diffusion-v3"):
         unsupported = "Stable Diffusion 3"
+    elif _is_transformer_lora(keys):
+        # e.g. Anima, Lumina or Cosmos LoRAs: every layer is in a diffusion
+        # transformer's blocks, none in SDXL's UNet or text encoders.
+        unsupported = f"a diffusion transformer ({base or arch or 'not SDXL'})"
+    elif (base or arch) and not any(m in base or m in arch for m in _SDXL_MARKERS):
+        unsupported = f'the "{base or arch}" model'
     elif not base and not arch:
         # No metadata: SDXL LoRAs in kohya format train two text encoders
         # (lora_te1_/lora_te2_); SD 1.x ones have a single lora_te_.

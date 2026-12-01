@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Shape Guide** slider: how closely the toy follows the photo's outlines, face and hair.
+  Lower is looser and more toy-like; higher keeps more likeness. The default matches 0.1.3.
+- **Valve designs**: classic plug, tube stem, flat screw cap, or no valve, in a new Valve menu.
+- **Second valve**, placed automatically or by hand; with two, a click moves the nearer one.
+- Command line: `--shape-guide`, `--valve-style`, `--extra-valve` and `--valve2`.
+
+### Changed
+- SD 1.5 LoRAs get the edge guide too, so their shapes hold like SDXL's.
+
 ## [0.1.3] - 2026-12-01
 
 ### Changed

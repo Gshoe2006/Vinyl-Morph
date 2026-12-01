@@ -5,7 +5,8 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 ## Features
 - **100% Local Offline AI Pipeline:** Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
 - **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.
-- **Interactive Valve Placement:** Toggle **Manual Valve** to click directly on the photo where you want the translucent PVC stem valve welded, or leave on **Auto** for smart torso/flank anchoring.
+- **Valves your way:** The **Valve** menu picks the design (classic plug, tube stem, flat screw cap, or no valve), adds a **Second Valve**, and turns on **Manual Valve** to click where each one goes (a click moves the nearer valve). Off, valves are placed automatically.
+- **Shape Guide:** An edge ControlNet keeps faces, ears and hair in place. Lower the **Shape Guide** slider for a looser, more toy-like result, or raise it to keep more likeness.
 - **3 Vinyl Finishes + Color Picker:**
   - *Natural Colors (Opaque PVC)*
   - *Tinted Opaque PVC* (with custom GTK4 color swatch)

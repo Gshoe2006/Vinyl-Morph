@@ -1,5 +1,29 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Shape Guide** slider: how closely the toy follows the photo's outlines, face and hair.
+  Lower is looser and more toy-like; higher keeps more likeness. The default matches 0.1.3.
+- **Valve designs**: classic plug, tube stem, flat screw cap, or no valve, in a new Valve menu.
+- **Second valve**, placed automatically or by hand; with two, a click moves the nearer one.
+- **Turbo** quality: 8-step renders with the LCM LoRA, about 3x faster than Balanced (11 s
+  instead of 30 s on an RX 7800 XT) with no visible loss. Not combined with a pooltoy LoRA;
+  Fast is used then. The first Turbo morph downloads 0.4 GB.
+- Command line: `--shape-guide`, `--valve-style`, `--extra-valve`, `--valve2` and
+  `--quality turbo`.
+
+### Changed
+- SD 1.5 LoRAs get the edge guide too, so their shapes hold like SDXL's.
+- Valves are outlined in the edge guide's map, so it no longer erases them.
+- Small animal subject type: 0.45/0.75 (was 0.25/0.65). The edge guide keeps beaks and eyes
+  at higher Puffiness, so small animals can look more like toys. Pet and Person are unchanged
+  after the same test.
+
+### Fixed
+- SD 1.5 morphs ran out of memory on a 16 GB GPU once the edge guide was added; attention is
+  now sliced in both ControlNets (5.5 GB peak, including the detail pass).
+
 ## [0.1.3] - 2026-12-01
 
 ### Changed

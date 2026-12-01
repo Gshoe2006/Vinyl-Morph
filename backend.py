@@ -1,7 +1,7 @@
 import gc
 import math
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
@@ -13,6 +13,7 @@ from diffusers import (
     AutoencoderKL,
     ControlNetModel,
     DPMSolverMultistepScheduler,
+    LCMScheduler,
     StableDiffusionControlNetImg2ImgPipeline,
     StableDiffusionXLControlNetImg2ImgPipeline,
 )
@@ -27,12 +28,16 @@ from core import (  # noqa: F401
     DEVICE_AUTO,
     DEVICE_CPU,
     EDGE_CONTROLNET,
-    EDGE_CONTROLNET_SCALE,
     EDGE_GUIDANCE_END,
+    edge_scale,
     OUTPUT_SIZE_GENERATION,
     OUTPUT_SIZE_ORIGINAL,
     PREVIEW_SIDE,
     PREVIEW_STEPS,
+    QUALITY_STEPS,
+    TURBO_GUIDANCE,
+    TURBO_LORA,
+    TURBO_STEPS,
     controlnet_scale,
     depth_blur_radius,
     morph_strength,
@@ -41,6 +46,7 @@ from core import (  # noqa: F401
     FAMILY_SDXL,
     SD15_DEFAULT_BASE,
     SD15_DEPTH_CONTROLNET,
+    SD15_EDGE_CONTROLNET,
     LoraInfo,
     MorphCancelled,
     MorphParams,
@@ -135,6 +141,8 @@ class InflatoEngine:
         self.family: Optional[str] = None
         self._sd15_base_loaded: Optional[str] = None
         self._loaded_lora: Optional[str] = None
+        self._turbo_loaded = False  # the LCM LoRA and scheduler are active
+        self._default_scheduler = None
         self._cache: Optional[CachedMorphLayers] = None
         self._upscaler: Optional[Upscaler] = None
 
@@ -178,6 +186,7 @@ class InflatoEngine:
         self.family = None
         self._sd15_base_loaded = None
         self._loaded_lora = None
+        self._turbo_loaded = False
         if self._upscaler is not None:
             self._upscaler.unload()
             self._upscaler = None
@@ -225,6 +234,7 @@ class InflatoEngine:
             notify(f"Unloading {FAMILY_LABELS[self.family]} to switch models...")
             self.pipe = None
             self._loaded_lora = None
+            self._turbo_loaded = False
             gc.collect()
             if self.is_gpu:
                 torch.cuda.empty_cache()
@@ -249,6 +259,18 @@ class InflatoEngine:
         self._ensure_rembg(status_cb or (lambda _msg: None))
         return self._extract_subject_mask(image.convert("RGB"))
 
+    def _set_turbo(self, on: bool):
+        """Loads the LCM LoRA and scheduler for Turbo, or removes them."""
+        if on:
+            self._default_scheduler = self.pipe.scheduler
+            self.pipe.load_lora_weights(TURBO_LORA, adapter_name="turbo")
+            self.pipe.scheduler = LCMScheduler.from_config(self._default_scheduler.config)
+        else:
+            self.pipe.unload_lora_weights()
+            if self._default_scheduler is not None:
+                self.pipe.scheduler = self._default_scheduler
+        self._turbo_loaded = on
+
     def _place_pipeline(self):
         """Moves the loaded pipeline onto the chosen device."""
         if self.is_gpu:
@@ -262,16 +284,22 @@ class InflatoEngine:
             self.pipe.to("cpu")
 
     def _load_sd15(self, notify: Callable[[str], None], base_path: Optional[str]):
-        notify("Loading SD 1.5 Depth ControlNet...")
-        try:
-            controlnet = ControlNetModel.from_pretrained(
-                SD15_DEPTH_CONTROLNET, torch_dtype=self.dtype, use_safetensors=True,
-                variant="fp16" if self.is_gpu else None,
-            )
-        except (OSError, ValueError):
-            controlnet = ControlNetModel.from_pretrained(
-                SD15_DEPTH_CONTROLNET, torch_dtype=self.dtype, use_safetensors=True
-            )
+        notify("Loading SD 1.5 depth and edge ControlNets...")
+
+        def load_controlnet(repo: str) -> ControlNetModel:
+            try:
+                return ControlNetModel.from_pretrained(
+                    repo, torch_dtype=self.dtype, use_safetensors=True,
+                    variant="fp16" if self.is_gpu else None,
+                )
+            except (OSError, ValueError):
+                return ControlNetModel.from_pretrained(
+                    repo, torch_dtype=self.dtype, use_safetensors=True
+                )
+
+        controlnet = MultiControlNetModel(
+            [load_controlnet(SD15_DEPTH_CONTROLNET), load_controlnet(SD15_EDGE_CONTROLNET)]
+        )
 
         if base_path:
             notify("Loading SD 1.5 base checkpoint from file...")
@@ -296,6 +324,10 @@ class InflatoEngine:
         # "max" slices one attention head at a time: the detail pass renders
         # SD 1.5 at 1.5x, where even 4 heads at once need ~3.5 GB.
         self.pipe.enable_attention_slicing("max")
+        # The pipeline doesn't reach into MultiControlNetModel: without this the
+        # ControlNets ran full attention and needed 13.7 GB instead of 3.3 GB.
+        for net in getattr(self.pipe.controlnet, "nets", []):
+            net.set_attention_slice("max")
         self.pipe.vae.enable_tiling()
         self._place_pipeline()
 
@@ -380,6 +412,46 @@ class InflatoEngine:
         return int(xs.mean()), int(ys.mean())
 
     @staticmethod
+    def _find_auto_second_valve_point(mask: Image.Image) -> Tuple[int, int]:
+        """Where a second valve goes by default: high on the other side of the body
+        from the first (which sits low, toward the right)."""
+        arr = np.array(mask) > 128
+        ys, xs = np.where(arr)
+        if len(xs) == 0:
+            return int(mask.width * 0.32), int(mask.height * 0.36)
+        y_min, y_max = ys.min(), ys.max()
+        # Mid-body: at 0.40 a corgi's second valve (its ears make the outline
+        # tall) sat on its chin, where a stem melted into the face.
+        target_y = int(y_min + (y_max - y_min) * 0.52)
+        row_xs = np.where(arr[target_y])[0]
+        if len(row_xs) > 0:
+            return int(row_xs.min() + (row_xs.max() - row_xs.min()) * 0.30), target_y
+        return int(xs.mean()), int(ys.mean())
+
+    def _valve_points(
+        self, params: MorphParams, subject_mask: Optional[Image.Image], size: Tuple[int, int]
+    ) -> List[Tuple[int, int]]:
+        """Pixel positions of the valves to draw (none for the no-valve design)."""
+        if params.valve_style == "none":
+            return []
+        w, h = size
+        if params.manual_valve:
+            first = (int(params.valve_xy[0] * w), int(params.valve_xy[1] * h))
+        elif subject_mask is not None:
+            first = self._find_auto_valve_point(subject_mask)
+        else:
+            first = (int(0.73 * w), int(0.74 * h))
+        points = [first]
+        if params.extra_valve:
+            if params.manual_valve:
+                points.append((int(params.valve2_xy[0] * w), int(params.valve2_xy[1] * h)))
+            elif subject_mask is not None:
+                points.append(self._find_auto_second_valve_point(subject_mask))
+            else:
+                points.append((int(0.32 * w), int(0.36 * h)))
+        return points
+
+    @staticmethod
     def _apply_vinyl_color_prep(
         subject_img: Image.Image,
         subject_mask: Optional[Image.Image],
@@ -455,7 +527,8 @@ class InflatoEngine:
         subject_on_studio: Image.Image,
         subject_mask: Optional[Image.Image],
         inflation: float,
-        valve_px: Optional[Tuple[int, int]],
+        valve_points: List[Tuple[int, int]],
+        valve_style: str = "classic",
     ) -> Image.Image:
         inputs = self.depth_processor(images=subject_on_studio, return_tensors="pt").to(
             self.device, dtype=self.dtype
@@ -486,12 +559,20 @@ class InflatoEngine:
 
         depth_img = depth_img.filter(ImageFilter.GaussianBlur(radius=depth_blur_radius(inflation)))
 
-        if valve_px is not None:
-            vx, vy = valve_px
-            r = int(min(subject_on_studio.width, subject_on_studio.height) * 0.048)
-            draw = ImageDraw.Draw(depth_img)
-            draw.ellipse((vx - r, vy - r, vx + r, vy + r), fill=228)
-            draw.ellipse((vx - r // 3, vy - r // 3, vx + r // 3, vy + r // 3), fill=252)
+        r = int(min(subject_on_studio.width, subject_on_studio.height) * 0.048)
+        draw = ImageDraw.Draw(depth_img)
+        for vx, vy in valve_points:
+            # A raised bump for the valve: a tall one for a stem, a low ring for a
+            # flat screw cap, a round plug otherwise.
+            if valve_style == "stem":
+                draw.ellipse((vx - r // 2, vy - int(r * 1.3), vx + r // 2, vy + r // 2), fill=240)
+                draw.ellipse((vx - r // 3, vy - int(r * 1.2), vx + r // 3, vy - r // 2), fill=255)
+            elif valve_style == "boston":
+                draw.ellipse((vx - int(r * 1.2), vy - int(r * 1.2), vx + int(r * 1.2), vy + int(r * 1.2)), fill=222)
+                draw.ellipse((vx - r // 2, vy - r // 2, vx + r // 2, vy + r // 2), fill=232)
+            else:
+                draw.ellipse((vx - r, vy - r, vx + r, vy + r), fill=228)
+                draw.ellipse((vx - r // 3, vy - r // 3, vx + r // 3, vy + r // 3), fill=252)
 
         return Image.merge("RGB", (depth_img, depth_img, depth_img))
 
@@ -510,38 +591,93 @@ class InflatoEngine:
         return Image.fromarray(edges.astype(np.uint8) * 255).convert("RGB")
 
     @staticmethod
-    def _stamp_valve_guide(image: Image.Image, valve_px: Tuple[int, int]) -> Image.Image:
+    def _valve_shapes(valve_px: Tuple[int, int], style: str, size: Tuple[int, int]):
+        """The valve's parts as (kind, box) pairs, shared by the painted guide
+        and its outline in the edge map. kind is "ellipse" or "rect"."""
+        vx, vy = valve_px
+        r = int(min(size) * 0.05)
+        if style == "stem":
+            # A clear tube standing up from a round base, with its cap on top.
+            return [
+                ("ellipse", (vx - int(r * 0.9), vy - int(r * 0.45), vx + int(r * 0.9), vy + int(r * 0.65))),
+                ("rect", (vx - int(r * 0.4), vy - int(r * 1.9), vx + int(r * 0.4), vy)),
+                ("ellipse", (vx - int(r * 0.55), vy - int(r * 2.3), vx + int(r * 0.55), vy - int(r * 1.65))),
+            ]
+        if style == "boston":
+            # A wide flat ring with a screw cap in the middle.
+            R = int(r * 1.3)
+            c = int(R * 0.6)
+            return [("ellipse", (vx - R, vy - R, vx + R, vy + R)),
+                    ("ellipse", (vx - c, vy - c, vx + c, vy + c))]
+        rs = max(6, int(r * 0.38))
+        return [("ellipse", (vx - r, vy - r, vx + r, vy + r)),
+                ("ellipse", (vx - rs, vy - rs, vx + rs, vy + rs))]
+
+    @classmethod
+    def _draw_valve_edges(cls, edge_img: Image.Image, valve_px: Tuple[int, int], style: str) -> Image.Image:
+        out = edge_img.copy()
+        draw = ImageDraw.Draw(out)
+        for kind, box in cls._valve_shapes(valve_px, style, out.size):
+            # Clear the photo's own edges inside the part, then outline it.
+            if kind == "rect":
+                draw.rounded_rectangle(box, radius=max(2, (box[2] - box[0]) // 2), fill=(0, 0, 0))
+                draw.rounded_rectangle(box, radius=max(2, (box[2] - box[0]) // 2), outline=(255, 255, 255), width=2)
+            else:
+                draw.ellipse(box, fill=(0, 0, 0))
+                draw.ellipse(box, outline=(255, 255, 255), width=2)
+        if style == "classic":  # the plug's highlight arc
+            (x0, y0, x1, y1) = cls._valve_shapes(valve_px, style, out.size)[0][1]
+            r = (x1 - x0) // 2
+            vx, vy = valve_px
+            draw.arc((vx - int(r * 0.5), vy - int(r * 0.6), vx + int(r * 1.4), vy + int(r * 0.9)),
+                     start=15, end=195, fill=(255, 255, 255), width=2)
+        return out
+
+    @staticmethod
+    def _stamp_valve_guide(
+        image: Image.Image, valve_px: Tuple[int, int], style: str = "classic"
+    ) -> Image.Image:
+        """Paints a faint valve of the chosen design where it should go, so the
+        model renders one there."""
         base = image.convert("RGBA")
         overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
 
         vx, vy = valve_px
         r = int(min(base.width, base.height) * 0.05)
+        clear = (235, 242, 248, 125)
+        rim = (255, 255, 255, 195)
+        shine = (255, 255, 255, 230)
 
-        draw.ellipse(
-            (vx - r, vy - r, vx + r, vy + r),
-            fill=(235, 242, 248, 125),
-            outline=(255, 255, 255, 195),
-            width=3,
-        )
-        draw.arc(
-            (vx - int(r * 0.5), vy - int(r * 0.6), vx + int(r * 1.4), vy + int(r * 0.9)),
-            start=15,
-            end=195,
-            fill=(240, 245, 250, 175),
-            width=4,
-        )
-        r_stem = max(6, int(r * 0.38))
-        draw.ellipse(
-            (vx - r_stem, vy - r_stem, vx + r_stem, vy + r_stem),
-            fill=(215, 225, 235, 185),
-            outline=(255, 255, 255, 230),
-            width=2,
-        )
-        draw.ellipse(
-            (vx - r_stem // 2, vy - r_stem // 2, vx - 1, vy - 1),
-            fill=(255, 255, 255, 230),
-        )
+        if style == "stem":
+            # Bolder than the plug: a thin tube vanished at 8 Turbo steps.
+            base_box, tube_box, cap_box = [b for _k, b in InflatoEngine._valve_shapes(valve_px, style, base.size)]
+            draw.ellipse(base_box, fill=(225, 235, 245, 170), outline=rim, width=3)
+            draw.rounded_rectangle(tube_box, radius=max(2, (tube_box[2] - tube_box[0]) // 2),
+                                   fill=(230, 238, 246, 205), outline=shine, width=3)
+            draw.ellipse(cap_box, fill=(205, 218, 232, 225), outline=shine, width=3)
+        elif style == "boston":
+            ring_box, cap_box = [b for _k, b in InflatoEngine._valve_shapes(valve_px, style, base.size)]
+            draw.ellipse(ring_box, fill=(225, 235, 245, 165), outline=(150, 160, 172, 220), width=4)
+            draw.ellipse(cap_box, fill=(205, 218, 232, 215), outline=shine, width=3)
+            R = (cap_box[2] - cap_box[0]) // 2
+            for k in range(6):  # grip ridges on the cap
+                a = k * math.pi / 3
+                draw.line((vx + math.cos(a) * R * 0.45, vy + math.sin(a) * R * 0.45,
+                           vx + math.cos(a) * R * 0.9, vy + math.sin(a) * R * 0.9),
+                          fill=(150, 160, 172, 220), width=2)
+        else:
+            draw.ellipse((vx - r, vy - r, vx + r, vy + r), fill=clear, outline=rim, width=3)
+            draw.arc(
+                (vx - int(r * 0.5), vy - int(r * 0.6), vx + int(r * 1.4), vy + int(r * 0.9)),
+                start=15, end=195, fill=(240, 245, 250, 175), width=4,
+            )
+            r_stem = max(6, int(r * 0.38))
+            draw.ellipse(
+                (vx - r_stem, vy - r_stem, vx + r_stem, vy + r_stem),
+                fill=(215, 225, 235, 185), outline=shine, width=2,
+            )
+            draw.ellipse((vx - r_stem // 2, vy - r_stem // 2, vx - 1, vy - 1), fill=shine)
 
         overlay = overlay.filter(ImageFilter.GaussianBlur(radius=0.8))
         return Image.alpha_composite(base, overlay).convert("RGB")
@@ -649,6 +785,15 @@ class InflatoEngine:
         self.load_models(status_cb=status_cb, family=family, sd15_base=params.sd15_base)
         check_cancel()
 
+        # Turbo needs SDXL without a pooltoy LoRA; otherwise Fast quality stands in.
+        turbo = params.turbo and family == FAMILY_SDXL and not params.lora_path
+        if params.turbo and not turbo:
+            params = replace(params, turbo=False, steps=QUALITY_STEPS["fast"])
+            if status_cb:
+                status_cb("Turbo doesn't work with a LoRA; using Fast quality.")
+        if self._turbo_loaded and not turbo:
+            self._set_turbo(False)
+
         if params.lora_path != self._loaded_lora:
             if self._loaded_lora is not None:
                 self.pipe.unload_lora_weights()
@@ -658,6 +803,10 @@ class InflatoEngine:
                     status_cb("Loading custom LoRA weights...")
                 self.pipe.load_lora_weights(params.lora_path)
                 self._loaded_lora = params.lora_path
+        if turbo and not self._turbo_loaded:
+            if status_cb:
+                status_cb("Loading Turbo (LCM) weights...")
+            self._set_turbo(True)
 
         # SD 1.5 (and LoRAs for it) are trained around 512-768 px; SDXL at 1024.
         # Previews run smaller so several seeds can be compared quickly.
@@ -697,28 +846,22 @@ class InflatoEngine:
         pre_smooth = 1.0 + (params.gloss * 2.5)
         init_img = styled_subject.filter(ImageFilter.GaussianBlur(radius=pre_smooth))
 
-        if params.manual_valve:
-            valve_px = (
-                int(params.valve_xy[0] * target_w),
-                int(params.valve_xy[1] * target_h),
-            )
-        elif subject_mask is not None:
-            valve_px = self._find_auto_valve_point(subject_mask)
-        else:
-            valve_px = (int(0.73 * target_w), int(0.74 * target_h))
-
-        init_img = self._stamp_valve_guide(init_img, valve_px)
+        valve_points = self._valve_points(params, subject_mask, (target_w, target_h))
+        for point in valve_points:
+            init_img = self._stamp_valve_guide(init_img, point, params.valve_style)
         check_cancel()
 
         if status_cb:
             status_cb("Computing puffed 3D depth map...")
         depth_img = self._estimate_puffed_depth(
-            isolated_subject, subject_mask, params.inflation, valve_px
+            isolated_subject, subject_mask, params.inflation, valve_points, params.valve_style
         )
-
-        edge_img = None
-        if family == FAMILY_SDXL:
-            edge_img = self._edge_map(isolated_subject, subject_mask)
+        edge_img = self._edge_map(isolated_subject, subject_mask)
+        # Without its outline in the edge map, the edge guide reads the valve's
+        # spot as plain body and erases it (seen at Shape Guide 1.0 and for the
+        # thinner designs).
+        for point in valve_points:
+            edge_img = self._draw_valve_edges(edge_img, point, params.valve_style)
 
         if lora_info is None:
             prompt, prompt_2, neg_prompt = build_prompts(params, family, None)
@@ -735,7 +878,10 @@ class InflatoEngine:
             params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora)
         )
         cn_scale = controlnet_scale(params.inflation)
-        total_steps = PREVIEW_STEPS if params.preview else max(1, int(params.steps))
+        if turbo:
+            total_steps = TURBO_STEPS
+        else:
+            total_steps = PREVIEW_STEPS if params.preview else max(1, int(params.steps))
 
         generator = None
         if params.seed >= 0:
@@ -761,7 +907,7 @@ class InflatoEngine:
             prompt=prompt,
             negative_prompt=neg_prompt,
             controlnet_conditioning_scale=cn_scale,
-            guidance_scale=8.0,
+            guidance_scale=TURBO_GUIDANCE if turbo else 8.0,
             num_inference_steps=total_steps,
             cross_attention_kwargs=cross_attn_kwargs,
             callback_on_step_end=on_step_end,
@@ -770,7 +916,7 @@ class InflatoEngine:
             shared_kwargs["prompt_2"] = prompt_2
         if edge_img is not None:
             shared_kwargs.update(
-                controlnet_conditioning_scale=[cn_scale, EDGE_CONTROLNET_SCALE],
+                controlnet_conditioning_scale=[cn_scale, edge_scale(params.shape_guide)],
                 control_guidance_start=[0.0, 0.0],
                 control_guidance_end=[1.0, EDGE_GUIDANCE_END],
             )
@@ -815,7 +961,7 @@ class InflatoEngine:
 
     @staticmethod
     def _control_images(depth_img: Image.Image, edge_img: Optional[Image.Image]):
-        """The SDXL pipeline takes [depth, edges]; SD 1.5 only the depth map."""
+        """Both pipelines take [depth, edges]; None for edges passes the depth map alone."""
         return depth_img if edge_img is None else [depth_img, edge_img]
 
     def _detail_pass(

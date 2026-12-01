@@ -28,6 +28,27 @@ def test_quality_steps_valve_and_tint():
     assert params.tint_rgb == (255, 128, 0) and params.seed == 5
 
 
+def test_shape_guide_valve_design_and_second_valve():
+    params = cli.params_from_args(parse(
+        "x.jpg", "--shape-guide", "0.7", "--valve-style", "stem", "--extra-valve",
+    ))
+    assert params.shape_guide == 0.7 and params.valve_style == "stem"
+    assert params.extra_valve and not params.manual_valve  # both placed automatically
+    placed = cli.params_from_args(parse("x.jpg", "--valve", "0.6,0.7", "--valve2", "0.3,0.2"))
+    assert placed.extra_valve and placed.manual_valve
+    assert placed.valve_xy == (0.6, 0.7) and placed.valve2_xy == (0.3, 0.2)
+    # Without the flags, the defaults (or an earlier result's choices) stay.
+    assert cli.params_from_args(parse("x.jpg")).extra_valve is False
+    earlier = {"extra_valve": True, "valve_style": "boston"}
+    assert cli.params_from_args(parse("x.jpg"), earlier).extra_valve is True
+
+
+def test_turbo_quality():
+    params = cli.params_from_args(parse("x.jpg", "--quality", "turbo"))
+    assert params.turbo and params.steps == core.TURBO_STEPS
+    assert not cli.params_from_args(parse("x.jpg", "--quality", "best")).turbo
+
+
 def test_settings_from_an_earlier_result_are_the_starting_point():
     saved = core.params_to_settings(core.MorphParams(
         seed=99, subject="cat", inflation=0.3, vinyl_style="metallic"))

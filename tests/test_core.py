@@ -193,3 +193,43 @@ def test_edge_guide_stays_gentle_enough_for_the_valve():
     assert core.EDGE_CONTROLNET.startswith("diffusers/controlnet-canny-sdxl")
     assert 0.2 <= core.EDGE_CONTROLNET_SCALE <= 0.5
     assert 0.3 <= core.EDGE_GUIDANCE_END < 1.0
+
+
+def test_shape_guide_maps_to_the_tuned_edge_scale():
+    assert core.edge_scale(core.MorphParams().shape_guide) == pytest.approx(0.4)
+    assert core.edge_scale(0.0) == 0.0
+    assert core.edge_scale(5.0) == core.EDGE_SCALE_MAX  # clamped
+
+
+@pytest.mark.parametrize("style", list(core.VALVE_STYLES))
+@pytest.mark.parametrize("two", [False, True])
+def test_valve_designs_reach_every_prompt(style, two):
+    p = core.MorphParams(valve_style=style, extra_valve=two, subject="corgi")
+    _label, one, both, detail_one, detail_both = core.VALVE_STYLES[style]
+    words = both if two else one
+    prompt, prompt_2, negative = core.build_prompts(p, core.FAMILY_SDXL)
+    assert words in prompt and (detail_both if two else detail_one) in prompt_2
+    sd15, _none, _neg = core.build_prompts(p, core.FAMILY_SD15)
+    assert words in sd15
+    # "No valve" can't be said positively: the valve words go into the negative prompt.
+    assert ("air valve" in negative) == (style == "none")
+    if style == "none":
+        assert "valve" not in prompt and "valve" not in prompt_2
+
+
+def test_new_settings_round_trip():
+    p = core.MorphParams(shape_guide=0.8, valve_style="boston", extra_valve=True)
+    back = core.settings_to_params(core.params_to_settings(p))
+    assert (back.shape_guide, back.valve_style, back.extra_valve) == (0.8, "boston", True)
+    # An unknown design from a newer or edited file keeps the current one.
+    assert core.settings_to_params({"valve_style": "rocket"}).valve_style == "classic"
+
+
+def test_turbo_quality_round_trips_and_is_its_own_choice():
+    turbo = core.settings_to_params({"quality": "turbo"})
+    assert turbo.turbo and turbo.steps == core.TURBO_STEPS
+    assert core.params_to_settings(turbo)["quality"] == "turbo"
+    fast = core.settings_to_params({"quality": "fast"}, base=turbo)
+    assert not fast.turbo and fast.steps == core.QUALITY_STEPS["fast"]
+    # A plain 8-step render (CLI --steps 8) is not Turbo: it saves as the nearest quality.
+    assert core.params_to_settings(core.MorphParams(steps=8))["quality"] == "fast"

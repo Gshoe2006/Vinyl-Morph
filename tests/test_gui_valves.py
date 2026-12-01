@@ -47,8 +47,16 @@ def test_second_valve_is_placed_by_clicking_near_it(monkeypatch, tmp_path):
 
 def test_valve_settings_are_restored(monkeypatch, tmp_path):
     def check(win, result):
+        before = win.status_label.get_label()
         win._apply_settings({"valve_style": "boston", "extra_valve": True, "shape_guide": 0.25})
+        result["status_kept"] = win.status_label.get_label() == before
+        win.extra_valve_switch.set_active(False)
+        result["off_message"] = win.status_label.get_label()
+        win.extra_valve_switch.set_active(True)
         result["values"] = (vm.VALVE_STYLE_KEYS[win.valve_style_dropdown.get_selected()],
                             win.extra_valve_switch.get_active(), win.shape_guide_scale.get_value())
 
-    assert run_in_app(monkeypatch, tmp_path, check)["values"] == ("boston", True, pytest.approx(0.25))
+    r = run_in_app(monkeypatch, tmp_path, check)
+    assert r["values"] == ("boston", True, pytest.approx(0.25))
+    assert r["status_kept"]  # restoring settings doesn't replace the status message
+    assert r["off_message"] == "The air valve will be placed automatically."

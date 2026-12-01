@@ -375,7 +375,12 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
                 if self.extra_valve:  # number the markers once there are two
                     cr.set_font_size(13)
                     cr.move_to(vx + 21, vy - 12)
-                    cr.show_text(str(number))
+                    cr.text_path(str(number))
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.75)  # outlined, to read on light photos
+                    cr.set_line_width(3.0)
+                    cr.stroke_preserve()
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+                    cr.fill()
 
     def _on_click(self, _gesture, _n_press, x: float, y: float):
         if self.mask_mode or not self.manual_mode or not self.pixbuf:
@@ -577,6 +582,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.output_size = OUTPUT_SIZE_ORIGINAL
         self.edge_softness = 1.0
         self._applying_subject_type = False
+        self._restoring_settings = False  # settings being applied: valve toggles stay quiet
 
         self._build_ui()
         self._install_actions()
@@ -1197,6 +1203,13 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     def _apply_settings(self, s: dict) -> bool:
         """Applies a settings dict (saved settings, a preset or a PNG's metadata).
         Returns True when it switched to a LoRA."""
+        self._restoring_settings = True
+        try:
+            return self._apply_settings_quietly(s)
+        finally:
+            self._restoring_settings = False
+
+    def _apply_settings_quietly(self, s: dict) -> bool:
         def restore(key, apply):
             if key in s:
                 try:
@@ -1293,26 +1306,23 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 f"Switched background to '{BG_MODE_LABELS[dropdown.get_selected()]}' (cached)."
             )
 
+    def _valve_placement_message(self) -> str:
+        two = self.extra_valve_switch.get_active()
+        if self.valve_switch.get_active():
+            return ("Click the photo to place the valves: each click moves the nearer one."
+                    if two else "Click the photo where the air valve should go.")
+        return ("The air valves will be placed automatically." if two
+                else "The air valve will be placed automatically.")
+
     def _on_valve_mode_toggled(self, switch: Gtk.Switch, _pspec):
-        active = switch.get_active()
-        self.input_canvas.set_manual_mode(active)
-        if active and self.extra_valve_switch.get_active():
-            message = "Click the photo to place the valves: each click moves the nearer one."
-        elif active:
-            message = "Click the photo where the air valve should go."
-        else:
-            message = "The air valve will be placed automatically."
-        self.status_label.set_label(message)
+        self.input_canvas.set_manual_mode(switch.get_active())
+        if not self._restoring_settings:
+            self.status_label.set_label(self._valve_placement_message())
 
     def _on_extra_valve_toggled(self, switch: Gtk.Switch, _pspec):
-        active = switch.get_active()
-        self.input_canvas.set_extra_valve(active)
-        if active and self.valve_switch.get_active():
-            self.status_label.set_label(
-                "Click the photo to place the valves: each click moves the nearer one."
-            )
-        elif active:
-            self.status_label.set_label("A second valve will be placed automatically.")
+        self.input_canvas.set_extra_valve(switch.get_active())
+        if not self._restoring_settings:  # keep the startup or "restored" message
+            self.status_label.set_label(self._valve_placement_message())
 
     def _on_valve_style_changed(self, dropdown: Gtk.DropDown, _pspec):
         self.valve_btn.set_label(VALVE_STYLE_LABELS[dropdown.get_selected()])

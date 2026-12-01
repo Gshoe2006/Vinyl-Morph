@@ -7,10 +7,15 @@
   Lower is looser and more toy-like; higher keeps more likeness. The default matches 0.1.3.
 - **Valve designs**: classic plug, tube stem, flat screw cap, or no valve, in a new Valve menu.
 - **Second valve**, placed automatically or by hand; with two, a click moves the nearer one.
-- Command line: `--shape-guide`, `--valve-style`, `--extra-valve` and `--valve2`.
+- **Turbo** quality: 8-step renders with the LCM LoRA, about 3x faster than Balanced (11 s
+  instead of 30 s on an RX 7800 XT) with no visible loss. Not combined with a pooltoy LoRA;
+  Fast is used then. The first Turbo morph downloads 0.4 GB.
+- Command line: `--shape-guide`, `--valve-style`, `--extra-valve`, `--valve2` and
+  `--quality turbo`.
 
 ### Changed
 - SD 1.5 LoRAs get the edge guide too, so their shapes hold like SDXL's.
+- Valves are outlined in the edge guide's map, so it no longer erases them.
 
 ## [0.1.3] - 2026-12-01
 

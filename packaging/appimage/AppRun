@@ -1,0 +1,28 @@
+#!/bin/bash
+# AppImage entry point: points Python, GTK and the launcher at the bundle.
+HERE="$(dirname "$(readlink -f "$0")")"
+U="$HERE/usr"
+
+export PATH="$U/bin:$PATH"
+export LD_LIBRARY_PATH="$U/lib/x86_64-linux-gnu:$U/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export PYTHONHOME="$U"
+export PYTHONPATH="$U/lib/python3/dist-packages${PYTHONPATH:+:$PYTHONPATH}"
+export GI_TYPELIB_PATH="$U/lib/x86_64-linux-gnu/girepository-1.0"
+export GSETTINGS_SCHEMA_DIR="$U/share/glib-2.0/schemas"
+export XDG_DATA_DIRS="$U/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GTK_EXE_PREFIX="$U"
+export GTK_DATA_PREFIX="$U"
+# Image loaders (SVG icons): regenerate the cache for this mount point.
+LOADERS_DIR="$(ls -d "$U"/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders 2>/dev/null)"
+if [ -n "$LOADERS_DIR" ]; then
+    export GDK_PIXBUF_MODULEDIR="$LOADERS_DIR"
+    CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/vinyl-morph/pixbuf-loaders.cache"
+    mkdir -p "$(dirname "$CACHE")"
+    "$U/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders" > "$CACHE" 2>/dev/null \
+        && export GDK_PIXBUF_MODULE_FILE="$CACHE"
+fi
+
+export VINYL_MORPH_APP_DIR="$U/share/vinyl-morph"
+export VINYL_MORPH_PYTHON="$U/bin/python3.12"
+export VINYL_MORPH_NO_VENV=1
+exec "$U/libexec/vinyl-morph-launcher" "$@"

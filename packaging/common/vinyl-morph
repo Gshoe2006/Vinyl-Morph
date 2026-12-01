@@ -15,14 +15,22 @@
 #   VINYL_MORPH_TORCH=rocm|cuda|cpu   force a PyTorch build (default: detect the GPU)
 #   VINYL_MORPH_ROCM_INDEX=URL        PyTorch wheel index for AMD GPUs
 #   VINYL_MORPH_APP_DIR, VINYL_MORPH_PYTHON, VINYL_MORPH_DATA_DIR   paths (set by bundles)
+#   VINYL_MORPH_NO_VENV=1   install into a plain folder on PYTHONPATH instead of a
+#                           venv (the AppImage: its Python moves every run, which
+#                           breaks a venv)
 set -euo pipefail
 
 APP_DIR="${VINYL_MORPH_APP_DIR:-/usr/share/vinyl-morph}"
 PYTHON="${VINYL_MORPH_PYTHON:-/usr/bin/python3}"
 DATA_DIR="${VINYL_MORPH_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/vinyl-morph}"
 VENV="$DATA_DIR/venv"
+SITE="$DATA_DIR/site-packages"   # used instead of the venv with VINYL_MORPH_NO_VENV=1
 REQ="$APP_DIR/requirements.txt"
-STAMP="$VENV/.vinyl-morph-stamp"
+if [ "${VINYL_MORPH_NO_VENV:-}" = 1 ]; then
+    STAMP="$SITE/.vinyl-morph-stamp"
+else
+    STAMP="$VENV/.vinyl-morph-stamp"
+fi
 LOG="$DATA_DIR/setup.log"
 ROCM_INDEX="${VINYL_MORPH_ROCM_INDEX:-https://download.pytorch.org/whl/rocm10.0}"
 
@@ -61,6 +69,37 @@ expected_stamp() {
     } | sha256sum | cut -d' ' -f1
 }
 
+# The install steps. Each is checked: inside "{ ...; } || ..." bash ignores
+# set -e, so a failed step must stop the function explicitly.
+install_steps() {
+    set -x
+    local pip
+    # pip unpacks multi-GB wheels in TMPDIR; /tmp can be a small RAM disk
+    # (the Flatpak sandbox), so use a folder next to the user data.
+    export TMPDIR="$DATA_DIR/tmp"
+    rm -rf "$TMPDIR" && mkdir -p "$TMPDIR" || return 1
+    if [ "${VINYL_MORPH_NO_VENV:-}" = 1 ]; then
+        rm -rf "$SITE" && mkdir -p "$SITE" || return 1
+        pip=("$PYTHON" -m pip install --disable-pip-version-check --no-input --target "$SITE")
+    else
+        rm -rf "$VENV" || return 1
+        # --system-site-packages: use the system's PyGObject/GTK bindings.
+        "$PYTHON" -m venv --system-site-packages "$VENV" || return 1
+        "$VENV/bin/pip" install --disable-pip-version-check --no-input --upgrade pip wheel || return 1
+        pip=("$VENV/bin/pip" install --disable-pip-version-check --no-input)
+    fi
+    case "$TORCH_BUILD" in
+        rocm) "${pip[@]}" torch torchvision --index-url "$ROCM_INDEX" || return 1 ;;
+        cpu)  "${pip[@]}" torch torchvision --index-url https://download.pytorch.org/whl/cpu || return 1 ;;
+        cuda) "${pip[@]}" torch torchvision || return 1 ;;
+        *) echo "unknown PyTorch build: $TORCH_BUILD (use rocm, cuda or cpu)"; return 1 ;;
+    esac
+    "${pip[@]}" -r "$REQ" pymatting "rembg[cpu]" || return 1
+    run_python -c 'import torch, diffusers, transformers, rembg' || return 1
+    rm -rf "$TMPDIR"
+    set +x
+}
+
 setup_venv() {
     mkdir -p "$DATA_DIR"
     notify "First-run setup: installing PyTorch ($TORCH_BUILD) and the image models' libraries. This takes a few minutes and several GB."
@@ -68,31 +107,30 @@ setup_venv() {
         notify "GTK4, libadwaita or PyGObject is missing. Install your distribution's packages for them (see the README) and try again."
         exit 1
     fi
-    {
-        set -x
-        rm -rf "$VENV"
-        # --system-site-packages: use the system's PyGObject/GTK bindings.
-        "$PYTHON" -m venv --system-site-packages "$VENV"
-        "$VENV/bin/pip" install --disable-pip-version-check --no-input --upgrade pip wheel
-        case "$TORCH_BUILD" in
-            rocm) "$VENV/bin/pip" install --disable-pip-version-check --no-input torch torchvision --index-url "$ROCM_INDEX" ;;
-            cpu)  "$VENV/bin/pip" install --disable-pip-version-check --no-input torch torchvision --index-url https://download.pytorch.org/whl/cpu ;;
-            cuda) "$VENV/bin/pip" install --disable-pip-version-check --no-input torch torchvision ;;
-            *) echo "unknown PyTorch build: $TORCH_BUILD (use rocm, cuda or cpu)"; exit 1 ;;
-        esac
-        "$VENV/bin/pip" install --disable-pip-version-check --no-input -r "$REQ" pymatting "rembg[cpu]"
-        "$VENV/bin/python" -c 'import torch, diffusers, transformers, rembg'
-        set +x
-    } >"$LOG" 2>&1 || {
+    local status=0
+    # The steps trace into the log; keep that trace off the terminal.
+    { install_steps >"$LOG" 2>&1 || status=$?; set +x; } 2>/dev/null
+    if [ "$status" -ne 0 ]; then
         notify "Setup failed. See $LOG"
         exit 1
-    }
+    fi
     expected_stamp > "$STAMP"
     notify "Setup complete."
 }
 
+# The Python that runs the app: the venv's, or the bundle's with the user folder.
+run_python() {
+    if [ "${VINYL_MORPH_NO_VENV:-}" = 1 ]; then
+        PYTHONPATH="$SITE${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON" "$@"
+    else
+        "$VENV/bin/python" "$@"
+    fi
+}
+
 needs_setup() {
-    [ -x "$VENV/bin/python" ] || return 0
+    if [ "${VINYL_MORPH_NO_VENV:-}" != 1 ]; then
+        [ -x "$VENV/bin/python" ] || return 0
+    fi
     [ -f "$STAMP" ] || return 0
     [ "$(cat "$STAMP")" = "$(expected_stamp)" ] || return 0
     return 1
@@ -112,6 +150,11 @@ fi
 cd "$APP_DIR"
 if [ "${1:-}" = "--cli" ]; then
     shift
-    exec "$VENV/bin/python" "$APP_DIR/cli.py" "$@"
+    run_python "$APP_DIR/cli.py" "$@"
+    exit $?
+fi
+if [ "${VINYL_MORPH_NO_VENV:-}" = 1 ]; then
+    export PYTHONPATH="$SITE${PYTHONPATH:+:$PYTHONPATH}"
+    exec "$PYTHON" "$APP_DIR/app.py" "$@"
 fi
 exec "$VENV/bin/python" "$APP_DIR/app.py" "$@"

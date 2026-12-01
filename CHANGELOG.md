@@ -13,6 +13,7 @@
   failed to import without its cairo typelib) and takes onnxruntime and scikit-image from
   Fedora, since PyPI has no builds of them for Python 3.15 yet. Tested in a Fedora 45 root.
 - First-run setup checks that GTK and libadwaita really import, not only that they're listed.
+- No D-Bus error is printed during setup when there is no desktop to show notifications on.
 
 ## [0.1.2] - 2026-12-01
 

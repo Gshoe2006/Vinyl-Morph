@@ -40,7 +40,7 @@ ROCM_INDEX="${VINYL_MORPH_ROCM_INDEX:-https://download.pytorch.org/whl/rocm10.0}
 notify() {
     echo "vinyl-morph: $1" >&2
     if [ ! -t 2 ] && command -v notify-send >/dev/null 2>&1; then
-        notify-send -a Vinyl-Morph -i io.github.gshoe2006.VinylMorph "Vinyl-Morph" "$1" || true
+        notify-send -a Vinyl-Morph -i io.github.gshoe2006.VinylMorph "Vinyl-Morph" "$1" 2>/dev/null || true
     fi
 }
 

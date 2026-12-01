@@ -68,6 +68,15 @@ PREVIEW_STEPS = 10
 
 QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
 
+# Turbo: the LCM LoRA for SDXL with its scheduler renders in 8 steps. On an
+# RX 7800 XT a morph took 11 s instead of 30 s (Balanced) with no visible loss:
+# glossier if anything. SDXL-Lightning was as fast but brought fur texture back
+# and lost the valve. Not combined with a pooltoy LoRA (Fast is used instead).
+QUALITY_TURBO = "turbo"
+TURBO_LORA = "latent-consistency/lcm-lora-sdxl"
+TURBO_STEPS = 8
+TURBO_GUIDANCE = 1.5
+
 # Subject types: (Puffiness, Vinyl Strength), from Best-quality test sweeps
 # over several seeds, with no LoRA:
 # - Small animal (robin): high Puffiness loses the beak, eyes and legs; Vinyl
@@ -133,6 +142,7 @@ class MorphParams:
     valve_style: str = "classic"                  # a VALVE_STYLES key
     extra_valve: bool = False                     # a second valve
     valve2_xy: Tuple[float, float] = (0.32, 0.36)  # the second valve, when placed by hand
+    turbo: bool = False                           # 8-step LCM render (SDXL without a LoRA)
 
 
 def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
@@ -202,7 +212,10 @@ def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = N
     take("vinyl_style", "vinyl_style", str)
     take("tint", "tint_rgb", lambda v: tuple(int(round(float(c) * 255)) for c in v[:3]))
     take("bg_mode", "bg_mode", str)
-    take("quality", "steps", lambda v: QUALITY_STEPS[v])
+    if settings.get("quality") == QUALITY_TURBO:
+        changes["turbo"], changes["steps"] = True, TURBO_STEPS
+    elif settings.get("quality") in QUALITY_STEPS:
+        changes["turbo"], changes["steps"] = False, QUALITY_STEPS[settings["quality"]]
     take("seed", "seed", int)
     take("subject", "subject", str)
     take("detail_pass", "detail_pass", bool)
@@ -217,7 +230,8 @@ def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = N
 
 def params_to_settings(params: MorphParams) -> Dict[str, Any]:
     """The app's settings format for `params`, as written into result PNGs."""
-    quality = min(QUALITY_STEPS, key=lambda k: abs(QUALITY_STEPS[k] - params.steps))
+    quality = QUALITY_TURBO if params.turbo else min(
+        QUALITY_STEPS, key=lambda k: abs(QUALITY_STEPS[k] - params.steps))
     return {
         "gloss": params.gloss,
         "inflation": params.inflation,

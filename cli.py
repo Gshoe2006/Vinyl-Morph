@@ -88,7 +88,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     gen = p.add_argument_group("generation")
     gen.add_argument("--seed", type=int, help="-1 for random")
-    gen.add_argument("--quality", choices=list(QUALITY_STEPS))
+    gen.add_argument("--quality", choices=["turbo"] + list(QUALITY_STEPS),
+                     help="turbo renders in 8 steps (about 3x faster; not with a LoRA)")
     gen.add_argument("--steps", type=int, help="override the step count")
     gen.add_argument("--preview", action="store_true", help="small, fast draft")
     gen.add_argument("--lora", help="pooltoy LoRA .safetensors")
@@ -135,7 +136,9 @@ def save_png_with_settings(img, path: str, params, source_path: Optional[str]):
 
 
 def params_from_args(args, base_settings: Optional[dict] = None):
-    from core import QUALITY_STEPS, SUBJECT_TYPES, MorphParams, settings_to_params
+    from core import (
+        QUALITY_STEPS, QUALITY_TURBO, SUBJECT_TYPES, TURBO_STEPS, MorphParams, settings_to_params,
+    )
 
     params = settings_to_params(base_settings) if base_settings else MorphParams()
 
@@ -162,8 +165,10 @@ def params_from_args(args, base_settings: Optional[dict] = None):
             # Placing one valve by hand places both: keep the first where it was.
             changes["manual_valve"] = True
             changes["valve_xy"] = params.valve_xy
-    if args.quality:
-        changes["steps"] = QUALITY_STEPS[args.quality]
+    if args.quality == QUALITY_TURBO:
+        changes["turbo"], changes["steps"] = True, TURBO_STEPS
+    elif args.quality:
+        changes["turbo"], changes["steps"] = False, QUALITY_STEPS[args.quality]
     if args.steps:
         changes["steps"] = args.steps
     changes["preview"] = args.preview

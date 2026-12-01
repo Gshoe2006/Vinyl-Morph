@@ -223,3 +223,13 @@ def test_new_settings_round_trip():
     assert (back.shape_guide, back.valve_style, back.extra_valve) == (0.8, "boston", True)
     # An unknown design from a newer or edited file keeps the current one.
     assert core.settings_to_params({"valve_style": "rocket"}).valve_style == "classic"
+
+
+def test_turbo_quality_round_trips_and_is_its_own_choice():
+    turbo = core.settings_to_params({"quality": "turbo"})
+    assert turbo.turbo and turbo.steps == core.TURBO_STEPS
+    assert core.params_to_settings(turbo)["quality"] == "turbo"
+    fast = core.settings_to_params({"quality": "fast"}, base=turbo)
+    assert not fast.turbo and fast.steps == core.QUALITY_STEPS["fast"]
+    # A plain 8-step render (CLI --steps 8) is not Turbo: it saves as the nearest quality.
+    assert core.params_to_settings(core.MorphParams(steps=8))["quality"] == "fast"

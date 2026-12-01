@@ -43,6 +43,12 @@ def test_shape_guide_valve_design_and_second_valve():
     assert cli.params_from_args(parse("x.jpg"), earlier).extra_valve is True
 
 
+def test_turbo_quality():
+    params = cli.params_from_args(parse("x.jpg", "--quality", "turbo"))
+    assert params.turbo and params.steps == core.TURBO_STEPS
+    assert not cli.params_from_args(parse("x.jpg", "--quality", "best")).turbo
+
+
 def test_settings_from_an_earlier_result_are_the_starting_point():
     saved = core.params_to_settings(core.MorphParams(
         seed=99, subject="cat", inflation=0.3, vinyl_style="metallic"))

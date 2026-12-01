@@ -1,7 +1,7 @@
 import gc
 import math
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
@@ -13,6 +13,7 @@ from diffusers import (
     AutoencoderKL,
     ControlNetModel,
     DPMSolverMultistepScheduler,
+    LCMScheduler,
     StableDiffusionControlNetImg2ImgPipeline,
     StableDiffusionXLControlNetImg2ImgPipeline,
 )
@@ -33,6 +34,10 @@ from core import (  # noqa: F401
     OUTPUT_SIZE_ORIGINAL,
     PREVIEW_SIDE,
     PREVIEW_STEPS,
+    QUALITY_STEPS,
+    TURBO_GUIDANCE,
+    TURBO_LORA,
+    TURBO_STEPS,
     controlnet_scale,
     depth_blur_radius,
     morph_strength,
@@ -136,6 +141,8 @@ class InflatoEngine:
         self.family: Optional[str] = None
         self._sd15_base_loaded: Optional[str] = None
         self._loaded_lora: Optional[str] = None
+        self._turbo_loaded = False  # the LCM LoRA and scheduler are active
+        self._default_scheduler = None
         self._cache: Optional[CachedMorphLayers] = None
         self._upscaler: Optional[Upscaler] = None
 
@@ -179,6 +186,7 @@ class InflatoEngine:
         self.family = None
         self._sd15_base_loaded = None
         self._loaded_lora = None
+        self._turbo_loaded = False
         if self._upscaler is not None:
             self._upscaler.unload()
             self._upscaler = None
@@ -226,6 +234,7 @@ class InflatoEngine:
             notify(f"Unloading {FAMILY_LABELS[self.family]} to switch models...")
             self.pipe = None
             self._loaded_lora = None
+            self._turbo_loaded = False
             gc.collect()
             if self.is_gpu:
                 torch.cuda.empty_cache()
@@ -249,6 +258,18 @@ class InflatoEngine:
         it can be shown and touched up before morphing."""
         self._ensure_rembg(status_cb or (lambda _msg: None))
         return self._extract_subject_mask(image.convert("RGB"))
+
+    def _set_turbo(self, on: bool):
+        """Loads the LCM LoRA and scheduler for Turbo, or removes them."""
+        if on:
+            self._default_scheduler = self.pipe.scheduler
+            self.pipe.load_lora_weights(TURBO_LORA, adapter_name="turbo")
+            self.pipe.scheduler = LCMScheduler.from_config(self._default_scheduler.config)
+        else:
+            self.pipe.unload_lora_weights()
+            if self._default_scheduler is not None:
+                self.pipe.scheduler = self._default_scheduler
+        self._turbo_loaded = on
 
     def _place_pipeline(self):
         """Moves the loaded pipeline onto the chosen device."""
@@ -717,6 +738,15 @@ class InflatoEngine:
         self.load_models(status_cb=status_cb, family=family, sd15_base=params.sd15_base)
         check_cancel()
 
+        # Turbo needs SDXL without a pooltoy LoRA; otherwise Fast quality stands in.
+        turbo = params.turbo and family == FAMILY_SDXL and not params.lora_path
+        if params.turbo and not turbo:
+            params = replace(params, turbo=False, steps=QUALITY_STEPS["fast"])
+            if status_cb:
+                status_cb("Turbo doesn't work with a LoRA; using Fast quality.")
+        if self._turbo_loaded and not turbo:
+            self._set_turbo(False)
+
         if params.lora_path != self._loaded_lora:
             if self._loaded_lora is not None:
                 self.pipe.unload_lora_weights()
@@ -726,6 +756,10 @@ class InflatoEngine:
                     status_cb("Loading custom LoRA weights...")
                 self.pipe.load_lora_weights(params.lora_path)
                 self._loaded_lora = params.lora_path
+        if turbo and not self._turbo_loaded:
+            if status_cb:
+                status_cb("Loading Turbo (LCM) weights...")
+            self._set_turbo(True)
 
         # SD 1.5 (and LoRAs for it) are trained around 512-768 px; SDXL at 1024.
         # Previews run smaller so several seeds can be compared quickly.
@@ -792,7 +826,10 @@ class InflatoEngine:
             params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora)
         )
         cn_scale = controlnet_scale(params.inflation)
-        total_steps = PREVIEW_STEPS if params.preview else max(1, int(params.steps))
+        if turbo:
+            total_steps = TURBO_STEPS
+        else:
+            total_steps = PREVIEW_STEPS if params.preview else max(1, int(params.steps))
 
         generator = None
         if params.seed >= 0:
@@ -818,7 +855,7 @@ class InflatoEngine:
             prompt=prompt,
             negative_prompt=neg_prompt,
             controlnet_conditioning_scale=cn_scale,
-            guidance_scale=8.0,
+            guidance_scale=TURBO_GUIDANCE if turbo else 8.0,
             num_inference_steps=total_steps,
             cross_attention_kwargs=cross_attn_kwargs,
             callback_on_step_end=on_step_end,

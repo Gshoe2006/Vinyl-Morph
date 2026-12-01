@@ -37,7 +37,9 @@ from core import (
     OUTPUT_SIZE_ORIGINAL,
     PNG_SETTINGS_KEY,
     QUALITY_STEPS,
+    QUALITY_TURBO,
     SUBJECT_TYPE_LABELS,
+    TURBO_STEPS,
     SUBJECT_TYPES,
     VALVE_STYLES,
     __version__,
@@ -58,8 +60,8 @@ VINYL_STYLE_LABELS = [
 ]
 TINTABLE_STYLES = ("tinted", "translucent", "glitter", "metallic")
 
-QUALITY_KEYS = ["fast", "balanced", "best"]
-QUALITY_LABELS = ["Fast (15 steps)", "Balanced (30 steps)", "Best (45 steps)"]
+QUALITY_KEYS = [QUALITY_TURBO, "fast", "balanced", "best"]
+QUALITY_LABELS = ["Turbo (8 steps)", "Fast (15 steps)", "Balanced (30 steps)", "Best (45 steps)"]
 
 VALVE_STYLE_KEYS = list(VALVE_STYLES)
 VALVE_STYLE_LABELS = [VALVE_STYLES[k][0] for k in VALVE_STYLE_KEYS]
@@ -1019,7 +1021,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         quality_lbl = Gtk.Label(label="Quality:")
         self.quality_dropdown = Gtk.DropDown.new_from_strings(QUALITY_LABELS)
         self.quality_dropdown.set_selected(QUALITY_KEYS.index("balanced"))
-        self.quality_dropdown.set_tooltip_text("Fewer steps finish sooner; more steps add detail")
+        self.quality_dropdown.set_tooltip_text(
+            "Fewer steps finish sooner; more steps add detail. Turbo is about 3x faster "
+            "than Balanced (not with a LoRA)"
+        )
         quality_box.append(quality_lbl)
         quality_box.append(self.quality_dropdown)
         gen_row.append(quality_box)
@@ -1993,7 +1998,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             vinyl_style=VINYL_STYLE_KEYS[self.vinyl_dropdown.get_selected()],
             tint_rgb=self._get_selected_tint_rgb(),
             seed=seed,
-            steps=QUALITY_STEPS[quality],
+            steps=TURBO_STEPS if quality == QUALITY_TURBO else QUALITY_STEPS[quality],
+            turbo=quality == QUALITY_TURBO,
             subject=self.subject_entry.get_text().strip(),
             detail_pass=self.detail_switch.get_active(),
         )

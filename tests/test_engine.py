@@ -22,6 +22,33 @@ def test_edge_map_traces_the_subject_only():
     assert backend.InflatoEngine._control_images("depth", None) == "depth"  # SD 1.5
 
 
+def test_valve_points_follow_design_count_and_placement():
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)  # no models needed
+    mask = Image.new("L", (100, 200), 0)
+    mask.paste(255, (20, 20, 80, 180))
+    P = backend.MorphParams
+    assert engine._valve_points(P(valve_style="none", extra_valve=True), mask, (100, 200)) == []
+    one = engine._valve_points(P(), mask, (100, 200))
+    two = engine._valve_points(P(extra_valve=True), mask, (100, 200))
+    assert len(one) == 1 and two[0] == one[0] and len(two) == 2
+    (x1, y1), (x2, y2) = two
+    assert y2 < y1 and x2 < x1  # the second sits higher, on the other side
+    placed = engine._valve_points(
+        P(manual_valve=True, valve_xy=(0.5, 0.5), extra_valve=True, valve2_xy=(0.25, 0.1)),
+        mask, (100, 200))
+    assert placed == [(50, 100), (25, 20)]
+
+
+def test_every_valve_design_paints_a_guide():
+    plain = Image.new("RGB", (200, 200), (38, 40, 44))
+    stamps = {style: backend.InflatoEngine._stamp_valve_guide(plain, (100, 100), style)
+              for style in ("classic", "stem", "boston")}
+    for style, img in stamps.items():
+        assert img.getpixel((100, 100)) != plain.getpixel((100, 100)), style
+    as_bytes = {style: img.tobytes() for style, img in stamps.items()}
+    assert len(set(as_bytes.values())) == 3  # each design looks different
+
+
 def test_device_list_starts_with_auto_and_cpu():
     keys = [k for k, _ in backend.list_devices()]
     assert keys[:2] == [backend.DEVICE_AUTO, backend.DEVICE_CPU]

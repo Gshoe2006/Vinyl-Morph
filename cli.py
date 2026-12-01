@@ -46,7 +46,8 @@ def _valve(value: str):
 
 def build_parser() -> argparse.ArgumentParser:
     from core import (
-        OUTPUT_SIZE_GENERATION, OUTPUT_SIZE_ORIGINAL, QUALITY_STEPS, SUBJECT_TYPES, __version__,
+        OUTPUT_SIZE_GENERATION, OUTPUT_SIZE_ORIGINAL, QUALITY_STEPS, SUBJECT_TYPES, VALVE_STYLES,
+        __version__,
     )
 
     p = argparse.ArgumentParser(
@@ -66,6 +67,8 @@ def build_parser() -> argparse.ArgumentParser:
                       help="set Puffiness and Vinyl Strength for a kind of subject")
     look.add_argument("--puffiness", type=_unit, help="0-1: depth blur and silhouette spread")
     look.add_argument("--vinyl-strength", type=_unit, help="0-1: how much of the photo is repainted")
+    look.add_argument("--shape-guide", type=_unit,
+                      help="0-1: how closely the photo's outlines are followed (default 0.5)")
     look.add_argument("--gloss", type=_unit)
     look.add_argument("--seams", type=_unit, help="seam prominence, 0-1")
     look.add_argument("--finish", choices=VINYL_STYLES)
@@ -74,6 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
     look.add_argument("--subject", help='what is in the photo, e.g. "white puppy"')
     look.add_argument("--valve", type=_valve, metavar="X,Y",
                       help="place the valve at a point, 0-1 across and down")
+    look.add_argument("--valve-style", choices=list(VALVE_STYLES),
+                      help="valve design: " + ", ".join(
+                          f"{k} ({v[0].lower()})" for k, v in VALVE_STYLES.items()))
+    look.add_argument("--extra-valve", action="store_true", default=None,
+                      help="add a second valve (placed automatically, or with --valve2)")
+    look.add_argument("--valve2", type=_valve, metavar="X,Y",
+                      help="place the second valve at a point (implies --extra-valve); "
+                           "placed valves go by hand together, so also give --valve")
 
     gen = p.add_argument_group("generation")
     gen.add_argument("--seed", type=int, help="-1 for random")
@@ -137,12 +148,20 @@ def params_from_args(args, base_settings: Optional[dict] = None):
         ("background", "bg_mode"), ("subject", "subject"), ("seed", "seed"),
         ("lora", "lora_path"), ("lora_scale", "lora_scale"), ("sd15_base", "sd15_base"),
         ("output_size", "output_size"), ("edge_softness", "edge_softness"),
+        ("shape_guide", "shape_guide"), ("valve_style", "valve_style"),
+        ("extra_valve", "extra_valve"),
     ):
         value = getattr(args, arg)
         if value is not None:
             changes[field_name] = value
     if args.valve is not None:
         changes["manual_valve"], changes["valve_xy"] = True, args.valve
+    if args.valve2 is not None:
+        changes["extra_valve"], changes["valve2_xy"] = True, args.valve2
+        if args.valve is None:
+            # Placing one valve by hand places both: keep the first where it was.
+            changes["manual_valve"] = True
+            changes["valve_xy"] = params.valve_xy
     if args.quality:
         changes["steps"] = QUALITY_STEPS[args.quality]
     if args.steps:

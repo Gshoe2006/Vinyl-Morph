@@ -39,6 +39,7 @@ from core import (
     QUALITY_STEPS,
     SUBJECT_TYPE_LABELS,
     SUBJECT_TYPES,
+    VALVE_STYLES,
     __version__,
 )
 
@@ -59,6 +60,9 @@ TINTABLE_STYLES = ("tinted", "translucent", "glitter", "metallic")
 
 QUALITY_KEYS = ["fast", "balanced", "best"]
 QUALITY_LABELS = ["Fast (15 steps)", "Balanced (30 steps)", "Best (45 steps)"]
+
+VALVE_STYLE_KEYS = list(VALVE_STYLES)
+VALVE_STYLE_LABELS = [VALVE_STYLES[k][0] for k in VALVE_STYLE_KEYS]
 
 SUBJECT_TYPE_KEYS = ["custom"] + list(SUBJECT_TYPES)
 SUBJECT_TYPE_LABELS_LIST = ["Custom"] + [SUBJECT_TYPE_LABELS[k] for k in SUBJECT_TYPES]
@@ -132,6 +136,8 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         self.pixbuf: Optional[GdkPixbuf.Pixbuf] = None
         self.manual_mode: bool = False
         self.valve_xy = (0.72, 0.75)  # Normalized
+        self.valve2_xy = (0.32, 0.36)  # the second valve, when one is added
+        self.extra_valve: bool = False
         self._img_rect = (0.0, 0.0, 1.0, 1.0)
         self._img_size = (1, 1)
 
@@ -249,6 +255,10 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
             return True
         return False
 
+    def set_extra_valve(self, enabled: bool):
+        self.extra_valve = enabled
+        self.queue_draw()
+
     def set_manual_mode(self, enabled: bool):
         self.manual_mode = enabled
         self.set_cursor_from_name("crosshair" if enabled or self.mask_mode else "default")
@@ -346,19 +356,26 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
             return  # the valve marker would hide the mask edge being painted
 
         if self.manual_mode:
-            vx = dx + self.valve_xy[0] * dw
-            vy = dy + self.valve_xy[1] * dh
+            markers = [self.valve_xy] + ([self.valve2_xy] if self.extra_valve else [])
+            for number, (nx, ny) in enumerate(markers, start=1):
+                vx = dx + nx * dw
+                vy = dy + ny * dh
+                cr.new_path()  # don't join this marker to the last one's label
 
-            cr.set_source_rgba(0.20, 0.75, 1.0, 0.35)
-            cr.arc(vx, vy, 18, 0, 6.28318)
-            cr.fill_preserve()
+                cr.set_source_rgba(0.20, 0.75, 1.0, 0.35)
+                cr.arc(vx, vy, 18, 0, 6.28318)
+                cr.fill_preserve()
 
-            cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
-            cr.set_line_width(2.2)
-            cr.stroke()
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+                cr.set_line_width(2.2)
+                cr.stroke()
 
-            cr.arc(vx, vy, 5, 0, 6.28318)
-            cr.fill()
+                cr.arc(vx, vy, 5, 0, 6.28318)
+                cr.fill()
+                if self.extra_valve:  # number the markers once there are two
+                    cr.set_font_size(13)
+                    cr.move_to(vx + 21, vy - 12)
+                    cr.show_text(str(number))
 
     def _on_click(self, _gesture, _n_press, x: float, y: float):
         if self.mask_mode or not self.manual_mode or not self.pixbuf:
@@ -367,8 +384,17 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         if dx <= x <= dx + dw and dy <= y <= dy + dh:
             nx = (x - dx) / dw
             ny = (y - dy) / dh
-            self.valve_xy = (max(0.05, min(0.95, nx)), max(0.05, min(0.95, ny)))
+            point = (max(0.05, min(0.95, nx)), max(0.05, min(0.95, ny)))
+            if self.extra_valve and self._nearer_second(point, dw, dh):
+                self.valve2_xy = point  # a click moves whichever marker is nearer
+            else:
+                self.valve_xy = point
             self.queue_draw()
+
+    def _nearer_second(self, point: Tuple[float, float], dw: float, dh: float) -> bool:
+        def dist(a):
+            return ((a[0] - point[0]) * dw) ** 2 + ((a[1] - point[1]) * dh) ** 2
+        return dist(self.valve2_xy) < dist(self.valve_xy)
 
 
 class OutputPreviewCanvas(Gtk.DrawingArea):
@@ -855,6 +881,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.vinyl_strength_scale.set_tooltip_text(
             "How much of the photo is repainted as vinyl. Higher is glossier but less like the photo."
         )
+        self.shape_guide_scale = self._make_slider(sliders_row, "Shape Guide", 0.5)
+        self.shape_guide_scale.set_tooltip_text(
+            "How closely the toy follows the photo's outlines, face and hair. "
+            "Lower is more toy-like; higher keeps more likeness."
+        )
         for scale in (self.inflation_scale, self.vinyl_strength_scale):
             scale.connect("value-changed", self._on_shape_slider_changed)
         self.seam_scale = self._make_slider(sliders_row, "Seam Prominence", 0.70)
@@ -897,16 +928,55 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         bg_box.append(self.bg_dropdown)
         opts_row.append(bg_box)
 
+        # Valve design and placement share one popover so the row stays narrow.
         valve_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         valve_box.set_valign(Gtk.Align.CENTER)
-        valve_lbl = Gtk.Label(label="Manual Valve:")
+        valve_lbl = Gtk.Label(label="Valve:")
+        self.valve_btn = Gtk.MenuButton(label=VALVE_STYLE_LABELS[0])
+        valve_box.set_tooltip_text("The air valve's design, a second valve, and placing them by hand")
+        valve_popover = Gtk.Popover()
+        valve_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        valve_rows.set_margin_top(10)
+        valve_rows.set_margin_bottom(10)
+        valve_rows.set_margin_start(10)
+        valve_rows.set_margin_end(10)
+        valve_popover.set_child(valve_rows)
+        self.valve_btn.set_popover(valve_popover)
+        valve_box.append(valve_lbl)
+        valve_box.append(self.valve_btn)
+        opts_row.append(valve_box)
+
+        def valve_row(title: str, widget: Gtk.Widget, tooltip: str) -> Gtk.Box:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            lbl = Gtk.Label(label=title)
+            lbl.set_xalign(0.0)
+            lbl.set_hexpand(True)
+            row.set_tooltip_text(tooltip)
+            row.append(lbl)
+            row.append(widget)
+            valve_rows.append(row)
+            return row
+
+        self.valve_style_dropdown = Gtk.DropDown.new_from_strings(VALVE_STYLE_LABELS)
+        self.valve_style_dropdown.set_selected(0)
+        self.valve_style_dropdown.connect("notify::selected", self._on_valve_style_changed)
+        valve_row("Design:", self.valve_style_dropdown, "The air valve's design")
+
+        self.extra_valve_switch = Gtk.Switch()
+        self.extra_valve_switch.set_valign(Gtk.Align.CENTER)
+        self.extra_valve_switch.connect("notify::active", self._on_extra_valve_toggled)
+        self.extra_valve_box = valve_row(
+            "Second Valve:", self.extra_valve_switch,
+            "Add a second valve. It's placed automatically, or by hand with Manual Valve on.",
+        )
+
         self.valve_switch = Gtk.Switch()
         self.valve_switch.set_valign(Gtk.Align.CENTER)
         self.valve_switch.connect("notify::active", self._on_valve_mode_toggled)
-        valve_box.set_tooltip_text("Off: the valve is placed automatically. On: click the photo to place it.")
-        valve_box.append(valve_lbl)
-        valve_box.append(self.valve_switch)
-        opts_row.append(valve_box)
+        self.manual_valve_box = valve_row(
+            "Manual Valve:", self.valve_switch,
+            "Off: valves are placed automatically. On: click the photo to place them.",
+        )
 
         upscale_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         upscale_box.set_valign(Gtk.Align.CENTER)
@@ -1088,6 +1158,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "lora_tag_choices": self.lora_tag_choices,
             "upscale": self.upscale_switch.get_active(),
             "detail_pass": self.detail_switch.get_active(),
+            "shape_guide": self.shape_guide_scale.get_value(),
+            "valve_style": VALVE_STYLE_KEYS[self.valve_style_dropdown.get_selected()],
+            "extra_valve": self.extra_valve_switch.get_active(),
         }
 
     def _save_settings(self):
@@ -1159,6 +1232,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         ))
         restore("upscale", lambda v: self.upscale_switch.set_active(bool(v)))
         restore("detail_pass", lambda v: self.detail_switch.set_active(bool(v)))
+        restore("shape_guide", lambda v: self.shape_guide_scale.set_value(float(v)))
+        restore("valve_style", lambda v: self.valve_style_dropdown.set_selected(VALVE_STYLE_KEYS.index(v)))
+        restore("extra_valve", lambda v: self.extra_valve_switch.set_active(bool(v)))
 
         base = s.get("sd15_base_path")
         if isinstance(base, str) and os.path.isfile(base) and not check_sd15_checkpoint(base):
@@ -1220,10 +1296,31 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     def _on_valve_mode_toggled(self, switch: Gtk.Switch, _pspec):
         active = switch.get_active()
         self.input_canvas.set_manual_mode(active)
-        self.status_label.set_label(
-            "Click the photo where the air valve should go." if active
-            else "The air valve will be placed automatically."
-        )
+        if active and self.extra_valve_switch.get_active():
+            message = "Click the photo to place the valves: each click moves the nearer one."
+        elif active:
+            message = "Click the photo where the air valve should go."
+        else:
+            message = "The air valve will be placed automatically."
+        self.status_label.set_label(message)
+
+    def _on_extra_valve_toggled(self, switch: Gtk.Switch, _pspec):
+        active = switch.get_active()
+        self.input_canvas.set_extra_valve(active)
+        if active and self.valve_switch.get_active():
+            self.status_label.set_label(
+                "Click the photo to place the valves: each click moves the nearer one."
+            )
+        elif active:
+            self.status_label.set_label("A second valve will be placed automatically.")
+
+    def _on_valve_style_changed(self, dropdown: Gtk.DropDown, _pspec):
+        self.valve_btn.set_label(VALVE_STYLE_LABELS[dropdown.get_selected()])
+        # No valve leaves nothing to place or add.
+        has_valve = VALVE_STYLE_KEYS[dropdown.get_selected()] != "none"
+        self.extra_valve_box.set_sensitive(has_valve)
+        self.manual_valve_box.set_sensitive(has_valve)
+        self.input_canvas.set_manual_mode(has_valve and self.valve_switch.get_active())
 
     def _on_seed_random_toggled(self, check: Gtk.CheckButton):
         self.seed_spin.set_sensitive(not check.get_active())
@@ -1874,6 +1971,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             seam_prominence=self.seam_scale.get_value(),
             manual_valve=self.valve_switch.get_active(),
             valve_xy=self.input_canvas.valve_xy,
+            valve2_xy=self.input_canvas.valve2_xy,
+            extra_valve=self.extra_valve_switch.get_active(),
+            valve_style=VALVE_STYLE_KEYS[self.valve_style_dropdown.get_selected()],
+            shape_guide=self.shape_guide_scale.get_value(),
             lora_path=self.lora_path,
             lora_scale=self.lora_scale.get_value(),
             sd15_base=self.sd15_base_path,

@@ -20,6 +20,7 @@ FAMILY_LABELS = {FAMILY_SDXL: "SDXL", FAMILY_SD15: "Stable Diffusion 1.5"}
 
 SD15_DEFAULT_BASE = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 SD15_DEPTH_CONTROLNET = "lllyasviel/control_v11f1p_sd15_depth"
+SD15_EDGE_CONTROLNET = "lllyasviel/control_v11p_sd15_canny"
 
 # Trigger tags of booru-tagged pooltoy/inflatable LoRAs that describe the
 # material or face. When a LoRA's training tags include any of these, they are
@@ -83,6 +84,24 @@ SUBJECT_TYPES = {
 }
 SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
 
+# Air valve designs: (label, prompt words for one valve, for two, detail for
+# SDXL's second prompt with one valve, with two).
+VALVE_STYLES = {
+    "classic": ("Classic plug", "clear plastic air valve", "two clear plastic air valves",
+                "small clear plastic inflation valve with stopper plug",
+                "two small clear plastic inflation valves with stopper plugs"),
+    "stem": ("Tube stem", "clear tube air valve with cap", "two clear tube air valves with caps",
+             "tall clear plastic valve stem with a cap on a strap",
+             "two tall clear plastic valve stems with caps on straps"),
+    "boston": ("Flat screw cap", "flat round screw-cap valve", "two flat round screw-cap valves",
+               "flat recessed boston valve with a round screw cap",
+               "two flat recessed boston valves with round screw caps"),
+    # Prompts can't say "no valve" (the model still sees "valve"): the body is
+    # described as smooth and the valve words go into the negative prompt.
+    "none": ("No valve", "smooth unbroken vinyl body", "smooth unbroken vinyl body",
+             "smooth uninterrupted vinyl surface", "smooth uninterrupted vinyl surface"),
+}
+
 PNG_SETTINGS_KEY = "vinyl-morph"  # PNG text chunk holding how a result was made
 
 
@@ -110,6 +129,10 @@ class MorphParams:
     preview: bool = False                         # small, fast draft render
     output_size: str = OUTPUT_SIZE_ORIGINAL       # OUTPUT_SIZE_ORIGINAL or OUTPUT_SIZE_GENERATION
     edge_softness: float = 1.0                    # blur radius of the cut-out edge, in pixels
+    shape_guide: float = 0.5                      # 0.0 to 1.0: how closely edges are followed
+    valve_style: str = "classic"                  # a VALVE_STYLES key
+    extra_valve: bool = False                     # a second valve
+    valve2_xy: Tuple[float, float] = (0.32, 0.36)  # the second valve, when placed by hand
 
 
 def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
@@ -138,8 +161,16 @@ def controlnet_scale(puffiness: float) -> float:
 # Tuned on a robin, a corgi and a person: at 0.4, released after 60% of the
 # steps so the vinyl surface and the valve still form (0.6 erased the valve).
 EDGE_CONTROLNET = "diffusers/controlnet-canny-sdxl-1.0-small"
-EDGE_CONTROLNET_SCALE = 0.4
+EDGE_SCALE_MAX = 0.8     # the edge ControlNet scale at Shape Guide 1.0
 EDGE_GUIDANCE_END = 0.6
+
+
+def edge_scale(shape_guide: float) -> float:
+    """The edge ControlNet scale for the Shape Guide slider (0-1); the default 0.5 gives 0.4."""
+    return EDGE_SCALE_MAX * min(1.0, max(0.0, shape_guide))
+
+
+EDGE_CONTROLNET_SCALE = edge_scale(0.5)
 
 
 def depth_blur_radius(puffiness: float) -> float:
@@ -178,6 +209,9 @@ def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = N
     take("lora_path", "lora_path", lambda v: v if v is None else str(v))
     take("sd15_base_path", "sd15_base", lambda v: v if v is None else str(v))
     take("lora_tags", "lora_tags", lambda v: v if v is None else [str(t) for t in v])
+    take("shape_guide", "shape_guide", float)
+    take("valve_style", "valve_style", lambda v: v if v in VALVE_STYLES else VALVE_STYLES[v])
+    take("extra_valve", "extra_valve", bool)
     return replace(params, **changes)
 
 
@@ -200,6 +234,9 @@ def params_to_settings(params: MorphParams) -> Dict[str, Any]:
         "lora_path": params.lora_path,
         "sd15_base_path": params.sd15_base,
         "lora_tags": params.lora_tags,
+        "shape_guide": params.shape_guide,
+        "valve_style": params.valve_style,
+        "extra_valve": params.extra_valve,
     }
 
 
@@ -444,9 +481,15 @@ def build_prompts(
         else "subtle flush seams"
     )
 
+    _label, valve_one, valve_two, valve_detail_one, valve_detail_two = VALVE_STYLES.get(
+        p.valve_style, VALVE_STYLES["classic"])
+    two = p.extra_valve and p.valve_style != "none"
+    valve_words = valve_two if two else valve_one
+    valve_detail = valve_detail_two if two else valve_detail_one
+
     prompt = (
         f"studio photo of an inflatable {color_word} vinyl pool toy shaped like a {subject}, "
-        f"same pose and face, printed cartoon eyes and nose, clear plastic air valve, "
+        f"same pose and face, printed cartoon eyes and nose, {valve_words}, "
         f"dark studio backdrop"
     )
     if lora_tags:
@@ -456,15 +499,15 @@ def build_prompts(
             tags.append("translucent body")
         prompt = f"{', '.join(tags)}, {prompt}"
     prompt_2: Optional[str] = (
-        f"{material_desc}, {inflation_desc}, {seam_desc}, small clear plastic inflation "
-        f"valve with stopper plug, product photography, rim lighting"
+        f"{material_desc}, {inflation_desc}, {seam_desc}, {valve_detail}, "
+        f"product photography, rim lighting"
     )
     if family == FAMILY_SD15:
         # SD 1.5 has a single 77-token text encoder, so this is a shorter
         # prompt: the core description plus the first material phrase.
         prompt = (
             f"inflatable {color_word} vinyl pool toy shaped like a {subject}, same pose "
-            f"and face, printed cartoon eyes, clear plastic air valve, "
+            f"and face, printed cartoon eyes, {valve_words}, "
             f"{material_desc.split(',')[0]}"
         )
         if lora_tags:
@@ -480,6 +523,8 @@ def build_prompts(
     )
     if p.vinyl_style == "metallic":
         negative_prompt = negative_prompt.replace("metallic, ", "")
+    if p.valve_style == "none":
+        negative_prompt = negative_prompt.replace("lock symbol, ", "lock symbol, air valve, nozzle, ")
     if lora_tags and "faceless" in lora_tags:
         negative_prompt = negative_prompt.replace("faceless, ", "")
     return prompt, prompt_2, negative_prompt

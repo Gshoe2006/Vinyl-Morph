@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.3] - 2026-12-01
 
 ### Changed
 - Shapes survive the morph much better: an edge (canny) ControlNet now guides SDXL alongside

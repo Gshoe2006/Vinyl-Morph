@@ -49,6 +49,15 @@ def test_every_valve_design_paints_a_guide():
     assert len(set(as_bytes.values())) == 3  # each design looks different
 
 
+def test_valve_outlines_go_into_the_edge_map():
+    # Otherwise the edge guide reads the valve's spot as plain body and erases it.
+    blank = Image.new("RGB", (200, 200), (0, 0, 0))
+    for style in ("classic", "stem", "boston"):
+        drawn = np.asarray(backend.InflatoEngine._draw_valve_edges(blank, (100, 120), style).convert("L"))
+        assert (drawn > 0).sum() > 50, style
+        assert drawn[:20].max() == 0  # only around the valve
+
+
 def test_device_list_starts_with_auto_and_cpu():
     keys = [k for k, _ in backend.list_devices()]
     assert keys[:2] == [backend.DEVICE_AUTO, backend.DEVICE_CPU]

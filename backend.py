@@ -589,6 +589,49 @@ class InflatoEngine:
         return Image.fromarray(edges.astype(np.uint8) * 255).convert("RGB")
 
     @staticmethod
+    def _valve_shapes(valve_px: Tuple[int, int], style: str, size: Tuple[int, int]):
+        """The valve's parts as (kind, box) pairs, shared by the painted guide
+        and its outline in the edge map. kind is "ellipse" or "rect"."""
+        vx, vy = valve_px
+        r = int(min(size) * 0.05)
+        if style == "stem":
+            # A clear tube standing up from a round base, with its cap on top.
+            return [
+                ("ellipse", (vx - int(r * 0.9), vy - int(r * 0.45), vx + int(r * 0.9), vy + int(r * 0.65))),
+                ("rect", (vx - int(r * 0.4), vy - int(r * 1.9), vx + int(r * 0.4), vy)),
+                ("ellipse", (vx - int(r * 0.55), vy - int(r * 2.3), vx + int(r * 0.55), vy - int(r * 1.65))),
+            ]
+        if style == "boston":
+            # A wide flat ring with a screw cap in the middle.
+            R = int(r * 1.3)
+            c = int(R * 0.6)
+            return [("ellipse", (vx - R, vy - R, vx + R, vy + R)),
+                    ("ellipse", (vx - c, vy - c, vx + c, vy + c))]
+        rs = max(6, int(r * 0.38))
+        return [("ellipse", (vx - r, vy - r, vx + r, vy + r)),
+                ("ellipse", (vx - rs, vy - rs, vx + rs, vy + rs))]
+
+    @classmethod
+    def _draw_valve_edges(cls, edge_img: Image.Image, valve_px: Tuple[int, int], style: str) -> Image.Image:
+        out = edge_img.copy()
+        draw = ImageDraw.Draw(out)
+        for kind, box in cls._valve_shapes(valve_px, style, out.size):
+            # Clear the photo's own edges inside the part, then outline it.
+            if kind == "rect":
+                draw.rounded_rectangle(box, radius=max(2, (box[2] - box[0]) // 2), fill=(0, 0, 0))
+                draw.rounded_rectangle(box, radius=max(2, (box[2] - box[0]) // 2), outline=(255, 255, 255), width=2)
+            else:
+                draw.ellipse(box, fill=(0, 0, 0))
+                draw.ellipse(box, outline=(255, 255, 255), width=2)
+        if style == "classic":  # the plug's highlight arc
+            (x0, y0, x1, y1) = cls._valve_shapes(valve_px, style, out.size)[0][1]
+            r = (x1 - x0) // 2
+            vx, vy = valve_px
+            draw.arc((vx - int(r * 0.5), vy - int(r * 0.6), vx + int(r * 1.4), vy + int(r * 0.9)),
+                     start=15, end=195, fill=(255, 255, 255), width=2)
+        return out
+
+    @staticmethod
     def _stamp_valve_guide(
         image: Image.Image, valve_px: Tuple[int, int], style: str = "classic"
     ) -> Image.Image:
@@ -605,24 +648,22 @@ class InflatoEngine:
         shine = (255, 255, 255, 230)
 
         if style == "stem":
-            # A short clear tube standing up from a round base, with its cap.
-            draw.ellipse((vx - int(r * 0.8), vy - int(r * 0.4), vx + int(r * 0.8), vy + int(r * 0.6)),
-                         fill=clear, outline=rim, width=2)
-            draw.rounded_rectangle((vx - r // 3, vy - int(r * 1.5), vx + r // 3, vy),
-                                   radius=max(2, r // 4), fill=(225, 235, 245, 170), outline=rim, width=2)
-            draw.ellipse((vx - int(r * 0.45), vy - int(r * 1.8), vx + int(r * 0.45), vy - int(r * 1.3)),
-                         fill=(215, 225, 235, 200), outline=shine, width=2)
+            # Bolder than the plug: a thin tube vanished at 8 Turbo steps.
+            base_box, tube_box, cap_box = [b for _k, b in InflatoEngine._valve_shapes(valve_px, style, base.size)]
+            draw.ellipse(base_box, fill=(225, 235, 245, 170), outline=rim, width=3)
+            draw.rounded_rectangle(tube_box, radius=max(2, (tube_box[2] - tube_box[0]) // 2),
+                                   fill=(230, 238, 246, 205), outline=shine, width=3)
+            draw.ellipse(cap_box, fill=(205, 218, 232, 225), outline=shine, width=3)
         elif style == "boston":
-            # A wide flat ring with a screw cap in the middle.
-            R = int(r * 1.25)
-            draw.ellipse((vx - R, vy - R, vx + R, vy + R), fill=clear, outline=rim, width=3)
-            draw.ellipse((vx - int(R * 0.6), vy - int(R * 0.6), vx + int(R * 0.6), vy + int(R * 0.6)),
-                         fill=(215, 225, 235, 185), outline=shine, width=2)
+            ring_box, cap_box = [b for _k, b in InflatoEngine._valve_shapes(valve_px, style, base.size)]
+            draw.ellipse(ring_box, fill=(225, 235, 245, 165), outline=(150, 160, 172, 220), width=4)
+            draw.ellipse(cap_box, fill=(205, 218, 232, 215), outline=shine, width=3)
+            R = (cap_box[2] - cap_box[0]) // 2
             for k in range(6):  # grip ridges on the cap
                 a = k * math.pi / 3
-                draw.line((vx + math.cos(a) * R * 0.3, vy + math.sin(a) * R * 0.3,
-                           vx + math.cos(a) * R * 0.55, vy + math.sin(a) * R * 0.55),
-                          fill=(255, 255, 255, 160), width=2)
+                draw.line((vx + math.cos(a) * R * 0.45, vy + math.sin(a) * R * 0.45,
+                           vx + math.cos(a) * R * 0.9, vy + math.sin(a) * R * 0.9),
+                          fill=(150, 160, 172, 220), width=2)
         else:
             draw.ellipse((vx - r, vy - r, vx + r, vy + r), fill=clear, outline=rim, width=3)
             draw.arc(
@@ -814,6 +855,11 @@ class InflatoEngine:
             isolated_subject, subject_mask, params.inflation, valve_points, params.valve_style
         )
         edge_img = self._edge_map(isolated_subject, subject_mask)
+        # Without its outline in the edge map, the edge guide reads the valve's
+        # spot as plain body and erases it (seen at Shape Guide 1.0 and for the
+        # thinner designs).
+        for point in valve_points:
+            edge_img = self._draw_valve_edges(edge_img, point, params.valve_style)
 
         if lora_info is None:
             prompt, prompt_2, neg_prompt = build_prompts(params, family, None)

@@ -1,0 +1,76 @@
+# Maintainer: Gshoe2006 <https://github.com/Gshoe2006>
+#
+# Stable release package for the AUR (vinyl-morph-git builds the latest commit).
+#
+# PyTorch comes from the Arch repos: install the build for your GPU first
+# (python-pytorch-opt-rocm, python-pytorch-opt-cuda or python-pytorch-opt).
+# The few Python packages that are not in the repos (diffusers, accelerate,
+# peft, rembg, pymatting) go into a per-user venv the first time
+# `vinyl-morph` runs.
+#
+# To update for a release: set pkgver, reset pkgrel=1, then
+#   makepkg --printsrcinfo > .SRCINFO
+
+pkgname=vinyl-morph
+_appid=io.github.gshoe2006.VinylMorph
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="GTK4/Libadwaita app that morphs photos into glossy PVC pooltoys with local SDXL"
+arch=('any')
+url="https://github.com/Gshoe2006/Vinyl-Morph"
+license=('GPL-3.0-or-later')
+depends=(
+  'python'
+  'python-gobject'
+  'python-cairo'
+  'gtk4'
+  'libadwaita'
+  'python-pip'
+  # AI stack available in the repos
+  'python-pytorch'
+  'python-transformers'
+  'python-huggingface-hub'
+  'python-safetensors'
+  'python-pillow'
+  'python-numpy'
+  'python-psutil'
+  'python-yaml'
+  # rembg runtime dependencies (rembg itself is installed with --no-deps)
+  'python-onnxruntime'
+  'python-opencv'
+  'python-scipy'
+  'python-scikit-image'
+  'python-pooch'
+  'python-jsonschema'
+  'python-tqdm'
+  'python-numba'
+)
+makedepends=('git')
+optdepends=(
+  'python-pytorch-opt-rocm: AMD GPU acceleration (ROCm)'
+  'python-pytorch-opt-cuda: NVIDIA GPU acceleration (CUDA)'
+  'libnotify: desktop notifications during first-run setup'
+)
+conflicts=('vinyl-morph-git')
+# The release tag, pinned: a git source needs no checksum.
+source=("$pkgname::git+https://github.com/Gshoe2006/Vinyl-Morph.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+package() {
+  cd "$pkgname"
+
+  for module in app.py backend.py core.py upscale.py cli.py; do
+    install -Dm644 "$module" "$pkgdir/usr/share/$pkgname/$module"
+  done
+  install -Dm644 packaging/cachyos/requirements-pip.txt "$pkgdir/usr/share/$pkgname/requirements-pip.txt"
+
+  install -Dm755 packaging/cachyos/vinyl-morph.sh     "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "packaging/cachyos/$_appid.desktop"  "$pkgdir/usr/share/applications/$_appid.desktop"
+  install -Dm644 vinyl-morph.svg                      "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_appid.svg"
+  if [ -f "packaging/common/$_appid.metainfo.xml" ]; then  # from 0.1.2 on
+    install -Dm644 "packaging/common/$_appid.metainfo.xml" "$pkgdir/usr/share/metainfo/$_appid.metainfo.xml"
+  fi
+  install -Dm644 README.md                            "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 CHANGELOG.md                         "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
+  install -Dm644 LICENSE                              "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

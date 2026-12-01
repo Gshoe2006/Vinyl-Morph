@@ -94,6 +94,10 @@ def test_preferences_refuse_a_gpu_pytorch_cannot_run(monkeypatch, tmp_path):
     monkeypatch.setattr(vm, "list_devices", lambda: devices)
     monkeypatch.setattr(vm, "check_device",
                         lambda d: "invalid kernel file" if d == "cuda:1" else None)
+    # On a machine with real GPUs, earlier tests leave their checks cached, and
+    # a cached GPU needs no background check.
+    import backend
+    monkeypatch.setattr(backend, "_device_problems", {})
 
     def check(win, result):
         win.open_preferences()

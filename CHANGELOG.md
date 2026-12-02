@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Quick Preview and Variations pick the most toy-like result automatically: a small CLIP
+  model scores each one (shown in its tooltip) and the best is selected. The first time, it
+  downloads 0.6 GB.
+
+### Changed
+- Turbo works with pooltoy LoRAs (SDXL and SD 1.5) instead of falling back to Fast.
+- Quick Preview drafts render with Turbo.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

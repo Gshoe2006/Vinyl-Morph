@@ -3,9 +3,9 @@
 ## [Unreleased]
 
 ### Added
-- Quick Preview and Variations pick the most toy-like result automatically: a small CLIP
-  model scores each one (shown in its tooltip) and the best is selected. The first time, it
-  downloads 0.6 GB.
+- Quick Preview and Variations pick the most toy-like result automatically: CLIP ranks the
+  results (each thumbnail's tooltip shows its place) and the best is selected. The first time,
+  it downloads 1.7 GB.
 
 ### Changed
 - People look much more like toys: with Subject Type Person, or a Subject that names a person

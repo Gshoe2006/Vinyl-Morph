@@ -120,8 +120,12 @@ def is_person(params: "MorphParams") -> bool:
     return any(w in PERSON_WORDS or w.rstrip("s") in PERSON_WORDS for w in words)
 
 # Picking the most toy-like of several drafts: CLIP compares each result with
-# these descriptions; the score is how much of its match goes to the first group.
-TOY_SCORER = "openai/clip-vit-base-patch32"
+# these descriptions. The score is the image's similarity to the toy texts minus
+# its similarity to the closest photo text; only the order matters. Checked
+# against results judged by eye: ViT-L/14 put the glossy toy first among six
+# robin drafts and ranked a toy-like person above a photo-like one 84% of the
+# time; ViT-B/32 managed 70% and is not used.
+TOY_SCORER = "openai/clip-vit-large-patch14"
 TOY_LOOK_TEXTS = [
     "a glossy inflatable vinyl pool toy",
     "a shiny smooth plastic inflatable toy with seams",

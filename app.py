@@ -2313,15 +2313,21 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.var_strip.set_visible(False)
 
     def _label_variation_scores(self, scores: List[float], best: int):
+        # The scores only order the results, so the tooltips give each one's place.
+        order = sorted(range(len(scores)), key=lambda i: -scores[i])
+        places = {index: place for place, index in enumerate(order, start=1)}
+        ordinal = {1: "1st", 2: "2nd", 3: "3rd"}
         thumb = self.var_strip.get_first_child()
-        for index, score in enumerate(scores):
+        for index in range(len(scores)):
             if thumb is None:
                 break
             variation = self.variations[index]
             noun = "Draft" if variation.preview else "Variation"
-            picked = ", the most toy-like" if index == best else ""
+            place = ordinal.get(places[index], f"{places[index]}th")
+            picked = " (picked)" if index == best else ""
             thumb.set_tooltip_text(
-                f"{noun} {index + 1} (seed {variation.seed}): {score:.0%} toy-like{picked}"
+                f"{noun} {index + 1} (seed {variation.seed}): {place} of {len(scores)} "
+                f"for toy look{picked}"
             )
             thumb = thumb.get_next_sibling()
 

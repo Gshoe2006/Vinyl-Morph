@@ -35,7 +35,7 @@ def test_drafts_select_the_most_toy_like(monkeypatch, tmp_path):
     r = run_in_app(monkeypatch, tmp_path, check)
     assert r["selected"] == 2 and r["seed"] == 12
     assert "picked draft 3" in r["status"] and "most toy-like" in r["status"]
-    assert r["tooltip"] == "Draft 3 (seed 12): 90% toy-like, the most toy-like"
+    assert r["tooltip"] == "Draft 3 (seed 12): 1st of 4 for toy look (picked)"
 
 
 def test_without_scores_the_first_stays_selected(monkeypatch, tmp_path):

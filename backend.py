@@ -265,8 +265,9 @@ class InflatoEngine:
         return self._extract_subject_mask(image.convert("RGB"))
 
     def toy_scores(self, images: List[Image.Image]) -> List[float]:
-        """How toy-like each image looks, 0-1, from a small CLIP model on the CPU
-        (so it doesn't compete with SDXL for GPU memory)."""
+        """How toy-like each image looks compared with the others (higher is
+        more toy-like), from CLIP on the CPU so it doesn't compete with SDXL for
+        GPU memory. The values only mean something relative to each other."""
         from transformers import CLIPModel, CLIPProcessor
 
         if self._toy_scorer is None:
@@ -277,8 +278,11 @@ class InflatoEngine:
         inputs = processor(text=texts, images=[im.convert("RGB") for im in images],
                            return_tensors="pt", padding=True)
         with torch.no_grad():
-            probs = model(**inputs).logits_per_image.softmax(dim=-1)
-        return probs[:, :len(TOY_LOOK_TEXTS)].sum(dim=-1).tolist()
+            out = model(**inputs)
+        sims = out.logits_per_image / model.logit_scale.exp()  # cosine similarities
+        toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
+        photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
+        return (toy - photo).tolist()
 
     def _use_adapters(self, turbo: bool, lora_scale: float):
         """Turns the loaded LoRAs on or off for this render: the pooltoy LoRA

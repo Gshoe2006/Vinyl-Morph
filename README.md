@@ -7,7 +7,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.
 - **Valves your way:** The **Valve** menu picks the design (classic plug, tube stem, flat screw cap, or no valve), adds a **Second Valve**, and turns on **Manual Valve** to click where each one goes (a click moves the nearer valve). Off, valves are placed automatically.
 - **Turbo quality:** 8-step renders with the LCM LoRA, about 3× faster than Balanced, for quick results and seed hunting. It works with pooltoy LoRAs too, and Quick Preview drafts always use it.
-- **Picks the best draft:** after Quick Preview or several Variations, a small CLIP model scores how toy-like each result looks and selects the best one; each thumbnail's tooltip shows its score.
+- **Picks the best draft:** after Quick Preview or several Variations, CLIP ranks how toy-like each result looks and selects the best one; each thumbnail's tooltip shows its place.
 - **Shape Guide:** An edge ControlNet keeps faces, ears and hair in place. Lower the **Shape Guide** slider for a looser, more toy-like result, or raise it to keep more likeness.
 - **3 Vinyl Finishes + Color Picker:**
   - *Natural Colors (Opaque PVC)*

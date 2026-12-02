@@ -1,5 +1,7 @@
 """Device choice, low memory mode, output size and edge softness. Needs
 PyTorch and Pillow, so it is skipped without them (as in CI); no models load."""
+import types
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -56,6 +58,42 @@ def test_valve_outlines_go_into_the_edge_map():
         drawn = np.asarray(backend.InflatoEngine._draw_valve_edges(blank, (100, 120), style).convert("L"))
         assert (drawn > 0).sum() > 50, style
         assert drawn[:20].max() == 0  # only around the valve
+
+
+class FakeLoraPipe:
+    """Records what the engine asks of the pipeline's LoRA adapters."""
+
+    def __init__(self):
+        self.calls = []
+        self.scheduler = types.SimpleNamespace(config={"num_train_timesteps": 1000})
+
+    def enable_lora(self):
+        self.calls.append("enable")
+
+    def disable_lora(self):
+        self.calls.append("disable")
+
+    def set_adapters(self, names, adapter_weights):
+        self.calls.append(("set", list(names), list(adapter_weights)))
+
+
+def test_turbo_stacks_with_the_pooltoy_lora_and_restores_the_scheduler():
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    engine.pipe = FakeLoraPipe()
+    engine._loaded_lora, engine._turbo_loaded, engine._default_scheduler = "/x.safetensors", True, None
+    own = engine.pipe.scheduler
+
+    engine._use_adapters(True, 0.7)
+    assert engine.pipe.calls[-1] == ("set", ["user", "turbo"], [0.7, 1.0])
+    assert type(engine.pipe.scheduler).__name__ == "LCMScheduler"
+
+    engine._use_adapters(False, 0.7)  # back to Balanced: the LoRA alone, own scheduler
+    assert engine.pipe.calls[-1] == ("set", ["user"], [0.7])
+    assert engine.pipe.scheduler is own
+
+    engine._loaded_lora = None  # LoRA removed, Turbo still loaded but not wanted
+    engine._use_adapters(False, 0.7)
+    assert engine.pipe.calls[-1] == "disable"
 
 
 def test_device_list_starts_with_auto_and_cpu():

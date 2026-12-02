@@ -97,7 +97,7 @@ TURBO_GUIDANCE = 1.5
 SUBJECT_TYPES = {
     "small_animal": (0.45, 0.75),
     "pet": (0.55, 0.75),
-    "person": (0.60, 0.90),
+    "person": (0.75, 0.95),
 }
 SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
 
@@ -193,7 +193,9 @@ class MorphParams:
     subject_type: str = "custom"                  # a SUBJECT_TYPES key, or "custom"
 
 
-def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
+def morph_strength(
+    vinyl_strength: float, vinyl_style: str, has_lora: bool, person: bool = False
+) -> float:
     """img2img strength: how much of the photo SDXL repaints.
 
     Tested on the reference photo (seed 42): below about 0.7 the photo comes
@@ -206,6 +208,12 @@ def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> f
         # photo needs repainting: 0.68 kept the face and turned it glossy,
         # while 0.74 with the LoRA lost the face again.
         base -= 0.06
+    if person:
+        # People need more of the photo repainted to stop looking like a photo.
+        # With the edge guide and the doll wording, 0.85 kept the figure, the
+        # valve and (on 2 of 3 seeds) the hair; a robin at 0.85 lost its colours,
+        # so animals keep the 0.78 cap. Vinyl Strength 0.95 reaches 0.85.
+        return min(0.85, max(0.60, base + vinyl_strength * 0.24))
     return min(0.78, max(0.60, base + vinyl_strength * 0.16))
 
 

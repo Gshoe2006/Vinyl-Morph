@@ -30,6 +30,7 @@ from core import (  # noqa: F401
     EDGE_CONTROLNET,
     EDGE_GUIDANCE_END,
     edge_scale,
+    is_person,
     OUTPUT_SIZE_GENERATION,
     OUTPUT_SIZE_ORIGINAL,
     PREVIEW_SIDE,
@@ -904,7 +905,7 @@ class InflatoEngine:
             )
 
         strength = morph_strength(
-            params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora)
+            params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora), is_person(params)
         )
         cn_scale = controlnet_scale(params.inflation)
         total_steps = TURBO_STEPS if turbo else max(1, int(params.steps))

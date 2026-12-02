@@ -255,3 +255,12 @@ def test_people_get_the_doll_wording(subject, subject_type, expected):
     assert ("real fur" in negative) is not expected
     sd15, _none, _neg = core.build_prompts(p, core.FAMILY_SD15)
     assert (core.PERSON_FACE in sd15) is expected
+
+
+def test_people_may_repaint_more_of_the_photo_than_animals():
+    person = core.MorphParams(subject_type="person")
+    infl, vinyl = core.SUBJECT_TYPES["person"]
+    assert core.morph_strength(vinyl, "natural", False, person=True) == pytest.approx(0.848)
+    assert core.morph_strength(1.0, "natural", False, person=True) == 0.85  # capped
+    assert core.morph_strength(1.0, "natural", False) == 0.78  # animals keep the old cap
+    assert core.is_person(person)

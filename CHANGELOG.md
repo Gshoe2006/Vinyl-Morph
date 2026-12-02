@@ -10,7 +10,9 @@
 ### Changed
 - People look much more like toys: with Subject Type Person, or a Subject that names a person
   ("woman", "boy"...), the prompt describes an inflatable doll with a toy face and vinyl
-  clothes. Before, people stayed photo-like at every slider setting.
+  clothes, and Vinyl Strength can repaint more of the photo (up to 0.85 instead of 0.78).
+  Before, people stayed photo-like at every slider setting. The Person subject type is now
+  0.75/0.95 (was 0.60/0.90).
 - Turbo works with pooltoy LoRAs (SDXL and SD 1.5) instead of falling back to Fast.
 - Quick Preview drafts render with Turbo.
 - The tube stem valve renders as a clean white stem at Balanced; "clear" came out as a

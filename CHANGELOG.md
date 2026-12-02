@@ -8,8 +8,13 @@
   downloads 0.6 GB.
 
 ### Changed
+- People look much more like toys: with Subject Type Person, or a Subject that names a person
+  ("woman", "boy"...), the prompt describes an inflatable doll with a toy face and vinyl
+  clothes. Before, people stayed photo-like at every slider setting.
 - Turbo works with pooltoy LoRAs (SDXL and SD 1.5) instead of falling back to Fast.
 - Quick Preview drafts render with Turbo.
+- The tube stem valve renders as a clean white stem at Balanced; "clear" came out as a
+  rainbow-coloured blob.
 
 ## [0.2.0] - 2026-12-01
 

@@ -101,6 +101,24 @@ SUBJECT_TYPES = {
 }
 SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
 
+# People came out photo-like with the animal wording: the model keeps a real
+# face and real fabric. Describing an inflatable doll instead (toy face, clothes
+# painted on, puffy limbs) and keeping skin and fabric out turned the shirt and
+# trousers to glossy vinyl on every test seed.
+PERSON_WORDS = {"person", "man", "woman", "boy", "girl", "child", "kid", "baby", "lady",
+                "guy", "people", "human", "teenager", "toddler", "grandma", "grandpa"}
+PERSON_FACE = "same pose, simplified toy face with printed eyes"
+PERSON_BODY = "inflatable vinyl doll, smooth seamless vinyl clothes painted on, rounded puffy limbs"
+PERSON_NEGATIVE = "realistic skin, photo, fabric texture, wrinkles"
+
+
+def is_person(params: "MorphParams") -> bool:
+    """Whether to use the doll wording: Subject Type Person, or a Subject naming one."""
+    if params.subject_type == "person":
+        return True
+    words = re.findall(r"[a-z]+", params.subject.lower())
+    return any(w in PERSON_WORDS or w.rstrip("s") in PERSON_WORDS for w in words)
+
 # Picking the most toy-like of several drafts: CLIP compares each result with
 # these descriptions; the score is how much of its match goes to the first group.
 TOY_SCORER = "openai/clip-vit-base-patch32"
@@ -126,9 +144,11 @@ VALVE_STYLES = {
     "classic": ("Classic plug", "clear plastic air valve", "two clear plastic air valves",
                 "small clear plastic inflation valve with stopper plug",
                 "two small clear plastic inflation valves with stopper plugs"),
-    "stem": ("Tube stem", "clear tube air valve with cap", "two clear tube air valves with caps",
-             "tall clear plastic valve stem with a cap on a strap",
-             "two tall clear plastic valve stems with caps on straps"),
+    # "Clear" stems came out as rainbow-coloured blobs at Balanced; white rendered a
+    # clean stem with its cap.
+    "stem": ("Tube stem", "white plastic tube air valve with cap", "two white plastic tube air valves with caps",
+             "short white plastic valve stem with a white cap on a strap",
+             "two short white plastic valve stems with white caps on straps"),
     "boston": ("Flat screw cap", "flat round screw-cap valve", "two flat round screw-cap valves",
                "flat recessed boston valve with a round screw cap",
                "two flat recessed boston valves with round screw caps"),
@@ -170,6 +190,7 @@ class MorphParams:
     extra_valve: bool = False                     # a second valve
     valve2_xy: Tuple[float, float] = (0.32, 0.36)  # the second valve, when placed by hand
     turbo: bool = False                           # 8-step LCM render
+    subject_type: str = "custom"                  # a SUBJECT_TYPES key, or "custom"
 
 
 def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
@@ -252,6 +273,8 @@ def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = N
     take("shape_guide", "shape_guide", float)
     take("valve_style", "valve_style", lambda v: v if v in VALVE_STYLES else VALVE_STYLES[v])
     take("extra_valve", "extra_valve", bool)
+    take("subject_type", "subject_type",
+         lambda v: v if v in SUBJECT_TYPES or v == "custom" else SUBJECT_TYPES[v])
     return replace(params, **changes)
 
 
@@ -278,6 +301,7 @@ def params_to_settings(params: MorphParams) -> Dict[str, Any]:
         "shape_guide": params.shape_guide,
         "valve_style": params.valve_style,
         "extra_valve": params.extra_valve,
+        "subject_type": params.subject_type,
     }
 
 
@@ -568,6 +592,17 @@ def build_prompts(
         negative_prompt = negative_prompt.replace("lock symbol, ", "lock symbol, air valve, nozzle, ")
     if lora_tags and "faceless" in lora_tags:
         negative_prompt = negative_prompt.replace("faceless, ", "")
+    if is_person(p):
+        # An inflatable doll rather than a pool toy with a real face (see PERSON_FACE).
+        prompt = prompt.replace("same pose and face, printed cartoon eyes and nose", PERSON_FACE)
+        prompt = prompt.replace("same pose and face, printed cartoon eyes", PERSON_FACE)
+        if prompt_2 is not None:
+            # In place of the generic inflation words, to stay under 77 tokens.
+            prompt_2 = prompt_2.replace(inflation_desc, PERSON_BODY)
+        # Fur, and hair strands (which also pushed curly hair toward a hat), don't
+        # apply; the doll's own terms take their room under the 77-token limit.
+        negative_prompt = negative_prompt.replace(
+            "real fur, hair strands, skin texture, ", f"{PERSON_NEGATIVE}, ")
     return prompt, prompt_2, negative_prompt
 
 

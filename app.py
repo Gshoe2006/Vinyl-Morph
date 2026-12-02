@@ -2001,6 +2001,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             seed=seed,
             steps=TURBO_STEPS if quality == QUALITY_TURBO else QUALITY_STEPS[quality],
             turbo=quality == QUALITY_TURBO,
+            subject_type=SUBJECT_TYPE_KEYS[self.subject_type_dropdown.get_selected()],
             subject=self.subject_entry.get_text().strip(),
             detail_pass=self.detail_switch.get_active(),
         )

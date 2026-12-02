@@ -145,6 +145,7 @@ def params_from_args(args, base_settings: Optional[dict] = None):
     changes = {}
     if args.subject_type:
         changes["inflation"], changes["vinyl_strength"] = SUBJECT_TYPES[args.subject_type]
+        changes["subject_type"] = args.subject_type
     for arg, field_name in (
         ("puffiness", "inflation"), ("vinyl_strength", "vinyl_strength"), ("gloss", "gloss"),
         ("seams", "seam_prominence"), ("finish", "vinyl_style"), ("tint", "tint_rgb"),

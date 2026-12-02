@@ -239,3 +239,19 @@ def test_best_index_picks_the_highest_and_the_first_on_a_tie():
     assert core.best_index([0.2, 0.9, 0.4]) == 1
     assert core.best_index([0.5, 0.5]) == 0
     assert core.best_index([0.1]) == 0
+
+
+@pytest.mark.parametrize("subject,subject_type,expected", [
+    ("", "person", True), ("young woman", "custom", True), ("two kids", "custom", True),
+    ("corgi puppy", "custom", False), ("manatee", "custom", False), ("robin", "small_animal", False),
+])
+def test_people_get_the_doll_wording(subject, subject_type, expected):
+    p = core.MorphParams(subject=subject, subject_type=subject_type)
+    assert core.is_person(p) is expected
+    prompt, prompt_2, negative = core.build_prompts(p, core.FAMILY_SDXL)
+    assert (core.PERSON_FACE in prompt) is expected
+    assert (core.PERSON_BODY in prompt_2) is expected
+    assert ("realistic skin" in negative) is expected
+    assert ("real fur" in negative) is not expected
+    sd15, _none, _neg = core.build_prompts(p, core.FAMILY_SD15)
+    assert (core.PERSON_FACE in sd15) is expected

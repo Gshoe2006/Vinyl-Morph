@@ -1,7 +1,7 @@
 import gc
 import math
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
@@ -33,10 +33,11 @@ from core import (  # noqa: F401
     OUTPUT_SIZE_GENERATION,
     OUTPUT_SIZE_ORIGINAL,
     PREVIEW_SIDE,
-    PREVIEW_STEPS,
-    QUALITY_STEPS,
     TURBO_GUIDANCE,
-    TURBO_LORA,
+    TURBO_LORAS,
+    TOY_SCORER,
+    TOY_LOOK_TEXTS,
+    PHOTO_LOOK_TEXTS,
     TURBO_STEPS,
     controlnet_scale,
     depth_blur_radius,
@@ -141,10 +142,11 @@ class InflatoEngine:
         self.family: Optional[str] = None
         self._sd15_base_loaded: Optional[str] = None
         self._loaded_lora: Optional[str] = None
-        self._turbo_loaded = False  # the LCM LoRA and scheduler are active
-        self._default_scheduler = None
+        self._turbo_loaded = False  # the LCM LoRA is loaded as the "turbo" adapter
+        self._default_scheduler = None  # the pipeline's own scheduler, while LCM's is in use
         self._cache: Optional[CachedMorphLayers] = None
         self._upscaler: Optional[Upscaler] = None
+        self._toy_scorer = None  # (CLIP model, processor), loaded on first use
 
     @property
     def is_gpu(self) -> bool:
@@ -187,6 +189,7 @@ class InflatoEngine:
         self._sd15_base_loaded = None
         self._loaded_lora = None
         self._turbo_loaded = False
+        self._default_scheduler = None
         if self._upscaler is not None:
             self._upscaler.unload()
             self._upscaler = None
@@ -235,6 +238,7 @@ class InflatoEngine:
             self.pipe = None
             self._loaded_lora = None
             self._turbo_loaded = False
+            self._default_scheduler = None
             gc.collect()
             if self.is_gpu:
                 torch.cuda.empty_cache()
@@ -259,17 +263,44 @@ class InflatoEngine:
         self._ensure_rembg(status_cb or (lambda _msg: None))
         return self._extract_subject_mask(image.convert("RGB"))
 
-    def _set_turbo(self, on: bool):
-        """Loads the LCM LoRA and scheduler for Turbo, or removes them."""
-        if on:
+    def toy_scores(self, images: List[Image.Image]) -> List[float]:
+        """How toy-like each image looks, 0-1, from a small CLIP model on the CPU
+        (so it doesn't compete with SDXL for GPU memory)."""
+        from transformers import CLIPModel, CLIPProcessor
+
+        if self._toy_scorer is None:
+            self._toy_scorer = (CLIPModel.from_pretrained(TOY_SCORER).eval(),
+                                CLIPProcessor.from_pretrained(TOY_SCORER))
+        model, processor = self._toy_scorer
+        texts = TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS
+        inputs = processor(text=texts, images=[im.convert("RGB") for im in images],
+                           return_tensors="pt", padding=True)
+        with torch.no_grad():
+            probs = model(**inputs).logits_per_image.softmax(dim=-1)
+        return probs[:, :len(TOY_LOOK_TEXTS)].sum(dim=-1).tolist()
+
+    def _use_adapters(self, turbo: bool, lora_scale: float):
+        """Turns the loaded LoRAs on or off for this render: the pooltoy LoRA
+        ("user") at its strength and the LCM LoRA ("turbo"), with LCM's
+        scheduler while Turbo is on."""
+        names, weights = [], []
+        if self._loaded_lora:
+            names.append("user")
+            weights.append(lora_scale)
+        if turbo:
+            names.append("turbo")
+            weights.append(1.0)
+        if names:
+            self.pipe.enable_lora()
+            self.pipe.set_adapters(names, adapter_weights=weights)
+        elif self._turbo_loaded:
+            self.pipe.disable_lora()
+        if turbo and self._default_scheduler is None:
             self._default_scheduler = self.pipe.scheduler
-            self.pipe.load_lora_weights(TURBO_LORA, adapter_name="turbo")
             self.pipe.scheduler = LCMScheduler.from_config(self._default_scheduler.config)
-        else:
-            self.pipe.unload_lora_weights()
-            if self._default_scheduler is not None:
-                self.pipe.scheduler = self._default_scheduler
-        self._turbo_loaded = on
+        elif not turbo and self._default_scheduler is not None:
+            self.pipe.scheduler = self._default_scheduler
+            self._default_scheduler = None
 
     def _place_pipeline(self):
         """Moves the loaded pipeline onto the chosen device."""
@@ -785,28 +816,26 @@ class InflatoEngine:
         self.load_models(status_cb=status_cb, family=family, sd15_base=params.sd15_base)
         check_cancel()
 
-        # Turbo needs SDXL without a pooltoy LoRA; otherwise Fast quality stands in.
-        turbo = params.turbo and family == FAMILY_SDXL and not params.lora_path
-        if params.turbo and not turbo:
-            params = replace(params, turbo=False, steps=QUALITY_STEPS["fast"])
-            if status_cb:
-                status_cb("Turbo doesn't work with a LoRA; using Fast quality.")
-        if self._turbo_loaded and not turbo:
-            self._set_turbo(False)
+        # Quick Preview drafts always render with Turbo.
+        turbo = params.turbo or params.preview
 
+        # LoRAs are named adapters so the pooltoy LoRA and Turbo's LCM LoRA can
+        # be used together, each at its own strength.
         if params.lora_path != self._loaded_lora:
             if self._loaded_lora is not None:
-                self.pipe.unload_lora_weights()
+                self.pipe.delete_adapters("user")
                 self._loaded_lora = None
             if params.lora_path:
                 if status_cb:
                     status_cb("Loading custom LoRA weights...")
-                self.pipe.load_lora_weights(params.lora_path)
+                self.pipe.load_lora_weights(params.lora_path, adapter_name="user")
                 self._loaded_lora = params.lora_path
         if turbo and not self._turbo_loaded:
             if status_cb:
                 status_cb("Loading Turbo (LCM) weights...")
-            self._set_turbo(True)
+            self.pipe.load_lora_weights(TURBO_LORAS[family], adapter_name="turbo")
+            self._turbo_loaded = True
+        self._use_adapters(turbo, params.lora_scale)
 
         # SD 1.5 (and LoRAs for it) are trained around 512-768 px; SDXL at 1024.
         # Previews run smaller so several seeds can be compared quickly.
@@ -878,10 +907,7 @@ class InflatoEngine:
             params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora)
         )
         cn_scale = controlnet_scale(params.inflation)
-        if turbo:
-            total_steps = TURBO_STEPS
-        else:
-            total_steps = PREVIEW_STEPS if params.preview else max(1, int(params.steps))
+        total_steps = TURBO_STEPS if turbo else max(1, int(params.steps))
 
         generator = None
         if params.seed >= 0:
@@ -901,7 +927,6 @@ class InflatoEngine:
         if status_cb:
             status_cb("Synthesizing glossy PVC surface, seams & valve...")
 
-        cross_attn_kwargs = {"scale": params.lora_scale} if self._loaded_lora else None
 
         shared_kwargs = dict(
             prompt=prompt,
@@ -909,7 +934,6 @@ class InflatoEngine:
             controlnet_conditioning_scale=cn_scale,
             guidance_scale=TURBO_GUIDANCE if turbo else 8.0,
             num_inference_steps=total_steps,
-            cross_attention_kwargs=cross_attn_kwargs,
             callback_on_step_end=on_step_end,
         )
         if prompt_2 is not None:

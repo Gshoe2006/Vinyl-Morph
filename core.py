@@ -62,18 +62,21 @@ DEVICE_CPU = "cpu"
 OUTPUT_SIZE_ORIGINAL = "original"      # the result is scaled back to the photo's size
 OUTPUT_SIZE_GENERATION = "generation"  # the result keeps the size it was generated at
 
-# Quick previews: a small image and few steps, to compare seeds before a full render.
+# Quick previews: a small image rendered with Turbo, to compare seeds before a full render.
 PREVIEW_SIDE = {FAMILY_SDXL: 640, FAMILY_SD15: 512}
-PREVIEW_STEPS = 10
 
 QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
 
 # Turbo: the LCM LoRA for SDXL with its scheduler renders in 8 steps. On an
 # RX 7800 XT a morph took 11 s instead of 30 s (Balanced) with no visible loss:
 # glossier if anything. SDXL-Lightning was as fast but brought fur texture back
-# and lost the valve. Not combined with a pooltoy LoRA (Fast is used instead).
+# and lost the valve. It stacks with a pooltoy LoRA (two adapters), and SD 1.5
+# has its own LCM LoRA. Quick Preview drafts always use it.
 QUALITY_TURBO = "turbo"
-TURBO_LORA = "latent-consistency/lcm-lora-sdxl"
+TURBO_LORAS = {
+    FAMILY_SDXL: "latent-consistency/lcm-lora-sdxl",
+    FAMILY_SD15: "latent-consistency/lcm-lora-sdv1-5",
+}
 TURBO_STEPS = 8
 TURBO_GUIDANCE = 1.5
 
@@ -97,6 +100,25 @@ SUBJECT_TYPES = {
     "person": (0.60, 0.90),
 }
 SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
+
+# Picking the most toy-like of several drafts: CLIP compares each result with
+# these descriptions; the score is how much of its match goes to the first group.
+TOY_SCORER = "openai/clip-vit-base-patch32"
+TOY_LOOK_TEXTS = [
+    "a glossy inflatable vinyl pool toy",
+    "a shiny smooth plastic inflatable toy with seams",
+]
+PHOTO_LOOK_TEXTS = [
+    "a photo of a real animal",
+    "a photo of a real person",
+    "a realistic photo with natural fur, feathers, skin or fabric",
+]
+
+
+def best_index(scores: List[float]) -> int:
+    """Index of the highest score; the first one on a tie."""
+    return max(range(len(scores)), key=lambda i: (scores[i], -i))
+
 
 # Air valve designs: (label, prompt words for one valve, for two, detail for
 # SDXL's second prompt with one valve, with two).
@@ -147,7 +169,7 @@ class MorphParams:
     valve_style: str = "classic"                  # a VALVE_STYLES key
     extra_valve: bool = False                     # a second valve
     valve2_xy: Tuple[float, float] = (0.32, 0.36)  # the second valve, when placed by hand
-    turbo: bool = False                           # 8-step LCM render (SDXL without a LoRA)
+    turbo: bool = False                           # 8-step LCM render
 
 
 def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:

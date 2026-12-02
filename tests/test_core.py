@@ -233,3 +233,9 @@ def test_turbo_quality_round_trips_and_is_its_own_choice():
     assert not fast.turbo and fast.steps == core.QUALITY_STEPS["fast"]
     # A plain 8-step render (CLI --steps 8) is not Turbo: it saves as the nearest quality.
     assert core.params_to_settings(core.MorphParams(steps=8))["quality"] == "fast"
+
+
+def test_best_index_picks_the_highest_and_the_first_on_a_tie():
+    assert core.best_index([0.2, 0.9, 0.4]) == 1
+    assert core.best_index([0.5, 0.5]) == 0
+    assert core.best_index([0.1]) == 0

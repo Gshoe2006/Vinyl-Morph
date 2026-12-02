@@ -89,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen = p.add_argument_group("generation")
     gen.add_argument("--seed", type=int, help="-1 for random")
     gen.add_argument("--quality", choices=["turbo"] + list(QUALITY_STEPS),
-                     help="turbo renders in 8 steps (about 3x faster; not with a LoRA)")
+                     help="turbo renders in 8 steps, about 3x faster")
     gen.add_argument("--steps", type=int, help="override the step count")
     gen.add_argument("--preview", action="store_true", help="small, fast draft")
     gen.add_argument("--lora", help="pooltoy LoRA .safetensors")

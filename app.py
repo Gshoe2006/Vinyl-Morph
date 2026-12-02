@@ -43,6 +43,7 @@ from core import (
     SUBJECT_TYPES,
     VALVE_STYLES,
     __version__,
+    best_index,
 )
 
 
@@ -1023,7 +1024,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.quality_dropdown.set_selected(QUALITY_KEYS.index("balanced"))
         self.quality_dropdown.set_tooltip_text(
             "Fewer steps finish sooner; more steps add detail. Turbo is about 3x faster "
-            "than Balanced (not with a LoRA)"
+            "than Balanced"
         )
         quality_box.append(quality_lbl)
         quality_box.append(self.quality_dropdown)
@@ -2140,6 +2141,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self, src_img: Image.Image, params_list: List[MorphParams], cancel_event: threading.Event
     ):
         count = len(params_list)
+        images = []
         for idx, params in enumerate(params_list):
             noun = "Draft" if params.preview else "Variation"
             prefix = f"{noun} {idx + 1}/{count}: " if count > 1 else ""
@@ -2172,9 +2174,17 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 GLib.idle_add(self._on_morph_complete, params_list, str(exc))
                 return
             cache = self.engine.get_cache()
+            images.append(out_img)
             variation = Variation(out_img, cache, params.seed, preview=params.preview)
             GLib.idle_add(self._on_variation_done, variation, params, count)
-        GLib.idle_add(self._on_morph_complete, params_list, None)
+        scores = None
+        if count > 1 and not cancel_event.is_set():
+            GLib.idle_add(self.status_label.set_label, "Picking the most toy-like result...")
+            try:
+                scores = self.engine.toy_scores(images)
+            except Exception:
+                scores = None  # picking is a convenience; the results stand without it
+        GLib.idle_add(self._on_morph_complete, params_list, None, scores)
 
     def _on_variation_done(self, variation: Variation, params: MorphParams, count: int):
         if variation.made_with is None:
@@ -2301,8 +2311,30 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             child = nxt
         self.var_strip.set_visible(False)
 
-    def _on_morph_complete(self, params_list: List[MorphParams], err: Optional[str]):
+    def _label_variation_scores(self, scores: List[float], best: int):
+        thumb = self.var_strip.get_first_child()
+        for index, score in enumerate(scores):
+            if thumb is None:
+                break
+            variation = self.variations[index]
+            noun = "Draft" if variation.preview else "Variation"
+            picked = ", the most toy-like" if index == best else ""
+            thumb.set_tooltip_text(
+                f"{noun} {index + 1} (seed {variation.seed}): {score:.0%} toy-like{picked}"
+            )
+            thumb = thumb.get_next_sibling()
+
+    def _on_morph_complete(
+        self, params_list: List[MorphParams], err: Optional[str],
+        scores: Optional[List[float]] = None,
+    ):
         self._leave_busy()
+        best = None
+        if scores and len(scores) == len(self.variations):
+            # Show the most toy-like result instead of the first one.
+            best = best_index(scores)
+            self.selected_variation = best
+            self._label_variation_scores(scores, best)
         if self.variations and 0 <= self.selected_variation < len(self.variations):
             # Now that no morph is running, point background switching at the
             # variation on screen.
@@ -2324,10 +2356,21 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             return
 
         self.progress.set_fraction(1.0)
-        if params_list[0].preview:
+        if params_list[0].preview and best is not None:
+            self.status_label.set_label(
+                f"Made {done} drafts and picked draft {best + 1} (seed "
+                f"{self.variations[best].seed}), the most toy-like. Click another to compare, "
+                "then click Morph! to render it at full quality."
+            )
+        elif params_list[0].preview:
             self.status_label.set_label(
                 f"Made {done} drafts. Click one below the result, then click Morph! "
                 "to render it at full quality."
+            )
+        elif len(params_list) > 1 and best is not None:
+            self.status_label.set_label(
+                f"Made {done} variations and picked variation {best + 1}, the most toy-like. "
+                "Click another to compare, then click 'Export PNG'."
             )
         elif len(params_list) > 1:
             self.status_label.set_label(

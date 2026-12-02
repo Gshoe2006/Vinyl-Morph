@@ -431,6 +431,20 @@ class InflatoEngine:
         return expanded.filter(ImageFilter.GaussianBlur(radius=4.0))
 
     @staticmethod
+    def _guard_alpha(morphed_alpha: Image.Image, subject_mask: Image.Image) -> Image.Image:
+        """rembg on the finished toy sometimes misses pale vinyl against the grey
+        backdrop (a corgi draft kept only its head). When it covers less than
+        70% of the subject, the subject's own outline is added back: the morph
+        keeps the subject's shape, so that outline is a safe minimum."""
+        found = np.asarray(morphed_alpha.convert("L")) > 128
+        subject = np.asarray(subject_mask.convert("L").resize(morphed_alpha.size)) > 128
+        if subject.sum() and (found & subject).sum() < 0.7 * subject.sum():
+            return ImageChops.lighter(
+                morphed_alpha.convert("L"), subject_mask.convert("L").resize(morphed_alpha.size)
+            )
+        return morphed_alpha
+
+    @staticmethod
     def _find_auto_valve_point(mask: Image.Image) -> Tuple[int, int]:
         arr = np.array(mask) > 128
         ys, xs = np.where(arr)
@@ -969,7 +983,9 @@ class InflatoEngine:
         if params.isolate_subject and subject_mask is not None:
             if status_cb:
                 status_cb("Extracting morphed pooltoy alpha & caching layers...")
-            morphed_alpha = self._extract_subject_mask(morphed_studio)
+            morphed_alpha = self._guard_alpha(
+                self._extract_subject_mask(morphed_studio), subject_mask
+            )
             allowed_region = self._dilate_mask(subject_mask, params.inflation)
             # The edge is softened when compositing (edge_softness), so it can
             # change afterwards without another morph.

@@ -96,6 +96,18 @@ def test_turbo_stacks_with_the_pooltoy_lora_and_restores_the_scheduler():
     assert engine.pipe.calls[-1] == "disable"
 
 
+def test_a_mask_that_misses_most_of_the_toy_falls_back_to_the_subject():
+    subject = Image.new("L", (100, 100), 0)
+    subject.paste(255, (20, 10, 80, 90))
+    head_only = Image.new("L", (100, 100), 0)
+    head_only.paste(255, (20, 10, 80, 30))   # rembg found the head only
+    fixed = backend.InflatoEngine._guard_alpha(head_only, subject)
+    assert fixed.getpixel((50, 70)) == 255   # the body is back
+    good = Image.new("L", (100, 100), 0)
+    good.paste(255, (15, 5, 85, 95))          # a puffier toy, found whole
+    assert backend.InflatoEngine._guard_alpha(good, subject) is good
+
+
 def test_device_list_starts_with_auto_and_cpu():
     keys = [k for k, _ in backend.list_devices()]
     assert keys[:2] == [backend.DEVICE_AUTO, backend.DEVICE_CPU]

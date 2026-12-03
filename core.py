@@ -10,7 +10,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 APP_ID = "io.github.gshoe2006.VinylMorph"
 APP_WEBSITE = "https://github.com/Gshoe2006/Vinyl-Morph"
 
@@ -62,18 +62,21 @@ DEVICE_CPU = "cpu"
 OUTPUT_SIZE_ORIGINAL = "original"      # the result is scaled back to the photo's size
 OUTPUT_SIZE_GENERATION = "generation"  # the result keeps the size it was generated at
 
-# Quick previews: a small image and few steps, to compare seeds before a full render.
+# Quick previews: a small image rendered with Turbo, to compare seeds before a full render.
 PREVIEW_SIDE = {FAMILY_SDXL: 640, FAMILY_SD15: 512}
-PREVIEW_STEPS = 10
 
 QUALITY_STEPS = {"fast": 15, "balanced": 30, "best": 45}
 
 # Turbo: the LCM LoRA for SDXL with its scheduler renders in 8 steps. On an
 # RX 7800 XT a morph took 11 s instead of 30 s (Balanced) with no visible loss:
 # glossier if anything. SDXL-Lightning was as fast but brought fur texture back
-# and lost the valve. Not combined with a pooltoy LoRA (Fast is used instead).
+# and lost the valve. It stacks with a pooltoy LoRA (two adapters), and SD 1.5
+# has its own LCM LoRA. Quick Preview drafts always use it.
 QUALITY_TURBO = "turbo"
-TURBO_LORA = "latent-consistency/lcm-lora-sdxl"
+TURBO_LORAS = {
+    FAMILY_SDXL: "latent-consistency/lcm-lora-sdxl",
+    FAMILY_SD15: "latent-consistency/lcm-lora-sdv1-5",
+}
 TURBO_STEPS = 8
 TURBO_GUIDANCE = 1.5
 
@@ -94,9 +97,70 @@ TURBO_GUIDANCE = 1.5
 SUBJECT_TYPES = {
     "small_animal": (0.45, 0.75),
     "pet": (0.55, 0.75),
-    "person": (0.60, 0.90),
+    "person": (0.75, 0.95),
 }
 SUBJECT_TYPE_LABELS = {"small_animal": "Small animal", "pet": "Pet", "person": "Person"}
+
+# People came out photo-like with the animal wording: the model keeps a real
+# face and real fabric. Describing an inflatable doll instead (toy face, clothes
+# painted on, puffy limbs) and keeping skin and fabric out turned the shirt and
+# trousers to glossy vinyl on every test seed.
+PERSON_WORDS = {"person", "man", "woman", "boy", "girl", "child", "kid", "baby", "lady",
+                "guy", "people", "human", "teenager", "toddler", "grandma", "grandpa"}
+PERSON_FACE = "same pose, simplified toy face with printed eyes"
+PERSON_BODY = "inflatable vinyl doll, smooth seamless vinyl clothes painted on, rounded puffy limbs"
+PERSON_NEGATIVE = "realistic skin, photo, fabric texture, wrinkles"
+
+
+def parse_trigger_words(text: str) -> List[str]:
+    """Trigger words typed for a LoRA ("pooltoy, inflatable") as a clean list."""
+    words: List[str] = []
+    for part in (text or "").split(","):
+        word = " ".join(part.split())
+        if word and word.lower() not in (w.lower() for w in words):
+            words.append(word)
+    return words
+
+
+def is_person(params: "MorphParams") -> bool:
+    """Whether to use the doll wording: Subject Type Person, or a Subject naming one."""
+    if params.subject_type == "person":
+        return True
+    words = re.findall(r"[a-z]+", params.subject.lower())
+    return any(w in PERSON_WORDS or w.rstrip("s") in PERSON_WORDS for w in words)
+
+# Picking the most toy-like of several drafts: CLIP compares each result with
+# these descriptions. The score is the image's similarity to the toy texts minus
+# its similarity to the closest photo text; only the order matters. Checked
+# against results judged by eye: ViT-L/14 put the glossy toy first among six
+# robin drafts and ranked a toy-like person above a photo-like one 84% of the
+# time; ViT-B/32 managed 70% and is not used.
+TOY_SCORER = "openai/clip-vit-large-patch14"
+TOY_LOOK_TEXTS = [
+    "a glossy inflatable vinyl pool toy",
+    "a shiny smooth plastic inflatable toy with seams",
+]
+PHOTO_LOOK_TEXTS = [
+    "a photo of a real animal",
+    "a photo of a real person",
+    "a realistic photo with natural fur, feathers, skin or fabric",
+]
+
+
+# For people whose photo shows their hair, results whose top part reads as
+# hair rather than a hat or cap rank higher: curly hair often became a cap, and
+# the toy-look score alone can't tell. Checked on eight Turbo drafts of a curly-
+# haired man: only the one that kept its hair scored positive; a boy in a knit
+# hat reads as "hat" in the photo, so his hat isn't penalised.
+HAIR_TEXTS = ["a person with their hair showing", "a person wearing a hat or cap"]
+HAIR_WEIGHT = 1.0
+HEAD_FRACTION = 0.35  # the top of the frame, where a standing or seated person's head is
+
+
+def best_index(scores: List[float]) -> int:
+    """Index of the highest score; the first one on a tie."""
+    return max(range(len(scores)), key=lambda i: (scores[i], -i))
+
 
 # Air valve designs: (label, prompt words for one valve, for two, detail for
 # SDXL's second prompt with one valve, with two).
@@ -104,9 +168,11 @@ VALVE_STYLES = {
     "classic": ("Classic plug", "clear plastic air valve", "two clear plastic air valves",
                 "small clear plastic inflation valve with stopper plug",
                 "two small clear plastic inflation valves with stopper plugs"),
-    "stem": ("Tube stem", "clear tube air valve with cap", "two clear tube air valves with caps",
-             "tall clear plastic valve stem with a cap on a strap",
-             "two tall clear plastic valve stems with caps on straps"),
+    # "Clear" stems came out as rainbow-coloured blobs at Balanced; white rendered a
+    # clean stem with its cap.
+    "stem": ("Tube stem", "white plastic tube air valve with cap", "two white plastic tube air valves with caps",
+             "short white plastic valve stem with a white cap on a strap",
+             "two short white plastic valve stems with white caps on straps"),
     "boston": ("Flat screw cap", "flat round screw-cap valve", "two flat round screw-cap valves",
                "flat recessed boston valve with a round screw cap",
                "two flat recessed boston valves with round screw caps"),
@@ -147,10 +213,14 @@ class MorphParams:
     valve_style: str = "classic"                  # a VALVE_STYLES key
     extra_valve: bool = False                     # a second valve
     valve2_xy: Tuple[float, float] = (0.32, 0.36)  # the second valve, when placed by hand
-    turbo: bool = False                           # 8-step LCM render (SDXL without a LoRA)
+    turbo: bool = False                           # 8-step LCM render
+    subject_type: str = "custom"                  # a SUBJECT_TYPES key, or "custom"
+    lora_trigger: str = ""                        # extra trigger words for the LoRA, comma-separated
 
 
-def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> float:
+def morph_strength(
+    vinyl_strength: float, vinyl_style: str, has_lora: bool, person: bool = False
+) -> float:
     """img2img strength: how much of the photo SDXL repaints.
 
     Tested on the reference photo (seed 42): below about 0.7 the photo comes
@@ -163,6 +233,12 @@ def morph_strength(vinyl_strength: float, vinyl_style: str, has_lora: bool) -> f
         # photo needs repainting: 0.68 kept the face and turned it glossy,
         # while 0.74 with the LoRA lost the face again.
         base -= 0.06
+    if person:
+        # People need more of the photo repainted to stop looking like a photo.
+        # With the edge guide and the doll wording, 0.85 kept the figure, the
+        # valve and (on 2 of 3 seeds) the hair; a robin at 0.85 lost its colours,
+        # so animals keep the 0.78 cap. Vinyl Strength 0.95 reaches 0.85.
+        return min(0.85, max(0.60, base + vinyl_strength * 0.24))
     return min(0.78, max(0.60, base + vinyl_strength * 0.16))
 
 
@@ -230,6 +306,9 @@ def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = N
     take("shape_guide", "shape_guide", float)
     take("valve_style", "valve_style", lambda v: v if v in VALVE_STYLES else VALVE_STYLES[v])
     take("extra_valve", "extra_valve", bool)
+    take("lora_trigger", "lora_trigger", str)
+    take("subject_type", "subject_type",
+         lambda v: v if v in SUBJECT_TYPES or v == "custom" else SUBJECT_TYPES[v])
     return replace(params, **changes)
 
 
@@ -256,6 +335,8 @@ def params_to_settings(params: MorphParams) -> Dict[str, Any]:
         "shape_guide": params.shape_guide,
         "valve_style": params.valve_style,
         "extra_valve": params.extra_valve,
+        "subject_type": params.subject_type,
+        "lora_trigger": params.lora_trigger,
     }
 
 
@@ -546,6 +627,23 @@ def build_prompts(
         negative_prompt = negative_prompt.replace("lock symbol, ", "lock symbol, air valve, nozzle, ")
     if lora_tags and "faceless" in lora_tags:
         negative_prompt = negative_prompt.replace("faceless, ", "")
+    if is_person(p):
+        # An inflatable doll rather than a pool toy with a real face (see PERSON_FACE).
+        prompt = prompt.replace("same pose and face, printed cartoon eyes and nose", PERSON_FACE)
+        prompt = prompt.replace("same pose and face, printed cartoon eyes", PERSON_FACE)
+        if prompt_2 is not None:
+            # In place of the generic inflation words, to stay under 77 tokens.
+            prompt_2 = prompt_2.replace(inflation_desc, PERSON_BODY)
+        # Fur, and hair strands (which also pushed curly hair toward a hat), don't
+        # apply; the doll's own terms take their room under the 77-token limit.
+        negative_prompt = negative_prompt.replace(
+            "real fur, hair strands, skin texture, ", f"{PERSON_NEGATIVE}, ")
+        if p.vinyl_style not in ("glitter", "beachball"):  # those are meant to be sparkly or striped
+            # Lace, knits and prints came out as rainbow confetti; this kept a bride's lace
+            # dress white and glossy. Pool-toy handlebars and safety labels don't
+            # apply to people, and dropping them keeps this under 77 tokens.
+            negative_prompt = negative_prompt.replace(
+                "handlebars, safety label, ", "rainbow speckles, confetti, ")
     return prompt, prompt_2, negative_prompt
 
 

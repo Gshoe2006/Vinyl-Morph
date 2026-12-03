@@ -1,7 +1,7 @@
 import gc
 import math
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
 
 import numpy as np
@@ -30,13 +30,19 @@ from core import (  # noqa: F401
     EDGE_CONTROLNET,
     EDGE_GUIDANCE_END,
     edge_scale,
+    is_person,
+    parse_trigger_words,
     OUTPUT_SIZE_GENERATION,
     OUTPUT_SIZE_ORIGINAL,
     PREVIEW_SIDE,
-    PREVIEW_STEPS,
-    QUALITY_STEPS,
     TURBO_GUIDANCE,
-    TURBO_LORA,
+    TURBO_LORAS,
+    TOY_SCORER,
+    HAIR_TEXTS,
+    HAIR_WEIGHT,
+    HEAD_FRACTION,
+    TOY_LOOK_TEXTS,
+    PHOTO_LOOK_TEXTS,
     TURBO_STEPS,
     controlnet_scale,
     depth_blur_radius,
@@ -56,6 +62,11 @@ from core import (  # noqa: F401
     fit_prompts,
     inspect_lora,
 )
+
+
+
+
+STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
 
 
 @dataclass
@@ -141,10 +152,11 @@ class InflatoEngine:
         self.family: Optional[str] = None
         self._sd15_base_loaded: Optional[str] = None
         self._loaded_lora: Optional[str] = None
-        self._turbo_loaded = False  # the LCM LoRA and scheduler are active
-        self._default_scheduler = None
+        self._turbo_loaded = False  # the LCM LoRA is loaded as the "turbo" adapter
+        self._default_scheduler = None  # the pipeline's own scheduler, while LCM's is in use
         self._cache: Optional[CachedMorphLayers] = None
         self._upscaler: Optional[Upscaler] = None
+        self._toy_scorer = None  # (CLIP model, processor), loaded on first use
 
     @property
     def is_gpu(self) -> bool:
@@ -187,6 +199,7 @@ class InflatoEngine:
         self._sd15_base_loaded = None
         self._loaded_lora = None
         self._turbo_loaded = False
+        self._default_scheduler = None
         if self._upscaler is not None:
             self._upscaler.unload()
             self._upscaler = None
@@ -235,6 +248,7 @@ class InflatoEngine:
             self.pipe = None
             self._loaded_lora = None
             self._turbo_loaded = False
+            self._default_scheduler = None
             gc.collect()
             if self.is_gpu:
                 torch.cuda.empty_cache()
@@ -259,17 +273,65 @@ class InflatoEngine:
         self._ensure_rembg(status_cb or (lambda _msg: None))
         return self._extract_subject_mask(image.convert("RGB"))
 
-    def _set_turbo(self, on: bool):
-        """Loads the LCM LoRA and scheduler for Turbo, or removes them."""
-        if on:
+    def _clip_sims(self, images: List[Image.Image], texts: List[str]):
+        """Cosine similarities (images x texts) from CLIP on the CPU, so scoring
+        doesn't compete with SDXL for GPU memory."""
+        from transformers import CLIPModel, CLIPProcessor
+
+        if self._toy_scorer is None:
+            self._toy_scorer = (CLIPModel.from_pretrained(TOY_SCORER).eval(),
+                                CLIPProcessor.from_pretrained(TOY_SCORER))
+        model, processor = self._toy_scorer
+        inputs = processor(text=texts, images=[im.convert("RGB") for im in images],
+                           return_tensors="pt", padding=True)
+        with torch.no_grad():
+            out = model(**inputs)
+        return out.logits_per_image / model.logit_scale.exp()
+
+    def toy_scores(
+        self, images: List[Image.Image], source: Optional[Image.Image] = None,
+        keep_hair: bool = False,
+    ) -> List[float]:
+        """How good each result is compared with the others (higher is better):
+        how toy-like it looks and, with keep_hair, whether a person whose photo
+        shows their hair kept it. The values only mean something relative to
+        each other."""
+        sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
+        toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
+        photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
+        scores = (toy - photo).tolist()
+        if keep_hair and source is not None:
+            def head(im: Image.Image) -> Image.Image:
+                return im.crop((0, 0, im.width, max(1, int(im.height * HEAD_FRACTION))))
+
+            heads = self._clip_sims([head(source)] + [head(im) for im in images], HAIR_TEXTS)
+            hair = (heads[:, 0] - heads[:, 1]).tolist()
+            if hair[0] > 0:  # the photo shows hair, not a hat
+                scores = [s + HAIR_WEIGHT * h for s, h in zip(scores, hair[1:])]
+        return scores
+
+    def _use_adapters(self, turbo: bool, lora_scale: float):
+        """Turns the loaded LoRAs on or off for this render: the pooltoy LoRA
+        ("user") at its strength and the LCM LoRA ("turbo"), with LCM's
+        scheduler while Turbo is on."""
+        names, weights = [], []
+        if self._loaded_lora:
+            names.append("user")
+            weights.append(lora_scale)
+        if turbo:
+            names.append("turbo")
+            weights.append(1.0)
+        if names:
+            self.pipe.enable_lora()
+            self.pipe.set_adapters(names, adapter_weights=weights)
+        elif self._turbo_loaded:
+            self.pipe.disable_lora()
+        if turbo and self._default_scheduler is None:
             self._default_scheduler = self.pipe.scheduler
-            self.pipe.load_lora_weights(TURBO_LORA, adapter_name="turbo")
             self.pipe.scheduler = LCMScheduler.from_config(self._default_scheduler.config)
-        else:
-            self.pipe.unload_lora_weights()
-            if self._default_scheduler is not None:
-                self.pipe.scheduler = self._default_scheduler
-        self._turbo_loaded = on
+        elif not turbo and self._default_scheduler is not None:
+            self.pipe.scheduler = self._default_scheduler
+            self._default_scheduler = None
 
     def _place_pipeline(self):
         """Moves the loaded pipeline onto the chosen device."""
@@ -393,6 +455,25 @@ class InflatoEngine:
         kernel_size = radius * 2 + 1
         expanded = mask.filter(ImageFilter.MaxFilter(size=kernel_size))
         return expanded.filter(ImageFilter.GaussianBlur(radius=4.0))
+
+    @staticmethod
+    def _guard_alpha(
+        morphed_alpha: Image.Image, subject_mask: Image.Image, morphed: Image.Image
+    ) -> Image.Image:
+        """rembg on the finished toy sometimes misses pale vinyl against the grey
+        backdrop (a corgi draft kept only its head; a bride's skirt came out in
+        ragged pieces). The morph keeps the subject's shape, so the subject's own
+        outline, shrunk slightly, is added back wherever the toy was painted.
+        Where the render left plain backdrop inside the outline (a grey patch by a
+        cat's shoulder), it stays out."""
+        size = morphed_alpha.size
+        k = max(3, min(size) // 80) | 1  # an odd filter size, ~1% of the image
+        core_region = np.asarray(
+            subject_mask.convert("L").resize(size).filter(ImageFilter.MinFilter(k))) > 128
+        rgb = np.asarray(morphed.convert("RGB").resize(size), dtype=np.int16)
+        painted = np.abs(rgb - np.array(STUDIO_BG, dtype=np.int16)).sum(axis=2) > 36
+        add = Image.fromarray((core_region & painted).astype(np.uint8) * 255)
+        return ImageChops.lighter(morphed_alpha.convert("L"), add)
 
     @staticmethod
     def _find_auto_valve_point(mask: Image.Image) -> Tuple[int, int]:
@@ -785,32 +866,33 @@ class InflatoEngine:
         self.load_models(status_cb=status_cb, family=family, sd15_base=params.sd15_base)
         check_cancel()
 
-        # Turbo needs SDXL without a pooltoy LoRA; otherwise Fast quality stands in.
-        turbo = params.turbo and family == FAMILY_SDXL and not params.lora_path
-        if params.turbo and not turbo:
-            params = replace(params, turbo=False, steps=QUALITY_STEPS["fast"])
-            if status_cb:
-                status_cb("Turbo doesn't work with a LoRA; using Fast quality.")
-        if self._turbo_loaded and not turbo:
-            self._set_turbo(False)
+        # Quick Preview drafts always render with Turbo.
+        turbo = params.turbo or params.preview
 
+        # LoRAs are named adapters so the pooltoy LoRA and Turbo's LCM LoRA can
+        # be used together, each at its own strength.
         if params.lora_path != self._loaded_lora:
             if self._loaded_lora is not None:
-                self.pipe.unload_lora_weights()
+                self.pipe.delete_adapters("user")
                 self._loaded_lora = None
             if params.lora_path:
                 if status_cb:
                     status_cb("Loading custom LoRA weights...")
-                self.pipe.load_lora_weights(params.lora_path)
+                self.pipe.load_lora_weights(params.lora_path, adapter_name="user")
                 self._loaded_lora = params.lora_path
         if turbo and not self._turbo_loaded:
             if status_cb:
                 status_cb("Loading Turbo (LCM) weights...")
-            self._set_turbo(True)
+            self.pipe.load_lora_weights(TURBO_LORAS[family], adapter_name="turbo")
+            self._turbo_loaded = True
+        self._use_adapters(turbo, params.lora_scale)
 
         # SD 1.5 (and LoRAs for it) are trained around 512-768 px; SDXL at 1024.
         # Previews run smaller so several seeds can be compared quickly.
-        if params.preview:
+        if params.preview and not is_person(params):
+            # People get full-size drafts: at the 640 px preview size a curly-haired
+            # man's head is tiny and 8 of 8 drafts turned the hair into a cap; at
+            # full size Turbo kept it on 3 of 4. Drafts take ~11 s instead of ~5 s.
             side = PREVIEW_SIDE[family]
         else:
             side = 768 if family == FAMILY_SD15 else 1024
@@ -818,7 +900,7 @@ class InflatoEngine:
         work_img = source_img.convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
 
         subject_mask: Optional[Image.Image] = None
-        studio_bg = Image.new("RGB", (target_w, target_h), (38, 40, 44))
+        studio_bg = Image.new("RGB", (target_w, target_h), STUDIO_BG)
 
         if params.isolate_subject and params.subject_mask is not None:
             # A mask the user painted replaces rembg's.
@@ -866,22 +948,24 @@ class InflatoEngine:
         if lora_info is None:
             prompt, prompt_2, neg_prompt = build_prompts(params, family, None)
         else:
+            # Trigger words the file declares, plus any typed for it (many LoRAs
+            # don't store theirs, and without it the LoRA barely shows).
+            typed = [w for w in parse_trigger_words(params.lora_trigger)
+                     if w.lower() not in (t.lower() for t in lora_info.trigger)]
+            triggers = lora_info.trigger + typed
             chosen = lora_info.tags[len(lora_info.trigger):] if params.lora_tags is None \
-                else [t for t in params.lora_tags if t not in lora_info.trigger]
+                else [t for t in params.lora_tags if t not in triggers]
             tokenizer = getattr(self.pipe, "tokenizer", None)
             prompt, prompt_2, neg_prompt = fit_prompts(
-                params, family, lora_info.trigger + chosen, keep=len(lora_info.trigger),
+                params, family, triggers + chosen, keep=len(triggers),
                 count_tokens=(lambda text: len(tokenizer(text).input_ids)) if tokenizer else None,
             )
 
         strength = morph_strength(
-            params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora)
+            params.vinyl_strength, params.vinyl_style, bool(self._loaded_lora), is_person(params)
         )
         cn_scale = controlnet_scale(params.inflation)
-        if turbo:
-            total_steps = TURBO_STEPS
-        else:
-            total_steps = PREVIEW_STEPS if params.preview else max(1, int(params.steps))
+        total_steps = TURBO_STEPS if turbo else max(1, int(params.steps))
 
         generator = None
         if params.seed >= 0:
@@ -901,7 +985,6 @@ class InflatoEngine:
         if status_cb:
             status_cb("Synthesizing glossy PVC surface, seams & valve...")
 
-        cross_attn_kwargs = {"scale": params.lora_scale} if self._loaded_lora else None
 
         shared_kwargs = dict(
             prompt=prompt,
@@ -909,7 +992,6 @@ class InflatoEngine:
             controlnet_conditioning_scale=cn_scale,
             guidance_scale=TURBO_GUIDANCE if turbo else 8.0,
             num_inference_steps=total_steps,
-            cross_attention_kwargs=cross_attn_kwargs,
             callback_on_step_end=on_step_end,
         )
         if prompt_2 is not None:
@@ -940,7 +1022,9 @@ class InflatoEngine:
         if params.isolate_subject and subject_mask is not None:
             if status_cb:
                 status_cb("Extracting morphed pooltoy alpha & caching layers...")
-            morphed_alpha = self._extract_subject_mask(morphed_studio)
+            morphed_alpha = self._guard_alpha(
+                self._extract_subject_mask(morphed_studio), subject_mask, morphed_studio
+            )
             allowed_region = self._dilate_mask(subject_mask, params.inflation)
             # The edge is softened when compositing (edge_softness), so it can
             # change afterwards without another morph.

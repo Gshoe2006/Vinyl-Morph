@@ -89,11 +89,13 @@ def build_parser() -> argparse.ArgumentParser:
     gen = p.add_argument_group("generation")
     gen.add_argument("--seed", type=int, help="-1 for random")
     gen.add_argument("--quality", choices=["turbo"] + list(QUALITY_STEPS),
-                     help="turbo renders in 8 steps (about 3x faster; not with a LoRA)")
+                     help="turbo renders in 8 steps, about 3x faster")
     gen.add_argument("--steps", type=int, help="override the step count")
     gen.add_argument("--preview", action="store_true", help="small, fast draft")
     gen.add_argument("--lora", help="pooltoy LoRA .safetensors")
     gen.add_argument("--lora-scale", type=float)
+    gen.add_argument("--lora-trigger", metavar="WORDS",
+                     help='trigger words for a LoRA that does not store its own, e.g. "pooltoy, inflatable"')
     gen.add_argument("--sd15-base", help="SD 1.5 checkpoint for SD 1.5 LoRAs")
 
     out = p.add_argument_group("output")
@@ -145,11 +147,13 @@ def params_from_args(args, base_settings: Optional[dict] = None):
     changes = {}
     if args.subject_type:
         changes["inflation"], changes["vinyl_strength"] = SUBJECT_TYPES[args.subject_type]
+        changes["subject_type"] = args.subject_type
     for arg, field_name in (
         ("puffiness", "inflation"), ("vinyl_strength", "vinyl_strength"), ("gloss", "gloss"),
         ("seams", "seam_prominence"), ("finish", "vinyl_style"), ("tint", "tint_rgb"),
         ("background", "bg_mode"), ("subject", "subject"), ("seed", "seed"),
         ("lora", "lora_path"), ("lora_scale", "lora_scale"), ("sd15_base", "sd15_base"),
+        ("lora_trigger", "lora_trigger"),
         ("output_size", "output_size"), ("edge_softness", "edge_softness"),
         ("shape_guide", "shape_guide"), ("valve_style", "valve_style"),
         ("extra_valve", "extra_valve"),

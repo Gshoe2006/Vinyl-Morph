@@ -233,3 +233,63 @@ def test_turbo_quality_round_trips_and_is_its_own_choice():
     assert not fast.turbo and fast.steps == core.QUALITY_STEPS["fast"]
     # A plain 8-step render (CLI --steps 8) is not Turbo: it saves as the nearest quality.
     assert core.params_to_settings(core.MorphParams(steps=8))["quality"] == "fast"
+
+
+def test_best_index_picks_the_highest_and_the_first_on_a_tie():
+    assert core.best_index([0.2, 0.9, 0.4]) == 1
+    assert core.best_index([0.5, 0.5]) == 0
+    assert core.best_index([0.1]) == 0
+
+
+@pytest.mark.parametrize("subject,subject_type,expected", [
+    ("", "person", True), ("young woman", "custom", True), ("two kids", "custom", True),
+    ("corgi puppy", "custom", False), ("manatee", "custom", False), ("robin", "small_animal", False),
+])
+def test_people_get_the_doll_wording(subject, subject_type, expected):
+    p = core.MorphParams(subject=subject, subject_type=subject_type)
+    assert core.is_person(p) is expected
+    prompt, prompt_2, negative = core.build_prompts(p, core.FAMILY_SDXL)
+    assert (core.PERSON_FACE in prompt) is expected
+    assert (core.PERSON_BODY in prompt_2) is expected
+    assert ("realistic skin" in negative) is expected
+    assert ("real fur" in negative) is not expected
+    sd15, _none, _neg = core.build_prompts(p, core.FAMILY_SD15)
+    assert (core.PERSON_FACE in sd15) is expected
+
+
+def test_people_may_repaint_more_of_the_photo_than_animals():
+    person = core.MorphParams(subject_type="person")
+    infl, vinyl = core.SUBJECT_TYPES["person"]
+    assert core.morph_strength(vinyl, "natural", False, person=True) == pytest.approx(0.848)
+    assert core.morph_strength(1.0, "natural", False, person=True) == 0.85  # capped
+    assert core.morph_strength(1.0, "natural", False) == 0.78  # animals keep the old cap
+    assert core.is_person(person)
+
+
+def test_typed_trigger_words_are_cleaned():
+    assert core.parse_trigger_words(" pooltoy,  inflatable  toy ,,Pooltoy ") == ["pooltoy", "inflatable toy"]
+    assert core.parse_trigger_words("") == []
+
+
+def test_typed_trigger_words_lead_the_prompt_and_survive_fitting():
+    p = core.MorphParams(subject="corgi", lora_trigger="pooltoy, inflatable")
+    words = core.parse_trigger_words(p.lora_trigger)
+    many = [f"tag{i}" for i in range(40)]  # far more than 77 tokens' worth
+    prompt, _p2, _neg = core.fit_prompts(
+        p, core.FAMILY_SDXL, words + many, keep=len(words),
+        count_tokens=lambda text: len(text.split()),  # a rough stand-in for CLIP's tokenizer
+    )
+    assert prompt.startswith("pooltoy, inflatable, ")
+    settings = core.params_to_settings(p)
+    assert core.settings_to_params(settings).lora_trigger == "pooltoy, inflatable"
+
+
+@pytest.mark.parametrize("style,subject_type,expected", [
+    ("natural", "person", True), ("tinted", "person", True),
+    ("glitter", "person", False), ("beachball", "person", False),  # meant to sparkle or stripe
+    ("natural", "pet", False),
+])
+def test_people_avoid_rainbow_confetti(style, subject_type, expected):
+    p = core.MorphParams(vinyl_style=style, subject_type=subject_type, subject="corgi")
+    _a, _b, negative = core.build_prompts(p, core.FAMILY_SDXL)
+    assert ("rainbow speckles" in negative) is expected

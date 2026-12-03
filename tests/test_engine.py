@@ -1,5 +1,7 @@
 """Device choice, low memory mode, output size and edge softness. Needs
 PyTorch and Pillow, so it is skipped without them (as in CI); no models load."""
+import types
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -56,6 +58,79 @@ def test_valve_outlines_go_into_the_edge_map():
         drawn = np.asarray(backend.InflatoEngine._draw_valve_edges(blank, (100, 120), style).convert("L"))
         assert (drawn > 0).sum() > 50, style
         assert drawn[:20].max() == 0  # only around the valve
+
+
+class FakeLoraPipe:
+    """Records what the engine asks of the pipeline's LoRA adapters."""
+
+    def __init__(self):
+        self.calls = []
+        self.scheduler = types.SimpleNamespace(config={"num_train_timesteps": 1000})
+
+    def enable_lora(self):
+        self.calls.append("enable")
+
+    def disable_lora(self):
+        self.calls.append("disable")
+
+    def set_adapters(self, names, adapter_weights):
+        self.calls.append(("set", list(names), list(adapter_weights)))
+
+
+def test_turbo_stacks_with_the_pooltoy_lora_and_restores_the_scheduler():
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    engine.pipe = FakeLoraPipe()
+    engine._loaded_lora, engine._turbo_loaded, engine._default_scheduler = "/x.safetensors", True, None
+    own = engine.pipe.scheduler
+
+    engine._use_adapters(True, 0.7)
+    assert engine.pipe.calls[-1] == ("set", ["user", "turbo"], [0.7, 1.0])
+    assert type(engine.pipe.scheduler).__name__ == "LCMScheduler"
+
+    engine._use_adapters(False, 0.7)  # back to Balanced: the LoRA alone, own scheduler
+    assert engine.pipe.calls[-1] == ("set", ["user"], [0.7])
+    assert engine.pipe.scheduler is own
+
+    engine._loaded_lora = None  # LoRA removed, Turbo still loaded but not wanted
+    engine._use_adapters(False, 0.7)
+    assert engine.pipe.calls[-1] == "disable"
+
+
+def test_the_cut_out_keeps_the_painted_toy_but_not_empty_backdrop():
+    subject = Image.new("L", (100, 100), 0)
+    subject.paste(255, (20, 10, 80, 90))
+    render = Image.new("RGB", (100, 100), backend.STUDIO_BG)
+    render.paste((230, 220, 200), (20, 10, 80, 70))        # pale vinyl body
+    head_only = Image.new("L", (100, 100), 0)
+    head_only.paste(255, (20, 10, 80, 30))                 # rembg found the head only
+    fixed = backend.InflatoEngine._guard_alpha(head_only, subject, render)
+    assert fixed.getpixel((50, 50)) == 255   # the pale body is back
+    assert fixed.getpixel((50, 82)) == 0     # plain backdrop inside the outline stays out
+    good = Image.new("L", (100, 100), 0)
+    good.paste(255, (15, 5, 85, 95))
+    assert backend.InflatoEngine._guard_alpha(good, subject, render).tobytes() == good.tobytes()
+
+
+def test_picking_prefers_kept_hair_only_when_the_photo_shows_hair():
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    imgs = [Image.new("RGB", (10, 10)) for _ in range(2)]
+    toy = torch.tensor([[0.30, 0.30, 0.20, 0.20, 0.20],     # result 0 a bit more toy-like
+                        [0.28, 0.28, 0.20, 0.20, 0.20]])
+
+    def fake_sims(images, texts, photo_hair=0.03):
+        if texts == backend.HAIR_TEXTS:  # [photo, result 0, result 1]: hair minus hat
+            diffs = [photo_hair, -0.04, 0.02]               # result 0 lost the hair
+            return torch.tensor([[d, 0.0] for d in diffs])
+        return toy
+
+    engine._clip_sims = fake_sims
+    plain = engine.toy_scores(imgs)
+    assert plain[0] > plain[1]                              # toy look alone picks result 0
+    hair = engine.toy_scores(imgs, source=imgs[0], keep_hair=True)
+    assert hair[1] > hair[0]                                # kept hair wins for a person
+    engine._clip_sims = lambda images, texts: fake_sims(images, texts, photo_hair=-0.03)
+    hat = engine.toy_scores(imgs, source=imgs[0], keep_hair=True)
+    assert hat == pytest.approx(plain)                      # a hat in the photo: no change
 
 
 def test_device_list_starts_with_auto_and_cpu():

@@ -6,14 +6,15 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **100% Local Offline AI Pipeline:** Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
 - **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.
 - **Valves your way:** The **Valve** menu picks the design (classic plug, tube stem, flat screw cap, or no valve), adds a **Second Valve**, and turns on **Manual Valve** to click where each one goes (a click moves the nearer valve). Off, valves are placed automatically.
-- **Turbo quality:** 8-step renders with the LCM LoRA, about 3× faster than Balanced, for quick results and seed hunting.
+- **Turbo quality:** 8-step renders with the LCM LoRA, about 3× faster than Balanced, for quick results and seed hunting. It works with pooltoy LoRAs too, and Quick Preview drafts always use it.
+- **Picks the best draft:** after Quick Preview or several Variations, CLIP ranks how toy-like each result looks and selects the best one; each thumbnail's tooltip shows its place.
 - **Shape Guide:** An edge ControlNet keeps faces, ears and hair in place. Lower the **Shape Guide** slider for a looser, more toy-like result, or raise it to keep more likeness.
 - **3 Vinyl Finishes + Color Picker:**
   - *Natural Colors (Opaque PVC)*
   - *Tinted Opaque PVC* (with custom GTK4 color swatch)
   - *Translucent Clear PVC* (see-through beach-ball vinyl with optical background refraction)
 - **Zero-Wait Background Switching:** Switch between **Original Background**, **Studio Backdrop**, and **Transparent PNG** (with live alpha checkerboard preview) instantaneously after morphing without re-running Stable Diffusion.
-- **Custom Pooltoy LoRA Support:** Load a `.safetensors` LoRA from the header bar. SDXL-family LoRAs (SDXL 1.0, Pony, Illustrious, NoobAI) run on SDXL; **SD 1.5 LoRAs** switch the app to Stable Diffusion 1.5 at 768 px automatically, with an optional custom SD 1.5 base checkpoint. Each LoRA's trigger word and material tags are read from the file. SD 2, SD3 and Flux LoRAs are refused with a clear message.
+- **Custom Pooltoy LoRA Support:** Load a `.safetensors` LoRA from the header bar. SDXL-family LoRAs (SDXL 1.0, Pony, Illustrious, NoobAI) run on SDXL; **SD 1.5 LoRAs** switch the app to Stable Diffusion 1.5 at 768 px automatically, with an optional custom SD 1.5 base checkpoint. Each LoRA's trigger word and material tags are read from the file; for LoRAs that don't store theirs, type them in **Trigger Words** (remembered per LoRA). SD 2, SD3 and Flux LoRAs are refused with a clear message.
 - **Seed, Quality and Cancel:** Reproduce a result with its seed, trade speed for detail (Fast / Balanced / Best), and cancel a running morph. Drag a photo onto the Original Photo panel to load it.
 - **LoRA Tags:** Tick the material, valve, face and shape tags a LoRA was trained on (e.g. `ultragloss` vs `matte`, `valve on belly` vs `no valve`). Body tags are never offered. Choices are remembered per LoRA.
 - **Subject & Variations:** Name what's in the photo ("white puppy") and make 1, 2 or 4 variations at once, then pick one from the thumbnail strip.
@@ -122,6 +123,12 @@ With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every op
 - **AMD GPU (ROCm):** `./install.sh` detects AMD and NVIDIA GPUs and installs the matching PyTorch build (override with `--rocm`, `--cuda` or `--cpu`). The ROCm build was tested on an RX 7800 XT. If an older install left the NVIDIA build on an AMD machine, morphs run on the CPU: run `./install.sh` again. Set `VINYL_MORPH_ROCM_INDEX` to use another PyTorch ROCm wheel index.
 - **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7.5 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
 - **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.
+
+## Known Limitations
+- **Furry pets** can stay photo-like at Balanced; their Turbo drafts (Quick Preview) usually look more like vinyl.
+- **People with big objects** (a guitar, a bike) stay photo-like, and the automatic valve can land on the object: turn on **Manual Valve** and click where it should go.
+- **Curly hair** sometimes turns cap-like; Quick Preview's automatic pick helps find a seed that keeps it.
+- Results depend a lot on the seed: Quick Preview renders four drafts to choose from.
 
 ## License
 

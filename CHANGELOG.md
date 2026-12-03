@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Trigger Words** for a LoRA, next to its tags: many LoRAs don't store the words they were
+  trained with, and without them the LoRA barely shows. They're remembered per LoRA, saved in
+  result PNGs, and on the command line as `--lora-trigger`.
+- Quick Preview and Variations pick the most toy-like result automatically: CLIP ranks the
+  results (each thumbnail's tooltip shows its place) and the best is selected. The first time,
+  it downloads 1.7 GB.
+
+### Fixed
+- A pale toy against the grey backdrop could lose part of its body in the result (a corgi
+  draft kept only its head; a bride's skirt came out in ragged pieces): the subject's own
+  outline is now always part of the cut-out.
+
+### Changed
+- Busy clothes on people (lace, knits, prints) no longer turn into rainbow confetti: a bride's
+  lace dress now comes out white and glossy on every test seed. Smoothing the photo or the
+  edge guide, or repainting less, didn't help; keeping speckles out of the prompt did.
+- People look much more like toys: with Subject Type Person, or a Subject that names a person
+  ("woman", "boy"...), the prompt describes an inflatable doll with a toy face and vinyl
+  clothes, and Vinyl Strength can repaint more of the photo (up to 0.85 instead of 0.78).
+  Before, people stayed photo-like at every slider setting. The Person subject type is now
+  0.75/0.95 (was 0.60/0.90).
+- Turbo works with pooltoy LoRAs (SDXL and SD 1.5) instead of falling back to Fast.
+- Quick Preview drafts render with Turbo. Drafts of people render at full size (about 11 s
+  instead of 5 s): at preview size their hair nearly always turned into a cap.
+- For people whose photo shows their hair, the automatic pick prefers results that kept it.
+- The tube stem valve renders as a clean white stem at Balanced; "clear" came out as a
+  rainbow-coloured blob.
+
 ## [0.2.0] - 2026-12-01
 
 ### Added

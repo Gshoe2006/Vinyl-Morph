@@ -49,6 +49,11 @@ def test_turbo_quality():
     assert not cli.params_from_args(parse("x.jpg", "--quality", "best")).turbo
 
 
+def test_lora_trigger_words():
+    params = cli.params_from_args(parse("x.jpg", "--lora", "toy.safetensors", "--lora-trigger", "pooltoy"))
+    assert params.lora_trigger == "pooltoy"
+
+
 def test_settings_from_an_earlier_result_are_the_starting_point():
     saved = core.params_to_settings(core.MorphParams(
         seed=99, subject="cat", inflation=0.3, vinyl_style="metallic"))

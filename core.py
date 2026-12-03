@@ -147,6 +147,16 @@ PHOTO_LOOK_TEXTS = [
 ]
 
 
+# For people whose photo shows their hair, results whose top part reads as
+# hair rather than a hat or cap rank higher: curly hair often became a cap, and
+# the toy-look score alone can't tell. Checked on eight Turbo drafts of a curly-
+# haired man: only the one that kept its hair scored positive; a boy in a knit
+# hat reads as "hat" in the photo, so his hat isn't penalised.
+HAIR_TEXTS = ["a person with their hair showing", "a person wearing a hat or cap"]
+HAIR_WEIGHT = 1.0
+HEAD_FRACTION = 0.35  # the top of the frame, where a standing or seated person's head is
+
+
 def best_index(scores: List[float]) -> int:
     """Index of the highest score; the first one on a tie."""
     return max(range(len(scores)), key=lambda i: (scores[i], -i))

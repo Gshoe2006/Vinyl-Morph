@@ -25,7 +25,9 @@
   Before, people stayed photo-like at every slider setting. The Person subject type is now
   0.75/0.95 (was 0.60/0.90).
 - Turbo works with pooltoy LoRAs (SDXL and SD 1.5) instead of falling back to Fast.
-- Quick Preview drafts render with Turbo.
+- Quick Preview drafts render with Turbo. Drafts of people render at full size (about 11 s
+  instead of 5 s): at preview size their hair nearly always turned into a cap.
+- For people whose photo shows their hair, the automatic pick prefers results that kept it.
 - The tube stem valve renders as a clean white stem at Balanced; "clear" came out as a
   rainbow-coloured blob.
 

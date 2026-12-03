@@ -38,6 +38,9 @@ from core import (  # noqa: F401
     TURBO_GUIDANCE,
     TURBO_LORAS,
     TOY_SCORER,
+    HAIR_TEXTS,
+    HAIR_WEIGHT,
+    HEAD_FRACTION,
     TOY_LOOK_TEXTS,
     PHOTO_LOOK_TEXTS,
     TURBO_STEPS,
@@ -270,25 +273,42 @@ class InflatoEngine:
         self._ensure_rembg(status_cb or (lambda _msg: None))
         return self._extract_subject_mask(image.convert("RGB"))
 
-    def toy_scores(self, images: List[Image.Image]) -> List[float]:
-        """How toy-like each image looks compared with the others (higher is
-        more toy-like), from CLIP on the CPU so it doesn't compete with SDXL for
-        GPU memory. The values only mean something relative to each other."""
+    def _clip_sims(self, images: List[Image.Image], texts: List[str]):
+        """Cosine similarities (images x texts) from CLIP on the CPU, so scoring
+        doesn't compete with SDXL for GPU memory."""
         from transformers import CLIPModel, CLIPProcessor
 
         if self._toy_scorer is None:
             self._toy_scorer = (CLIPModel.from_pretrained(TOY_SCORER).eval(),
                                 CLIPProcessor.from_pretrained(TOY_SCORER))
         model, processor = self._toy_scorer
-        texts = TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS
         inputs = processor(text=texts, images=[im.convert("RGB") for im in images],
                            return_tensors="pt", padding=True)
         with torch.no_grad():
             out = model(**inputs)
-        sims = out.logits_per_image / model.logit_scale.exp()  # cosine similarities
+        return out.logits_per_image / model.logit_scale.exp()
+
+    def toy_scores(
+        self, images: List[Image.Image], source: Optional[Image.Image] = None,
+        keep_hair: bool = False,
+    ) -> List[float]:
+        """How good each result is compared with the others (higher is better):
+        how toy-like it looks and, with keep_hair, whether a person whose photo
+        shows their hair kept it. The values only mean something relative to
+        each other."""
+        sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
         toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
         photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
-        return (toy - photo).tolist()
+        scores = (toy - photo).tolist()
+        if keep_hair and source is not None:
+            def head(im: Image.Image) -> Image.Image:
+                return im.crop((0, 0, im.width, max(1, int(im.height * HEAD_FRACTION))))
+
+            heads = self._clip_sims([head(source)] + [head(im) for im in images], HAIR_TEXTS)
+            hair = (heads[:, 0] - heads[:, 1]).tolist()
+            if hair[0] > 0:  # the photo shows hair, not a hat
+                scores = [s + HAIR_WEIGHT * h for s, h in zip(scores, hair[1:])]
+        return scores
 
     def _use_adapters(self, turbo: bool, lora_scale: float):
         """Turns the loaded LoRAs on or off for this render: the pooltoy LoRA
@@ -869,7 +889,10 @@ class InflatoEngine:
 
         # SD 1.5 (and LoRAs for it) are trained around 512-768 px; SDXL at 1024.
         # Previews run smaller so several seeds can be compared quickly.
-        if params.preview:
+        if params.preview and not is_person(params):
+            # People get full-size drafts: at the 640 px preview size a curly-haired
+            # man's head is tiny and 8 of 8 drafts turned the hair into a cap; at
+            # full size Turbo kept it on 3 of 4. Drafts take ~11 s instead of ~5 s.
             side = PREVIEW_SIDE[family]
         else:
             side = 768 if family == FAMILY_SD15 else 1024

@@ -44,6 +44,7 @@ from core import (
     VALVE_STYLES,
     __version__,
     best_index,
+    is_person,
 )
 
 
@@ -2221,7 +2222,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         if count > 1 and not cancel_event.is_set():
             GLib.idle_add(self.status_label.set_label, "Picking the most toy-like result...")
             try:
-                scores = self.engine.toy_scores(images)
+                scores = self.engine.toy_scores(
+                    images, source=src_img, keep_hair=is_person(params_list[0])
+                )
             except Exception:
                 scores = None  # picking is a convenience; the results stand without it
         GLib.idle_add(self._on_morph_complete, params_list, None, scores)

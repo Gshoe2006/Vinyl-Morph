@@ -111,6 +111,28 @@ def test_the_cut_out_keeps_the_painted_toy_but_not_empty_backdrop():
     assert backend.InflatoEngine._guard_alpha(good, subject, render).tobytes() == good.tobytes()
 
 
+def test_picking_prefers_kept_hair_only_when_the_photo_shows_hair():
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    imgs = [Image.new("RGB", (10, 10)) for _ in range(2)]
+    toy = torch.tensor([[0.30, 0.30, 0.20, 0.20, 0.20],     # result 0 a bit more toy-like
+                        [0.28, 0.28, 0.20, 0.20, 0.20]])
+
+    def fake_sims(images, texts, photo_hair=0.03):
+        if texts == backend.HAIR_TEXTS:  # [photo, result 0, result 1]: hair minus hat
+            diffs = [photo_hair, -0.04, 0.02]               # result 0 lost the hair
+            return torch.tensor([[d, 0.0] for d in diffs])
+        return toy
+
+    engine._clip_sims = fake_sims
+    plain = engine.toy_scores(imgs)
+    assert plain[0] > plain[1]                              # toy look alone picks result 0
+    hair = engine.toy_scores(imgs, source=imgs[0], keep_hair=True)
+    assert hair[1] > hair[0]                                # kept hair wins for a person
+    engine._clip_sims = lambda images, texts: fake_sims(images, texts, photo_hair=-0.03)
+    hat = engine.toy_scores(imgs, source=imgs[0], keep_hair=True)
+    assert hat == pytest.approx(plain)                      # a hat in the photo: no change
+
+
 def test_device_list_starts_with_auto_and_cpu():
     keys = [k for k, _ in backend.list_devices()]
     assert keys[:2] == [backend.DEVICE_AUTO, backend.DEVICE_CPU]

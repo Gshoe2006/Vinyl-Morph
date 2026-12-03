@@ -180,6 +180,12 @@ HAIR_WEIGHT = 1.0
 HEAD_FRACTION = 0.35  # the top of the frame, where a standing or seated person's head is
 
 
+def checks_colours(params: "MorphParams") -> bool:
+    """Whether picking should mark down colours the photo doesn't have: not
+    with a finish that adds colour on purpose, or a LoRA that may recolour."""
+    return params.vinyl_style == "natural" and not params.lora_path
+
+
 def best_index(scores: List[float]) -> int:
     """Index of the highest score; the first one on a tie."""
     return max(range(len(scores)), key=lambda i: (scores[i], -i))

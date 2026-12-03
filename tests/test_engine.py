@@ -281,3 +281,26 @@ def test_the_photo_cut_out_falls_back_without_birefnet(monkeypatch):
     engine, made, cuts = _fake_rembg(monkeypatch, fail=(backend.PHOTO_CUTOUT_MODEL,))
     engine.photo_subject_mask(Image.new("RGB", (16, 16)))
     assert made == [backend.RESULT_CUTOUT_MODEL] and cuts == [backend.RESULT_CUTOUT_MODEL]
+
+
+def test_picking_marks_down_a_new_vivid_colour(monkeypatch):
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    photo = Image.new("RGB", (64, 64), (200, 140, 90))   # a tan dog, all subject
+    plain = Image.new("RGB", (64, 64), (210, 150, 95))   # the toy keeps its colour
+    patched = plain.copy()
+    patched.paste((235, 20, 30), (0, 40, 64, 64))        # a bright red belly
+    tint = Image.new("RGB", (64, 64), (225, 120, 60))    # a richer tan: same hue
+    assert engine.new_colour_fractions([plain, patched, tint], photo) == pytest.approx(
+        [0.0, 0.375, 0.0])
+    engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))
+    scores = engine.toy_scores([plain, patched], source=photo, check_colours=True)
+    assert scores[0] > scores[1]
+    assert engine.toy_scores([plain, patched], source=photo) == [0.0, 0.0]
+
+
+def test_only_the_natural_finish_without_a_lora_checks_colours():
+    import core
+    P = backend.MorphParams
+    assert core.checks_colours(P())
+    assert not core.checks_colours(P(vinyl_style="beachball"))
+    assert not core.checks_colours(P(lora_path="/x/pooltoy.safetensors"))

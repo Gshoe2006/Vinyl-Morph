@@ -46,6 +46,7 @@ from core import (
     VALVE_STYLES,
     __version__,
     best_index,
+    checks_colours,
     is_person,
 )
 
@@ -2261,7 +2262,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             GLib.idle_add(self.status_label.set_label, "Picking the most toy-like result...")
             try:
                 scores = self.engine.toy_scores(
-                    images, source=src_img, keep_hair=is_person(params_list[0])
+                    images, source=src_img, keep_hair=is_person(params_list[0]),
+                    check_colours=checks_colours(params_list[0]),
                 )
             except Exception:
                 scores = None  # picking is a convenience; the results stand without it
@@ -2566,7 +2568,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                                   f"Batch {idx + 1}/{count}: picking the most toy-like of {name}...")
                     try:
                         scores = self.engine.toy_scores(
-                            [r[0] for r in results], source=photo, keep_hair=is_person(base_params))
+                            [r[0] for r in results], source=photo, keep_hair=is_person(base_params),
+                            check_colours=checks_colours(base_params))
                         out_img, cache, params = results[best_index(scores)]
                     except Exception:
                         out_img, cache, params = results[0]  # picking is a convenience

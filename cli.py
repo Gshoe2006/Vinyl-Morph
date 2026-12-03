@@ -262,7 +262,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
     print(f"Device: {engine.device_label()}", flush=True)
     failed = 0
-    from core import best_index, is_person
+    from core import best_index, checks_colours, is_person
 
     for photo in photos:
         start = time.time()
@@ -283,7 +283,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             if len(results) > 1:
                 try:
                     scores = engine.toy_scores([r for r, _ in results], source=img,
-                                               keep_hair=is_person(params))
+                                               keep_hair=is_person(params),
+                                               check_colours=checks_colours(params))
                     best = best_index(scores)
                 except Exception as exc:  # picking is a convenience; keep the first
                     print(f"\n  couldn't compare results ({exc})", file=sys.stderr, flush=True)

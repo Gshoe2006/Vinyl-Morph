@@ -78,6 +78,14 @@ PHOTO_CUTOUT_MODEL = "birefnet-general"
 RESULT_CUTOUT_MODEL = "isnet-general-use"
 MASK_CACHE_SIZE = 4
 
+# Picking marks down a result with a patch of colour much more vivid than any
+# of that hue on the subject in the photo: a corgi seed painted its belly bright
+# red, a border collie seed took the grass's green on its chest. Those were 1.4%
+# and 0.9% of the toy; good results 0-0.3%.
+NEW_COLOUR_MARGIN = 0.2    # chroma (0-1) above the photo's own for that hue
+NEW_COLOUR_FREE = 0.003    # this much of the toy is ignored (glints, the valve)
+NEW_COLOUR_WEIGHT = 4.0    # score lost per whole toy of new colour
+
 
 @dataclass
 class CachedMorphLayers:
@@ -328,12 +336,13 @@ class InflatoEngine:
 
     def toy_scores(
         self, images: List[Image.Image], source: Optional[Image.Image] = None,
-        keep_hair: bool = False,
+        keep_hair: bool = False, check_colours: bool = False,
     ) -> List[float]:
         """How good each result is compared with the others (higher is better):
-        how toy-like it looks and, with keep_hair, whether a person whose photo
-        shows their hair kept it. The values only mean something relative to
-        each other."""
+        how toy-like it looks; with keep_hair, whether a person whose photo
+        shows their hair kept it; with check_colours, whether it added a patch
+        of colour the photo doesn't have. The values only mean something
+        relative to each other."""
         sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
         toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
         photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
@@ -346,7 +355,46 @@ class InflatoEngine:
             hair = (heads[:, 0] - heads[:, 1]).tolist()
             if hair[0] > 0:  # the photo shows hair, not a hat
                 scores = [s + HAIR_WEIGHT * h for s, h in zip(scores, hair[1:])]
+        if check_colours and source is not None:
+            new = self.new_colour_fractions(images, source)
+            scores = [s - NEW_COLOUR_WEIGHT * max(0.0, f - NEW_COLOUR_FREE)
+                      for s, f in zip(scores, new)]
         return scores
+
+    @staticmethod
+    def _hue_chroma(image: Image.Image) -> Tuple[np.ndarray, np.ndarray]:
+        """Each pixel's hue bin (36 of 10 degrees) and chroma (0-1)."""
+        rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
+        chroma = (rgb.max(axis=2) - rgb.min(axis=2)) / 255.0
+        hue = np.asarray(image.convert("HSV"))[..., 0].astype(np.int32)
+        return (hue * 36) // 256, chroma
+
+    def new_colour_fractions(
+        self, images: List[Image.Image], source: Image.Image
+    ) -> List[float]:
+        """For each result, the share of the toy painted much more vividly than
+        any colour of that hue on the subject in the photo. Chroma, not just hue:
+        the corgi's photo had reddish fur already, and the collie's white fur a
+        green cast from the grass; the new patches were far more vivid."""
+        # Resized like the morph's working image, so the cut-out is the cached one.
+        photo = source.convert("RGB").resize(images[0].size, Image.Resampling.LANCZOS)
+        inside = np.asarray(self.photo_subject_mask(photo)) > 128
+        bins, chroma = self._hue_chroma(photo)
+        top = np.zeros(36)
+        for b in range(36):
+            values = chroma[inside & (bins == b)]
+            if values.size > 50:
+                top[b] = np.percentile(values, 98)
+        ceiling = np.maximum.reduce([np.roll(top, k) for k in (-1, 0, 1)])  # +-10 degrees
+        fractions = []
+        for im in images:
+            im = im.convert("RGB").resize(images[0].size)
+            rgb = np.asarray(im, dtype=np.int16)
+            toy = np.abs(rgb - np.array(STUDIO_BG, dtype=np.int16)).sum(axis=2) > 36
+            b, c = self._hue_chroma(im)
+            new = toy & (c > ceiling[b] + NEW_COLOUR_MARGIN) & (c > 0.3)
+            fractions.append(float(new.sum()) / max(1, int(toy.sum())))
+        return fractions
 
     def _use_adapters(self, turbo: bool, lora_scale: float):
         """Turns the loaded LoRAs on or off for this render: the pooltoy LoRA

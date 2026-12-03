@@ -1,5 +1,7 @@
 import gc
+import hashlib
 import math
+from collections import OrderedDict
 import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Tuple
@@ -67,6 +69,14 @@ from core import (  # noqa: F401
 
 
 STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
+
+# The photo's cut-out. BiRefNet keeps a white puppy on a white blanket and a dark
+# tabby on a dark rug whole, where isnet-general-use kept only their heads; it
+# takes about 5 s on a CPU instead of 0.2 s, so each photo's mask is cached.
+PHOTO_CUTOUT_MODEL = "birefnet-general"
+# The finished toy's cut-out runs on every result, against a plain grey backdrop.
+RESULT_CUTOUT_MODEL = "isnet-general-use"
+MASK_CACHE_SIZE = 4
 
 
 @dataclass
@@ -145,7 +155,9 @@ class InflatoEngine:
         self.low_memory = low_memory
         self.device = resolve_device(device)  # "cpu" or "cuda:<n>"
         self.dtype = self._pick_dtype()
-        self.rembg_session = None
+        self.rembg_session = None  # RESULT_CUTOUT_MODEL
+        self.photo_rembg_session = None  # PHOTO_CUTOUT_MODEL, loaded on first use
+        self._photo_masks: "OrderedDict[str, Image.Image]" = OrderedDict()
         self.depth_processor: Optional[DPTImageProcessor] = None
         self.depth_model: Optional[DPTForDepthEstimation] = None
         self.pipe = None  # SDXL or SD 1.5 ControlNet img2img pipeline, per self.family
@@ -262,16 +274,42 @@ class InflatoEngine:
 
     def _ensure_rembg(self, notify: Callable[[str], None]):
         if self.rembg_session is None:
-            notify("Loading rembg subject isolation model (isnet-general-use)...")
-            self.rembg_session = new_session("isnet-general-use")
+            notify(f"Loading rembg subject isolation model ({RESULT_CUTOUT_MODEL})...")
+            self.rembg_session = new_session(RESULT_CUTOUT_MODEL)
+
+    def photo_subject_mask(
+        self, image: Image.Image, notify: Callable[[str], None] = lambda _msg: None
+    ) -> Image.Image:
+        """The photo's cut-out by PHOTO_CUTOUT_MODEL, remembered for the last few
+        photos, so variations and re-morphs of one photo pay for it once."""
+        image = image.convert("RGB")
+        key = f"{image.size}:{hashlib.sha1(image.tobytes()).hexdigest()}"
+        cached = self._photo_masks.get(key)
+        if cached is not None:
+            self._photo_masks.move_to_end(key)
+            return cached.copy()
+        if self.photo_rembg_session is None:
+            notify(f"Loading the photo cut-out model ({PHOTO_CUTOUT_MODEL}; "
+                   "the first time downloads 0.9 GB)...")
+            try:
+                self.photo_rembg_session = new_session(PHOTO_CUTOUT_MODEL)
+            except Exception as exc:  # an old rembg without it, or no network
+                print(f"{PHOTO_CUTOUT_MODEL} unavailable ({exc}); using {RESULT_CUTOUT_MODEL}")
+                self._ensure_rembg(notify)
+                self.photo_rembg_session = self.rembg_session
+        notify("Isolating human/animal silhouette with rembg...")
+        mask = self._extract_subject_mask(image, self.photo_rembg_session)
+        self._photo_masks[key] = mask
+        while len(self._photo_masks) > MASK_CACHE_SIZE:
+            self._photo_masks.popitem(last=False)
+        return mask.copy()
 
     def compute_subject_mask(
         self, image: Image.Image, status_cb: Optional[Callable[[str], None]] = None
     ) -> Image.Image:
         """The cut-out mask rembg makes for a photo, at the photo's own size, so
         it can be shown and touched up before morphing."""
-        self._ensure_rembg(status_cb or (lambda _msg: None))
-        return self._extract_subject_mask(image.convert("RGB"))
+        return self.photo_subject_mask(image, status_cb or (lambda _msg: None))
 
     def _clip_sims(self, images: List[Image.Image], texts: List[str]):
         """Cosine similarities (images x texts) from CLIP on the CPU, so scoring
@@ -440,10 +478,10 @@ class InflatoEngine:
         new_h = max(floor, int(round((h * scale) / 64.0)) * 64)
         return new_w, new_h
 
-    def _extract_subject_mask(self, image: Image.Image) -> Image.Image:
+    def _extract_subject_mask(self, image: Image.Image, session=None) -> Image.Image:
         mask = remove(
             image,
-            session=self.rembg_session,
+            session=session or self.rembg_session,
             only_mask=True,
             post_process_mask=True,
         )
@@ -947,9 +985,7 @@ class InflatoEngine:
                 (target_w, target_h), Image.Resampling.BILINEAR
             )
         elif params.isolate_subject:
-            if status_cb:
-                status_cb("Isolating human/animal silhouette with rembg...")
-            subject_mask = self._extract_subject_mask(work_img)
+            subject_mask = self.photo_subject_mask(work_img, status_cb or (lambda _msg: None))
         if subject_mask is not None:
             soft_mask = subject_mask.filter(ImageFilter.GaussianBlur(radius=1.2))
             isolated_subject = Image.composite(work_img, studio_bg, soft_mask)

@@ -239,3 +239,45 @@ def test_device_checked_knows_when_a_probe_is_needed(monkeypatch):
     assert not backend.device_checked("auto")  # cuda:1 is still unchecked
     backend._device_problems["cuda:1"] = "invalid kernel file"
     assert backend.device_checked("auto")
+
+
+def _fake_rembg(monkeypatch, fail=()):
+    """new_session and remove stand-ins that record which model cut what."""
+    made, cuts = [], []
+
+    def new_session(name):
+        if name in fail:
+            raise RuntimeError("no such model")
+        made.append(name)
+        return name
+
+    def remove(image, session, **_kw):
+        cuts.append(session)
+        return Image.new("L", image.size, 255)
+
+    monkeypatch.setattr(backend, "new_session", new_session)
+    monkeypatch.setattr(backend, "remove", remove)
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    engine.rembg_session = None
+    engine.photo_rembg_session = None
+    engine._photo_masks = backend.OrderedDict()
+    return engine, made, cuts
+
+
+def test_the_photo_cut_out_uses_birefnet_once_per_photo(monkeypatch):
+    engine, made, cuts = _fake_rembg(monkeypatch)
+    a = Image.new("RGB", (32, 32), (200, 10, 10))
+    b = Image.new("RGB", (32, 32), (10, 200, 10))
+    for photo in (a, a, b, a):
+        assert engine.photo_subject_mask(photo).size == (32, 32)
+    assert made == [backend.PHOTO_CUTOUT_MODEL]
+    assert cuts == [backend.PHOTO_CUTOUT_MODEL] * 2  # a and b, each once
+    for i in range(backend.MASK_CACHE_SIZE + 1):  # older photos drop out
+        engine.photo_subject_mask(Image.new("RGB", (8, 8), (i, 0, 0)))
+    assert len(engine._photo_masks) == backend.MASK_CACHE_SIZE
+
+
+def test_the_photo_cut_out_falls_back_without_birefnet(monkeypatch):
+    engine, made, cuts = _fake_rembg(monkeypatch, fail=(backend.PHOTO_CUTOUT_MODEL,))
+    engine.photo_subject_mask(Image.new("RGB", (16, 16)))
+    assert made == [backend.RESULT_CUTOUT_MODEL] and cuts == [backend.RESULT_CUTOUT_MODEL]

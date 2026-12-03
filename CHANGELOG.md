@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Updates**: once a day Vinyl-Morph asks GitHub whether a newer version is out (turn it off
+  in Preferences, or check any time from the menu). A banner offers the update, done the way
+  that suits your install: an AppImage replaces itself, a .deb or .rpm opens in your software
+  installer, a Flatpak bundle downloads with its install command, and AUR or git installs get
+  the command to run.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

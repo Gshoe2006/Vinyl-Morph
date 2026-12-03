@@ -116,6 +116,13 @@ The tests cover LoRA and checkpoint detection, prompt building (every combinatio
 
 With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
 
+## Updates
+Once a day Vinyl-Morph asks GitHub for the latest release (only that request; turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time). When a newer version is out, a banner offers it:
+- **AppImage:** downloads the new AppImage and replaces this one; restart to use it.
+- **.deb / .rpm:** downloads the package to your Downloads folder and opens it in your software installer.
+- **Flatpak:** downloads the bundle in your browser and shows the `flatpak install` command.
+- **AUR / CachyOS package, or a git checkout:** shows the command to run (`yay -Syu vinyl-morph`, `git pull && ./install.sh`).
+
 ## Hardware Notes
 - **Choosing a device:** Preferences lists the CPU and each GPU PyTorch can see. Automatic uses the first GPU, or the CPU if there is none.
 - **NVIDIA GPU (8GB+ VRAM recommended):** Uses `enable_model_cpu_offload()` and FP16 VAE tiling automatically. For 6GB VRAM GPUs, turn on **Low memory mode** in Preferences; it offloads layer by layer (slower, least VRAM).

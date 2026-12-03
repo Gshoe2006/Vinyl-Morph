@@ -11,9 +11,9 @@
   it downloads 1.7 GB.
 
 ### Fixed
-- A pale toy against the grey backdrop could lose most of its body in the result (a corgi
-  draft kept only its head): when the cut-out misses most of the subject, the subject's own
-  outline is used.
+- A pale toy against the grey backdrop could lose part of its body in the result (a corgi
+  draft kept only its head; a bride's skirt came out in ragged pieces): the subject's own
+  outline is now always part of the cut-out.
 
 ### Changed
 - People look much more like toys: with Subject Type Person, or a Subject that names a person

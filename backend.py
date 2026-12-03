@@ -454,9 +454,10 @@ class InflatoEngine:
         exaggerated the tint into a red patch. The tint has the backdrop's hue and
         is more saturated than the subject's own colours: the belly was 2 degrees
         from the backdrop's hue at saturation 97, while the tan coat (7 degrees,
-        68) and skin (4-7 degrees, about 60) are less saturated. So only colour of
-        nearly the backdrop's hue is capped, at SPILL_KEEP of the backdrop's
-        saturation, fading out SPILL_REACH of the image's size inside the outline.
+        68) and skin (4-7 degrees, about 60) are less saturated. So only pixels of
+        nearly the backdrop's hue have their saturation capped, at SPILL_KEEP of
+        the backdrop's, fading out SPILL_REACH of the image's size inside the
+        outline.
         Neutral backdrops (grey, white, black) are left alone.
         """
         from scipy.ndimage import distance_transform_edt
@@ -482,8 +483,11 @@ class InflatoEngine:
         angle = np.degrees(np.arccos(np.clip(toward / np.maximum(size, 1e-6), -1.0, 1.0)))
         same_hue = np.clip(1.0 - angle / SPILL_HUE_DEGREES, 0.0, 1.0)
         near = np.clip(1.0 - distance_transform_edt(inside) / (SPILL_REACH * max(inside.shape)), 0.0, 1.0)
-        excess = np.clip(toward - SPILL_KEEP * strength, 0.0, None)
-        cleaned = rgb - (excess * same_hue * near * inside)[..., None] * unit
+        # The whole colour is scaled down, not just its part along the backdrop's
+        # hue: a belly left salmon-pink still came out red.
+        keep = np.minimum(1.0, SPILL_KEEP * strength / np.maximum(size, 1e-6))
+        factor = 1.0 - (1.0 - keep) * same_hue * near * inside
+        cleaned = rgb.mean(axis=2, keepdims=True) + pixel_chroma * factor[..., None]
         return Image.fromarray(np.clip(cleaned, 0, 255).astype(np.uint8))
 
     def _extract_subject_mask(self, image: Image.Image) -> Image.Image:

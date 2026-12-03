@@ -80,13 +80,54 @@ def test_fetch_latest_explains_failures():
 
 
 @pytest.mark.parametrize("kind,needle", [
-    ("appimage", "replace this one"), ("flatpak", "flatpak install --user Vinyl-Morph-0.4.0"),
-    ("deb", "sudo apt install ./vinyl-morph_0.4.0_all.deb"), ("rpm", "sudo dnf install"),
-    ("pacman", "yay -Syu vinyl-morph"), ("git", "git pull"), ("unknown", "release page"),
+    ("appimage", "replace this one"),
+    ("flatpak", "flatpak install --user '/home/u/My Downloads/Vinyl-Morph-0.4.0-x86_64.flatpak'"),
+    ("deb", "sudo apt install '/home/u/My Downloads/vinyl-morph_0.4.0_all.deb'"),
+    ("rpm", "sudo dnf install '/home/u/My Downloads/vinyl-morph-0.4.0-1.noarch.rpm'"),
+    ("pacman", "yay -Syu"), ("git", "cd '/home/u/Vinyl Morph' && git pull"), ("unknown", "release page"),
 ])
 def test_instructions_fit_the_install(kind, needle):
     release = updater.fetch_latest(opener=lambda req, timeout: FakeResponse(json.dumps(RELEASE_JSON).encode()))
-    assert needle in updater.instructions(kind, release, app_dir="/home/u/Vinyl-Morph")
+    text = updater.instructions(kind, release, app_dir="/home/u/Vinyl Morph", folder="/home/u/My Downloads")
+    assert needle in text  # full, quoted paths: they work from any folder
+
+
+def test_a_release_without_a_matching_file_says_so():
+    release = Release(version="0.4.0", notes="", page_url="", assets={})
+    assert "no file for your kind of install" in updater.instructions("appimage", release)
+    assert "no file" in updater.instructions("deb", release)
+
+
+def test_the_architecture_matches():
+    release = Release(version="1", notes="", page_url="", assets={
+        "Vinyl-Morph-1-aarch64.AppImage": "https://x/arm", "Vinyl-Morph-1-x86_64.AppImage": "https://x/x86",
+        "vinyl-morph_1_all.deb": "https://x/deb"})
+    assert updater.asset_for(release, "appimage", machine="x86_64")[1] == "https://x/x86"
+    assert updater.asset_for(release, "appimage", machine="aarch64")[1] == "https://x/arm"
+    assert updater.asset_for(release, "appimage", machine="riscv64") is None
+    assert updater.asset_for(release, "deb", machine="aarch64")[1] == "https://x/deb"
+
+
+def test_odd_answers_become_readable_errors():
+    for body in (b"[]", b'"text"', b'{"tag_name": "v1", "assets": ["bad"]}'):
+        try:
+            release = updater.fetch_latest(opener=lambda req, timeout, b=body: FakeResponse(b))
+        except updater.UpdateError:
+            continue
+        assert release.assets == {}  # a bad asset entry is skipped, not a crash
+    def limited(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, 403, "rate limited", {}, None)
+    with pytest.raises(updater.UpdateError, match="limiting requests"):
+        updater.fetch_latest(opener=limited)
+
+
+def test_a_found_release_survives_a_restart():
+    release = updater.fetch_latest(opener=lambda req, timeout: FakeResponse(json.dumps(RELEASE_JSON).encode()))
+    again = updater.release_from_json(json.loads(json.dumps(updater.release_to_json(release))))
+    assert again == release
+
+
+FAKE_APPIMAGE = b"\x7fELF\x02\x01\x01\x00AI\x02" + b"\x00" * (2 << 20)
 
 
 def test_download_and_replace_an_appimage(tmp_path):
@@ -95,11 +136,21 @@ def test_download_and_replace_an_appimage(tmp_path):
     new = str(current) + ".new"
     seen = []
     updater.download("https://x/appimage", new, progress=lambda d, t: seen.append((d, t)),
-                     opener=lambda req, timeout: FakeResponse(b"new version"))
-    assert seen[-1] == (11, 11)
+                     opener=lambda req, timeout: FakeResponse(FAKE_APPIMAGE))
+    assert seen[-1] == (len(FAKE_APPIMAGE), len(FAKE_APPIMAGE))
     updater.replace_appimage(new, str(current))
-    assert current.read_bytes() == b"new version"
+    assert current.read_bytes() == FAKE_APPIMAGE
     assert os.access(current, os.X_OK) and not os.path.exists(new)
+
+
+def test_an_error_page_never_replaces_the_appimage(tmp_path):
+    current = tmp_path / "Vinyl-Morph.AppImage"
+    current.write_bytes(b"old")
+    new = tmp_path / "Vinyl-Morph.AppImage.new"
+    new.write_bytes(b"<html>Sign in to the Wi-Fi</html>" * 50000)  # big, but not an AppImage
+    with pytest.raises(updater.UpdateError, match="isn't a valid AppImage"):
+        updater.replace_appimage(str(new), str(current))
+    assert current.read_bytes() == b"old" and not new.exists()
 
 
 def test_a_cut_off_download_leaves_nothing_behind(tmp_path):

@@ -3,7 +3,7 @@
 A native **Linux GTK4 + Libadwaita** desktop application that morphs human or animal photos into glossy inflatable PVC pooltoys complete with heat-welded pinch seams and a clear plastic air valve — powered 100% locally via PyTorch, Hugging Face `diffusers` (SDXL Depth ControlNet), and `rembg`.
 
 ## Features
-- **100% Local Offline AI Pipeline:** Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
+- **100% Local AI Pipeline:** morphs run on your computer and your photos never leave it (the only network use is the one-time model download and the optional update check). Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
 - **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.
 - **Valves your way:** The **Valve** menu picks the design (classic plug, tube stem, flat screw cap, or no valve), adds a **Second Valve**, and turns on **Manual Valve** to click where each one goes (a click moves the nearer valve). Off, valves are placed automatically.
 - **Turbo quality:** 8-step renders with the LCM LoRA, about 3× faster than Balanced, for quick results and seed hunting. It works with pooltoy LoRAs too, and Quick Preview drafts always use it.
@@ -117,7 +117,7 @@ The tests cover LoRA and checkpoint detection, prompt building (every combinatio
 With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
 
 ## Updates
-Once a day Vinyl-Morph asks GitHub for the latest release (only that request; turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time). When a newer version is out, a banner offers it:
+Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it:
 - **AppImage:** downloads the new AppImage and replaces this one; restart to use it.
 - **.deb / .rpm:** downloads the package to your Downloads folder and opens it in your software installer.
 - **Flatpak:** downloads the bundle in your browser and shows the `flatpak install` command.

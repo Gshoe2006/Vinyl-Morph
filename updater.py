@@ -5,9 +5,12 @@ AppImage can replace itself, a .deb or .rpm is downloaded for the system's
 installer (it needs admin rights), and package-manager or git installs get the
 command to run. Standard library only, so it is testable without GTK or torch.
 """
+import http.client
 import json
 import os
+import platform
 import re
+import shlex
 import stat
 import urllib.error
 import urllib.request
@@ -67,21 +70,45 @@ def fetch_latest(timeout: float = 10.0, opener: Callable = urllib.request.urlope
         if exc.code == 404:
             # Also what GitHub answers while the repository is private.
             raise UpdateError("no published release was found") from exc
-        raise UpdateError(f"GitHub answered {exc.code}") from exc
-    except (urllib.error.URLError, OSError) as exc:
+        if exc.code in (403, 429):
+            raise UpdateError("GitHub is limiting requests right now; try again later") from exc
+        raise UpdateError(f"GitHub answered with error {exc.code}") from exc
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
         raise UpdateError("no connection to GitHub") from exc
     except ValueError as exc:
         raise UpdateError("GitHub sent an unreadable answer") from exc
-    tag = str(data.get("tag_name", ""))
+    return release_from_json(data)
+
+
+def release_from_json(data) -> Release:
+    """A Release from GitHub's JSON (or the copy saved in settings)."""
+    if not isinstance(data, dict):
+        raise UpdateError("GitHub sent an unreadable answer")
+    tag = str(data.get("tag_name") or data.get("version") or "")
     if not parse_version(tag):
         raise UpdateError("the latest release has no version number")
+    assets = {}
+    raw_assets = data.get("assets", [])
+    if isinstance(raw_assets, dict):  # the saved copy
+        raw_assets = [{"name": k, "browser_download_url": v} for k, v in raw_assets.items()]
+    for asset in raw_assets if isinstance(raw_assets, list) else []:
+        if isinstance(asset, dict) and asset.get("name") and asset.get("browser_download_url"):
+            url = str(asset["browser_download_url"])
+            if url.startswith("https://"):
+                assets[os.path.basename(str(asset["name"]))] = url
+    page = str(data.get("html_url") or data.get("page_url") or "")
     return Release(
         version=".".join(str(p) for p in parse_version(tag)),
-        notes=str(data.get("body") or ""),
-        page_url=str(data.get("html_url") or ""),
-        assets={str(a.get("name")): str(a.get("browser_download_url"))
-                for a in data.get("assets", []) if a.get("name") and a.get("browser_download_url")},
+        notes=str(data.get("body") or data.get("notes") or ""),
+        page_url=page if page.startswith("https://") else "",
+        assets=assets,
     )
+
+
+def release_to_json(release: Release) -> dict:
+    """What is saved in settings, so the banner can come back after a restart."""
+    return {"version": release.version, "notes": release.notes,
+            "page_url": release.page_url, "assets": dict(release.assets)}
 
 
 def plain_notes(markdown: str, limit: int = 900) -> str:
@@ -128,36 +155,64 @@ _ASSET_SUFFIX = {
 }
 
 
-def asset_for(release: Release, kind: str) -> Optional[Tuple[str, str]]:
-    """(file name, URL) of the release file for this kind of install, if it has one."""
+def asset_for(release: Release, kind: str, machine: Optional[str] = None) -> Optional[Tuple[str, str]]:
+    """(file name, URL) of the release file for this kind of install, if it has
+    one; for files built per architecture, this machine's."""
     suffix = _ASSET_SUFFIX.get(kind)
     if suffix is None:
         return None
-    for name, url in sorted(release.assets.items()):
-        if name.endswith(suffix):
+    machine = machine or platform.machine()
+    matches = sorted((n, u) for n, u in release.assets.items() if n.endswith(suffix))
+    for name, url in matches:  # this architecture's build first
+        if machine in name:
+            return name, url
+    arch_tagged = ("x86_64", "aarch64", "arm64", "i686")
+    for name, url in matches:  # then one built for any architecture (noarch, _all)
+        if not any(tag in name for tag in arch_tagged):
             return name, url
     return None
 
 
-def instructions(kind: str, release: Release, app_dir: str = APP_DIR) -> str:
+def download_folder() -> str:
+    """Where .deb and .rpm updates are saved: the XDG Downloads folder."""
+    try:
+        with open(os.path.expanduser("~/.config/user-dirs.dirs"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("XDG_DOWNLOAD_DIR="):
+                    path = line.split("=", 1)[1].strip().strip('"').replace("$HOME", os.path.expanduser("~"))
+                    if os.path.isdir(path):
+                        return path
+    except OSError:
+        pass
+    path = os.path.expanduser("~/Downloads")
+    return path if os.path.isdir(path) else os.path.expanduser("~")
+
+
+def instructions(kind: str, release: Release, app_dir: str = APP_DIR,
+                 folder: Optional[str] = None) -> str:
     """What the user does to update, in a sentence or two."""
     asset = asset_for(release, kind)
-    name = asset[0] if asset else "the package"
+    if kind in _ASSET_SUFFIX and asset is None:
+        return "This release has no file for your kind of install. See the release page."
     if kind == KIND_APPIMAGE:
         return "Vinyl-Morph can download the new AppImage and replace this one; then restart it."
+    name = asset[0] if asset else ""
+    path = shlex.quote(os.path.join(folder or download_folder(), name)) if name else ""
     if kind == KIND_FLATPAK:
-        return (f"Download {name}, then install it with:\n"
-                f"flatpak install --user {name}")
+        return (f"Download {name} (it opens in your browser), then install it with:\n"
+                f"flatpak install --user {path}")
     if kind == KIND_DEB:
         return (f"Vinyl-Morph can download {name} and open it in your software installer, "
-                f"or install it with:\nsudo apt install ./{name}")
+                f"or install it with:\nsudo apt install {path}")
     if kind == KIND_RPM:
         return (f"Vinyl-Morph can download {name} and open it in your software installer, "
-                f"or install it with:\nsudo dnf install ./{name}")
+                f"or install it with:\nsudo dnf install {path}")
     if kind == KIND_PACMAN:
-        return "Update it with your AUR helper, for example:\nyay -Syu vinyl-morph"
+        return ("Update it with your package manager or AUR helper, for example:\n"
+                "paru -Syu  or  yay -Syu")
     if kind == KIND_GIT:
-        return f"Update the checkout, then run the installer again:\ncd {app_dir} && git pull && ./install.sh"
+        return ("Update the checkout, then run the installer again:\n"
+                f"cd {shlex.quote(app_dir)} && git pull && ./install.sh")
     return "Download the new version from the release page."
 
 
@@ -183,16 +238,47 @@ def download(url: str, dest: str, progress: Optional[Callable[[int, int], None]]
             raise UpdateError("the download was cut off")
         os.replace(partial, dest)
         return dest
-    except (urllib.error.URLError, OSError) as exc:
-        raise UpdateError(f"the download failed ({exc})") from exc
+    except UpdateError:
+        raise
+    except OSError as exc:
+        if isinstance(exc, urllib.error.URLError) or getattr(exc, "errno", None) is None:
+            raise UpdateError("no connection to GitHub") from exc
+        raise UpdateError(exc.strerror.lower() if exc.strerror else "the file couldn't be saved") from exc
+    except (http.client.HTTPException, ValueError) as exc:
+        raise UpdateError("the download was cut off") from exc
     finally:
         if os.path.exists(partial):
             os.remove(partial)
 
 
+MIN_APPIMAGE_SIZE = 1 << 20  # Vinyl-Morph's AppImage is ~60 MB; an error page is not
+
+
+def is_appimage(path: str) -> bool:
+    """A real type-2 AppImage: an ELF file with "AI\\x02" at byte 8, of a
+    plausible size. Catches HTML error pages and truncated downloads."""
+    try:
+        if os.path.getsize(path) < MIN_APPIMAGE_SIZE:
+            return False
+        with open(path, "rb") as f:
+            head = f.read(11)
+    except OSError:
+        return False
+    return head[:4] == b"\x7fELF" and head[8:11] == b"AI\x02"
+
+
 def replace_appimage(new_file: str, appimage: str) -> None:
-    """Puts a downloaded AppImage in place of the running one. The running
-    copy keeps working until it exits; the next start uses the new one."""
-    mode = os.stat(new_file).st_mode
-    os.chmod(new_file, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    os.replace(new_file, appimage)
+    """Puts a downloaded AppImage in place of the running one, if it is a real
+    AppImage; the downloaded file is removed either way. The running copy keeps
+    working until it exits; the next start uses the new one."""
+    try:
+        if not is_appimage(new_file):
+            raise UpdateError("the downloaded file isn't a valid AppImage")
+        mode = os.stat(new_file).st_mode
+        os.chmod(new_file, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        os.replace(new_file, appimage)
+    except OSError as exc:
+        raise UpdateError(f"the new AppImage couldn't be put in place ({exc.strerror or exc})") from exc
+    finally:
+        if os.path.exists(new_file):
+            os.remove(new_file)

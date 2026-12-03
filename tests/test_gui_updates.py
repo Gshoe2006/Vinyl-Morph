@@ -82,3 +82,32 @@ def test_the_daily_check_respects_the_preference_and_interval(monkeypatch, tmp_p
     r = run_in_app(monkeypatch, tmp_path, check)
     assert calls == [False]  # only the last call was due, and it's automatic
     assert r["prefs"]["check_updates"] is True
+
+
+def test_the_banner_comes_back_after_a_restart(monkeypatch, tmp_path):
+    def first(win, result):
+        win._on_update_checked(NEWER, None, manual=False)  # saves the release with the settings
+        win._save_settings()
+
+    def second(win, result):
+        result["revealed"] = win.update_banner.get_revealed()
+        result["version"] = win.available_release.version if win.available_release else None
+
+    (tmp_path / "config").mkdir()  # where run_in_app points the settings file
+    run_in_app(monkeypatch, tmp_path, first)
+    r = run_in_app(monkeypatch, tmp_path, second)
+    assert r["version"] == "9.0.0", r
+    assert r["revealed"]
+
+
+def test_a_missing_appimage_path_is_reported_not_a_crash(monkeypatch, tmp_path):
+    monkeypatch.delenv("APPIMAGE", raising=False)
+
+    def check(win, result):
+        asset = ("Vinyl-Morph-9.0.0-x86_64.AppImage", "https://example.invalid/a")
+        win._start_update_download(updater.KIND_APPIMAGE, NEWER, asset)
+        result["status"] = win.status_label.get_label()
+        result["busy"] = win._downloading_update
+
+    r = run_in_app(monkeypatch, tmp_path, check)
+    assert r["status"] == "Couldn't find this AppImage's file to update it." and not r["busy"]

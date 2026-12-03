@@ -591,7 +591,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.check_updates = True       # once a day, ask GitHub whether a newer version is out
         self.last_update_check = 0.0    # time.time() of the last successful check
         self.available_release: Optional[updater.Release] = None
-        self._update_busy = False
+        self._checking_update = False
+        self._downloading_update = False
         self._applying_subject_type = False
         self._restoring_settings = False  # settings being applied: valve toggles stay quiet
         self._filling_trigger = False  # the trigger field is being filled for a LoRA
@@ -1312,6 +1313,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "edge_softness": self.edge_softness,
             "check_updates": self.check_updates,
             "last_update_check": self.last_update_check,
+            # So the banner comes back after a restart until the update is installed.
+            "update_release": updater.release_to_json(self.available_release)
+            if self.available_release else None,
         }
 
     def _apply_preferences(self, prefs: dict):
@@ -1328,9 +1332,19 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             pass
         self.check_updates = bool(prefs.get("check_updates", True))
         try:
-            self.last_update_check = float(prefs.get("last_update_check", 0.0))
+            last = float(prefs.get("last_update_check", 0.0))
         except (TypeError, ValueError):
-            self.last_update_check = 0.0
+            last = 0.0
+        # A time in the future (the clock changed) or not a number counts as never.
+        self.last_update_check = last if 0.0 <= last <= time.time() else 0.0
+        saved = prefs.get("update_release")
+        if saved:
+            try:
+                release = updater.release_from_json(saved)
+            except updater.UpdateError:
+                release = None
+            if release and updater.is_newer(release.version, __version__):
+                self._show_update(release)
 
     def _on_close_request(self, _window) -> bool:
         if self.cancel_event is not None:
@@ -2708,11 +2722,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         updates = Adw.PreferencesGroup(title="Updates")
         updates_row, updates_switch = make_switch_row(
             "Check for updates",
-            "Once a day, ask GitHub whether a newer version is out. Nothing else is sent.",
+            "Once a day, ask GitHub whether a newer version is out. "
+            "Your photos and settings never leave your computer.",
             self.check_updates,
         )
         updates.add(updates_row)
-        self._updates_switch = updates_switch
 
         def apply_updates(*_args):
             self.check_updates = updates_switch.get_active()
@@ -2745,9 +2759,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def check_for_updates(self, manual: bool):
         """Asks GitHub for the latest release, off the main thread."""
-        if self._update_busy:
+        if self._checking_update:
+            if manual:
+                self.status_label.set_label("Already checking for updates.")
             return
-        self._update_busy = True
+        self._checking_update = True
         if manual:
             self.status_label.set_label("Checking for updates...")
 
@@ -2756,28 +2772,47 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 release, error = updater.fetch_latest(), None
             except updater.UpdateError as exc:
                 release, error = None, str(exc)
+            except Exception as exc:  # anything unexpected must still reach the window
+                release, error = None, f"an unexpected error ({type(exc).__name__})"
             GLib.idle_add(self._on_update_checked, release, error, manual)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_update_checked(self, release: Optional[updater.Release], error: Optional[str],
                            manual: bool) -> bool:
-        self._update_busy = False
+        self._checking_update = False
+        # Counted even when it failed, so an offline machine tries once a day, not every start.
+        self.last_update_check = time.time()
         if release is None:
-            if manual:  # automatic checks fail quietly and try again another day
+            self._save_settings()
+            if manual:  # automatic checks fail quietly and try again tomorrow
                 self.status_label.set_label(f"Couldn't check for updates: {error}.")
             return False
-        self.last_update_check = time.time()
-        self._save_settings()
         if updater.is_newer(release.version, __version__):
-            self.available_release = release
-            self.update_banner.set_title(f"Vinyl-Morph {release.version} is available")
-            self.update_banner.set_revealed(True)
+            self._show_update(release)
             if manual:
                 self.open_update_dialog()
-        elif manual:
-            self.status_label.set_label(f"Vinyl-Morph {__version__} is the latest version.")
+        else:
+            self.available_release = None
+            self.update_banner.set_revealed(False)
+            if manual:
+                self.status_label.set_label(f"Vinyl-Morph {__version__} is the latest version.")
+        self._save_settings()
         return False
+
+    def _show_update(self, release: updater.Release):
+        self.available_release = release
+        self.update_banner.set_title(f"Vinyl-Morph {release.version} is available")
+        self.update_banner.set_revealed(True)
+
+    def _open_uri(self, uri: str) -> bool:
+        """Opens a link or file in its default app; says so when that fails."""
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+            return True
+        except GLib.Error as exc:
+            self.status_label.set_label(f"Couldn't open {uri}: {exc.message}.")
+            return False
 
     def open_update_dialog(self):
         release = self.available_release
@@ -2795,7 +2830,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         def chosen(response: str):
             if response == "notes" and release.page_url:
-                Gio.AppInfo.launch_default_for_uri(release.page_url, None)
+                self._open_uri(release.page_url)
             elif response in ("install", "download"):
                 self._start_update_download(kind, release, asset)
 
@@ -2805,50 +2840,64 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         name, url = asset
         if kind == updater.KIND_FLATPAK:
             # The sandbox can't write to Downloads: let the browser fetch the bundle.
-            Gio.AppInfo.launch_default_for_uri(url, None)
-            self.status_label.set_label(
-                f"Downloading {name} in your browser. Then run: flatpak install --user {name}"
-            )
+            if self._open_uri(url):
+                self.status_label.set_label(
+                    f"Downloading {name} in your browser. When it's done, install it with: "
+                    f"flatpak install --user ~/Downloads/{name}"
+                )
             return
-        if self._update_busy:
+        if self._downloading_update:
+            self.status_label.set_label("The update is already downloading.")
             return
-        self._update_busy = True
+        appimage = os.environ.get("APPIMAGE")
+        if kind == updater.KIND_APPIMAGE and not appimage:
+            self.status_label.set_label("Couldn't find this AppImage's file to update it.")
+            return
+        self._downloading_update = True
         if kind == updater.KIND_APPIMAGE:
-            dest = os.environ["APPIMAGE"] + ".new"  # beside it, so the swap is one rename
+            dest = appimage + ".new"  # beside it, so the swap is one rename
         else:
-            folder = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~")
-            dest = os.path.join(folder, name)
+            dest = os.path.join(updater.download_folder(), name)
+        self.status_label.set_label(f"Downloading Vinyl-Morph {release.version}...")
+        shown = [-1]
 
         def progress(done: int, total: int):
-            if total:
+            percent = done * 100 // total if total else -1
+            if percent != shown[0]:  # one status update per percent, not per chunk
+                shown[0] = percent
                 GLib.idle_add(self.status_label.set_label,
-                              f"Downloading Vinyl-Morph {release.version}... {done * 100 // total}%")
+                              f"Downloading Vinyl-Morph {release.version}... {percent}%")
 
         def work():
             try:
                 updater.download(url, dest, progress)
                 if kind == updater.KIND_APPIMAGE:
-                    updater.replace_appimage(dest, os.environ["APPIMAGE"])
+                    updater.replace_appimage(dest, appimage)
                 error = None
-            except (updater.UpdateError, OSError) as exc:
+            except updater.UpdateError as exc:
                 error = str(exc)
+            except Exception as exc:  # anything unexpected must still reach the window
+                error = f"an unexpected error ({type(exc).__name__})"
             GLib.idle_add(self._on_update_downloaded, kind, release, dest, error)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_update_downloaded(self, kind: str, release: updater.Release, dest: str,
                               error: Optional[str]) -> bool:
-        self._update_busy = False
+        self._downloading_update = False
         if error:
-            self.status_label.set_label(f"Couldn't download the update: {error}.")
+            self.status_label.set_label(f"Couldn't update: {error}.")
             return False
-        self.update_banner.set_revealed(False)
         if kind == updater.KIND_APPIMAGE:
+            # Installed: no banner, now or after the restart.
+            self.available_release = None
+            self.update_banner.set_revealed(False)
+            self._save_settings()
             self.status_label.set_label(
                 f"Updated to Vinyl-Morph {release.version}. Restart Vinyl-Morph to use it."
             )
-        else:
-            Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(dest, None), None)
+        elif self._open_uri(GLib.filename_to_uri(dest, None)):
+            # The banner stays until the package is installed and this version is replaced.
             self.status_label.set_label(
                 f"Downloaded {os.path.basename(dest)} to {os.path.dirname(dest)} and opened it "
                 "in your software installer."

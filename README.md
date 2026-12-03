@@ -2,6 +2,19 @@
 
 A native **Linux GTK4 + Libadwaita** desktop application that morphs human or animal photos into glossy inflatable PVC pooltoys complete with heat-welded pinch seams and a clear plastic air valve — powered 100% locally via PyTorch, Hugging Face `diffusers` (SDXL Depth ControlNet), and `rembg`.
 
+![Vinyl-Morph with a photo of an orange tabby and four results; the most toy-like is picked](docs/screenshot.png)
+
+## Gallery
+Each result is the most toy-like of four seeds, picked automatically, at Balanced quality with the subject type's preset and no LoRA.
+
+| Photo | Pooltoy |
+|:---:|:---:|
+| ![Orange tabby cat photo](docs/gallery/tabby_photo.jpg) | ![Orange tabby cat pooltoy](docs/gallery/tabby_toy.jpg) |
+| ![Corgi photo](docs/gallery/corgi_photo.jpg) | ![Corgi pooltoy](docs/gallery/corgi_toy.jpg) |
+| ![Macaw photo](docs/gallery/macaw_photo.jpg) | ![Macaw pooltoy](docs/gallery/macaw_toy.jpg) |
+
+Photos: Wikimedia Commons, CC0 ([tabby](https://commons.wikimedia.org/wiki/File:Red_tabby_sitting_on_a_cat_house.jpg), [corgi](https://commons.wikimedia.org/wiki/File:Fawn_and_white_Welsh_Corgi_puppy_standing_on_rear_legs_and_sticking_out_the_tongue.jpg), [macaw](https://commons.wikimedia.org/wiki/File:Macaw_parrot_sitting_on_a_tree_branch.jpg_.jpg)).
+
 ## Features
 - **100% Local AI Pipeline:** morphs run on your computer and your photos never leave it (the only network use is the one-time model download and the optional update check). Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
 - **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.

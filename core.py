@@ -112,6 +112,18 @@ PERSON_BODY = "inflatable vinyl doll, smooth seamless vinyl clothes painted on, 
 PERSON_NEGATIVE = "realistic skin, photo, fabric texture, wrinkles"
 
 
+# Furry pets stayed photo-like at Balanced: real fur and whiskers survived the
+# repaint. Describing a molded vinyl animal with fur only painted on, and keeping
+# fur texture out, turned a tuxedo cat into a glossy toy on every test seed; a
+# corgi, already toy-like, kept its look. Birds and other non-furry animals keep
+# the general wording.
+PET_WORDS = {"pet", "cat", "kitten", "kitty", "dog", "puppy", "pup", "corgi", "rabbit", "bunny",
+             "hamster", "fox", "bear", "ferret", "chinchilla"}
+PET_FACE = "same pose and face, smooth toy surface"
+PET_BODY = "smooth molded vinyl animal toy, fur shown only as simple painted shapes, rounded puffy body"
+PET_NEGATIVE = "fur texture, fluffy, whiskers, realistic animal photo"
+
+
 def parse_trigger_words(text: str) -> List[str]:
     """Trigger words typed for a LoRA ("pooltoy, inflatable") as a clean list."""
     words: List[str] = []
@@ -128,6 +140,17 @@ def is_person(params: "MorphParams") -> bool:
         return True
     words = re.findall(r"[a-z]+", params.subject.lower())
     return any(w in PERSON_WORDS or w.rstrip("s") in PERSON_WORDS for w in words)
+
+
+def is_furry_pet(params: "MorphParams") -> bool:
+    """Whether to use the vinyl-animal wording: Subject Type Pet, or a Subject
+    naming a furry animal (and not a person)."""
+    if is_person(params):
+        return False
+    if params.subject_type == "pet":
+        return True
+    words = re.findall(r"[a-z]+", params.subject.lower())
+    return any(w in PET_WORDS or w.rstrip("s") in PET_WORDS for w in words)
 
 # Picking the most toy-like of several drafts: CLIP compares each result with
 # these descriptions. The score is the image's similarity to the toy texts minus
@@ -644,6 +667,14 @@ def build_prompts(
             # apply to people, and dropping them keeps this under 77 tokens.
             negative_prompt = negative_prompt.replace(
                 "handlebars, safety label, ", "rainbow speckles, confetti, ")
+    elif is_furry_pet(p):
+        # A molded vinyl animal with painted-on fur (see PET_BODY).
+        prompt = prompt.replace("same pose and face", PET_FACE, 1)
+        if prompt_2 is not None:
+            # In place of the generic inflation words, to stay under 77 tokens.
+            prompt_2 = prompt_2.replace(inflation_desc, PET_BODY)
+        negative_prompt = negative_prompt.replace(
+            "real fur, hair strands, skin texture, ", f"{PET_NEGATIVE}, ")
     return prompt, prompt_2, negative_prompt
 
 

@@ -174,12 +174,14 @@ def test_fit_prompts_drops_trailing_tags_but_keeps_trigger():
 
 def test_every_prompt_fits_in_77_clip_tokens(clip_token_count):
     every_safe_tag = ["plinflatable"] + core.SAFE_TOGGLE_TAGS
-    for family, style, gloss, inflation, seam, subject in itertools.product(
+    for family, style, gloss, inflation, seam, subject, valve in itertools.product(
         [core.FAMILY_SDXL, core.FAMILY_SD15], STYLES, [0.2, 0.9], [0.2, 0.5, 0.9],
-        [0.2, 0.9], ["", "fluffy white golden retriever puppy"],
+        [0.2, 0.9], ["", "fluffy white golden retriever puppy", "young woman"],
+        [("classic", False), ("tube", True), ("none", False)],
     ):
         params = core.MorphParams(vinyl_style=style, gloss=gloss, inflation=inflation,
-                                  seam_prominence=seam, subject=subject, tint_rgb=(255, 95, 195))
+                                  seam_prominence=seam, subject=subject, tint_rgb=(255, 95, 195),
+                                  valve_style=valve[0], extra_valve=valve[1])
         prompt, prompt_2, neg = core.fit_prompts(params, family, every_safe_tag, keep=1,
                                                  count_tokens=clip_token_count)
         assert clip_token_count(prompt) <= core.CLIP_MAX_TOKENS, prompt
@@ -252,9 +254,25 @@ def test_people_get_the_doll_wording(subject, subject_type, expected):
     assert (core.PERSON_FACE in prompt) is expected
     assert (core.PERSON_BODY in prompt_2) is expected
     assert ("realistic skin" in negative) is expected
-    assert ("real fur" in negative) is not expected
+    assert ("fur" in negative) is not expected  # real fur, or the pet's fur texture
     sd15, _none, _neg = core.build_prompts(p, core.FAMILY_SD15)
     assert (core.PERSON_FACE in sd15) is expected
+
+
+@pytest.mark.parametrize("subject,subject_type,expected", [
+    ("", "pet", True), ("tuxedo cat", "custom", True), ("corgi puppy", "", True),
+    ("two dogs", "custom", True), ("robin", "small_animal", False), ("goldfish", "custom", False),
+    ("woman with her dog", "custom", False), ("", "person", False),  # people get the doll wording
+])
+def test_furry_pets_get_the_vinyl_animal_wording(subject, subject_type, expected):
+    p = core.MorphParams(subject=subject, subject_type=subject_type)
+    assert core.is_furry_pet(p) is expected
+    prompt, prompt_2, negative = core.build_prompts(p, core.FAMILY_SDXL)
+    assert (core.PET_FACE in prompt) is expected
+    assert (core.PET_BODY in prompt_2) is expected
+    assert ("fur texture" in negative) is expected
+    sd15, _none, sd15_negative = core.build_prompts(p, core.FAMILY_SD15)
+    assert (core.PET_FACE in sd15) is expected and ("whiskers" in sd15_negative) is expected
 
 
 def test_people_may_repaint_more_of_the_photo_than_animals():

@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Changed
+- Furry pets look like vinyl toys: with Subject Type Pet, or a Subject such as "cat" or
+  "corgi", the prompt describes a molded vinyl animal with its fur only painted on, and keeps
+  fur texture and whiskers out. A tuxedo cat used to keep its real fur at Balanced.
 - Smarter automatic valve placement: on people it goes on the side of the chest, so it no
   longer lands on a guitar or on hands holding something; on animals it moves off thin parts
   such as a bird's legs.

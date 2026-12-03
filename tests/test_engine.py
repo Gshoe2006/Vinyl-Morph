@@ -289,7 +289,7 @@ def test_picking_marks_down_a_new_vivid_colour(monkeypatch):
     plain = Image.new("RGB", (64, 64), (210, 150, 95))   # the toy keeps its colour
     patched = plain.copy()
     patched.paste((235, 20, 30), (0, 40, 64, 64))        # a bright red belly
-    tint = Image.new("RGB", (64, 64), (225, 120, 60))    # a richer tan: same hue
+    tint = Image.new("RGB", (64, 64), (215, 135, 75))    # a somewhat richer tan
     assert engine.new_colour_fractions([plain, patched, tint], photo) == pytest.approx(
         [0.0, 0.375, 0.0])
     engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))

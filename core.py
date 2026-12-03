@@ -114,7 +114,7 @@ PERSON_NEGATIVE = "realistic skin, photo, fabric texture, wrinkles"
 
 # Furry pets stayed photo-like at Balanced: real fur and whiskers survived the
 # repaint. Describing a molded vinyl animal with fur only painted on, and keeping
-# fur texture out, turned a tuxedo cat into a glossy toy on every test seed; a
+# fur texture out, made a tuxedo cat a glossy toy on most test seeds; a
 # corgi, already toy-like, kept its look. Birds and other non-furry animals keep
 # the general wording.
 PET_WORDS = {"pet", "cat", "kitten", "kitty", "dog", "puppy", "pup", "corgi", "rabbit", "bunny",
@@ -671,8 +671,10 @@ def build_prompts(
         # A molded vinyl animal with painted-on fur (see PET_BODY).
         prompt = prompt.replace("same pose and face", PET_FACE, 1)
         if prompt_2 is not None:
-            # In place of the generic inflation words, to stay under 77 tokens.
-            prompt_2 = prompt_2.replace(inflation_desc, PET_BODY)
+            # First, where the words weigh most (after the material, the cat kept a
+            # photo-like face), and in place of the generic inflation words, to stay
+            # under 77 tokens.
+            prompt_2 = f"{PET_BODY}, " + prompt_2.replace(f"{inflation_desc}, ", "")
         negative_prompt = negative_prompt.replace(
             "real fur, hair strands, skin texture, ", f"{PET_NEGATIVE}, ")
     return prompt, prompt_2, negative_prompt

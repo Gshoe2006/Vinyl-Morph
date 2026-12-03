@@ -67,6 +67,10 @@ from core import (  # noqa: F401
 
 
 STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
+# Backdrop colour spill (see InflatoEngine._suppress_backdrop_spill).
+SPILL_MIN_CHROMA = 40.0  # how coloured a backdrop must be; grey, white and black are ~0-15
+SPILL_REACH = 0.08       # how far inside the outline, as a fraction of the image's size
+SPILL_AMOUNT = 0.85      # how much of the tint is taken out right at the outline
 
 
 @dataclass
@@ -439,6 +443,42 @@ class InflatoEngine:
         new_w = max(floor, int(round((w * scale) / 64.0)) * 64)
         new_h = max(floor, int(round((h * scale) / 64.0)) * 64)
         return new_w, new_h
+
+    @staticmethod
+    def _suppress_backdrop_spill(image: Image.Image, mask: Image.Image) -> Image.Image:
+        """Removes a coloured backdrop's tint from the subject near its outline.
+
+        Light from a strongly coloured backdrop tints the fur or skin beside it
+        (an orange studio wall turned a corgi's white belly orange), and the model
+        exaggerated the tint into a red patch. Near the outline, the part of each
+        pixel's colour that points toward the backdrop's colour is taken out,
+        fading to nothing SPILL_REACH of the image's size inside. Neutral
+        backdrops (grey, white, black) are left alone.
+        """
+        from scipy.ndimage import distance_transform_edt
+
+        rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
+        inside = np.asarray(mask.convert("L")) > 127
+        if inside.all() or not inside.any():
+            return image
+        # The backdrop just around the subject, not the far corners of the photo.
+        dist_out = distance_transform_edt(~inside)
+        ring = (dist_out > 2) & (dist_out < 0.06 * max(inside.shape))
+        if not ring.any():
+            return image
+        backdrop = np.median(rgb[ring], axis=0)
+        chroma = backdrop - backdrop.mean()
+        strength = float(np.linalg.norm(chroma))
+        if strength < SPILL_MIN_CHROMA:
+            return image
+        unit = chroma / strength
+        reach = SPILL_REACH * max(inside.shape)
+        dist_in = distance_transform_edt(inside)
+        weight = np.clip(1.0 - dist_in / reach, 0.0, 1.0) * inside
+        pixel_chroma = rgb - rgb.mean(axis=2, keepdims=True)
+        toward = np.clip(pixel_chroma @ unit, 0.0, None)  # only the backdrop's direction
+        cleaned = rgb - (SPILL_AMOUNT * weight * toward)[..., None] * unit
+        return Image.fromarray(np.clip(cleaned, 0, 255).astype(np.uint8))
 
     def _extract_subject_mask(self, image: Image.Image) -> Image.Image:
         mask = remove(
@@ -951,8 +991,10 @@ class InflatoEngine:
                 status_cb("Isolating human/animal silhouette with rembg...")
             subject_mask = self._extract_subject_mask(work_img)
         if subject_mask is not None:
+            # work_img itself stays as it was: it is the Original background.
+            subject_img = self._suppress_backdrop_spill(work_img, subject_mask)
             soft_mask = subject_mask.filter(ImageFilter.GaussianBlur(radius=1.2))
-            isolated_subject = Image.composite(work_img, studio_bg, soft_mask)
+            isolated_subject = Image.composite(subject_img, studio_bg, soft_mask)
         else:
             isolated_subject = work_img
 

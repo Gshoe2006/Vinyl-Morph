@@ -111,22 +111,6 @@ def test_a_mask_that_misses_most_of_the_toy_falls_back_to_the_subject():
     assert backend.InflatoEngine._guard_alpha(holey, subject).getpixel((50, 70)) == 255
 
 
-def test_fine_texture_leaves_few_edges_but_outlines_stay(monkeypatch):
-    img = Image.new("RGB", (200, 200), (38, 40, 44))
-    img.paste((230, 230, 230), (40, 40, 160, 160))          # the subject's outline
-    rng = np.random.default_rng(0)                             # irregular lace-like speckle
-    for y in range(60, 140, 2):
-        for x in range(60, 140, 2):
-            if rng.random() < 0.3:
-                img.paste((40, 40, 40), (x, y, x + 2, y + 2))
-    def edge_count(size):
-        monkeypatch.setattr(backend, "EDGE_TEXTURE_FILTER", size)
-        return (np.asarray(backend.InflatoEngine._edge_map(img, None).convert("L")) > 0)
-    plain, smoothed = edge_count(0), edge_count(5)
-    assert smoothed[60:140, 60:140].sum() < plain[60:140, 60:140].sum() / 2  # most texture gone
-    assert smoothed[38:43, 60:140].any()                                  # outline kept
-
-
 def test_device_list_starts_with_auto_and_cpu():
     keys = [k for k, _ in backend.list_devices()]
     assert keys[:2] == [backend.DEVICE_AUTO, backend.DEVICE_CPU]

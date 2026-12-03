@@ -61,8 +61,6 @@ from core import (  # noqa: F401
 )
 
 
-# Median filter size applied before tracing edges (0 = off); see _edge_map.
-EDGE_TEXTURE_FILTER = 5
 # Median filter size applied to the photo before it is repainted (0 = off).
 INIT_TEXTURE_FILTER = 0
 
@@ -636,13 +634,7 @@ class InflatoEngine:
         """Canny edges of the subject (its outline, face and hair) for the edge ControlNet."""
         from skimage.feature import canny  # a rembg dependency
 
-        gray_img = image.convert("L")
-        if EDGE_TEXTURE_FILTER:
-            # Lace, knits and prints traced as dense edges, and the edge guide
-            # then painted them as rainbow speckle; a small median keeps
-            # outlines, faces and hands but drops fine texture.
-            gray_img = gray_img.filter(ImageFilter.MedianFilter(EDGE_TEXTURE_FILTER))
-        gray = np.asarray(gray_img, dtype=np.float64) / 255.0
+        gray = np.asarray(image.convert("L"), dtype=np.float64) / 255.0
         # Matches OpenCV's Canny(60, 140) after a 5x5 blur, which the tuning used:
         # sparser maps (sigma 2) lost curly hair, and the hat came back.
         edges = canny(gray, sigma=1.0, low_threshold=0.18, high_threshold=0.42)

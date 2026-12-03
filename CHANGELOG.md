@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-03
+
+### Fixed
+- Pets that match their background are cut out whole: a white puppy on a white blanket and a
+  dark tabby on a dark rug used to lose their bodies on every seed. Photos are now cut out
+  with BiRefNet, which also keeps a woman's shoulders the old model dropped. It takes about
+  5 s per photo on the CPU, once per photo (variations and re-morphs reuse it), and the first
+  morph downloads 0.9 GB more.
+
+### Changed
+- The automatic pick passes over results with a patch of colour much more vivid than anything
+  of that colour on the subject in the photo, such as a corgi given a bright red belly, or a
+  border collie whose chest took the grass's green. Only with the Natural finish and no LoRA,
+  since the other finishes add colour on purpose.
+
 ### Added
 - The README shows the app and a before/after gallery.
 

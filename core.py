@@ -628,6 +628,12 @@ def build_prompts(
         # apply; the doll's own terms take their room under the 77-token limit.
         negative_prompt = negative_prompt.replace(
             "real fur, hair strands, skin texture, ", f"{PERSON_NEGATIVE}, ")
+        if p.vinyl_style not in ("glitter", "beachball"):  # those are meant to be sparkly or striped
+            # Lace, knits and prints came out as rainbow confetti; this kept a bride's lace
+            # dress white and glossy. Pool-toy handlebars and safety labels don't
+            # apply to people, and dropping them keeps this under 77 tokens.
+            negative_prompt = negative_prompt.replace(
+                "handlebars, safety label, ", "rainbow speckles, confetti, ")
     return prompt, prompt_2, negative_prompt
 
 

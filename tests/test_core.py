@@ -282,3 +282,14 @@ def test_typed_trigger_words_lead_the_prompt_and_survive_fitting():
     assert prompt.startswith("pooltoy, inflatable, ")
     settings = core.params_to_settings(p)
     assert core.settings_to_params(settings).lora_trigger == "pooltoy, inflatable"
+
+
+@pytest.mark.parametrize("style,subject_type,expected", [
+    ("natural", "person", True), ("tinted", "person", True),
+    ("glitter", "person", False), ("beachball", "person", False),  # meant to sparkle or stripe
+    ("natural", "pet", False),
+])
+def test_people_avoid_rainbow_confetti(style, subject_type, expected):
+    p = core.MorphParams(vinyl_style=style, subject_type=subject_type, subject="corgi")
+    _a, _b, negative = core.build_prompts(p, core.FAMILY_SDXL)
+    assert ("rainbow speckles" in negative) is expected

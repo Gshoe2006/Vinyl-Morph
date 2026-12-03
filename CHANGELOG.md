@@ -16,6 +16,9 @@
   outline is now always part of the cut-out.
 
 ### Changed
+- Busy clothes on people (lace, knits, prints) no longer turn into rainbow confetti: a bride's
+  lace dress now comes out white and glossy on every test seed. Smoothing the photo or the
+  edge guide, or repainting less, didn't help; keeping speckles out of the prompt did.
 - People look much more like toys: with Subject Type Person, or a Subject that names a person
   ("woman", "boy"...), the prompt describes an inflatable doll with a toy face and vinyl
   clothes, and Vinyl Strength can repaint more of the photo (up to 0.85 instead of 0.78).

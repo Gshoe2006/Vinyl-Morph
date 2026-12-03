@@ -68,9 +68,10 @@ from core import (  # noqa: F401
 
 STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
 # Backdrop colour spill (see InflatoEngine._suppress_backdrop_spill).
-SPILL_MIN_CHROMA = 40.0  # how coloured a backdrop must be; grey, white and black are ~0-15
-SPILL_REACH = 0.08       # how far inside the outline, as a fraction of the image's size
-SPILL_AMOUNT = 0.85      # how much of the tint is taken out right at the outline
+SPILL_MIN_CHROMA = 60.0  # how coloured a backdrop must be; grey, white and black are ~0-15
+SPILL_REACH = 0.15       # how far inside the outline, as a fraction of the image's size
+SPILL_HUE_DEGREES = 8.0  # colours further than this from the backdrop's hue are kept
+SPILL_KEEP = 0.5         # the saturation kept, as a fraction of the backdrop's
 
 
 @dataclass
@@ -446,14 +447,17 @@ class InflatoEngine:
 
     @staticmethod
     def _suppress_backdrop_spill(image: Image.Image, mask: Image.Image) -> Image.Image:
-        """Removes a coloured backdrop's tint from the subject near its outline.
+        """Tones down a coloured backdrop's tint on the subject near its outline.
 
-        Light from a strongly coloured backdrop tints the fur or skin beside it
-        (an orange studio wall turned a corgi's white belly orange), and the model
-        exaggerated the tint into a red patch. Near the outline, the part of each
-        pixel's colour that points toward the backdrop's colour is taken out,
-        fading to nothing SPILL_REACH of the image's size inside. Neutral
-        backdrops (grey, white, black) are left alone.
+        Light from a strongly coloured backdrop tints the fur beside it (an orange
+        studio wall turned a corgi's white belly orange), and the model
+        exaggerated the tint into a red patch. The tint has the backdrop's hue and
+        is more saturated than the subject's own colours: the belly was 2 degrees
+        from the backdrop's hue at saturation 97, while the tan coat (7 degrees,
+        68) and skin (4-7 degrees, about 60) are less saturated. So only colour of
+        nearly the backdrop's hue is capped, at SPILL_KEEP of the backdrop's
+        saturation, fading out SPILL_REACH of the image's size inside the outline.
+        Neutral backdrops (grey, white, black) are left alone.
         """
         from scipy.ndimage import distance_transform_edt
 
@@ -472,12 +476,14 @@ class InflatoEngine:
         if strength < SPILL_MIN_CHROMA:
             return image
         unit = chroma / strength
-        reach = SPILL_REACH * max(inside.shape)
-        dist_in = distance_transform_edt(inside)
-        weight = np.clip(1.0 - dist_in / reach, 0.0, 1.0) * inside
         pixel_chroma = rgb - rgb.mean(axis=2, keepdims=True)
-        toward = np.clip(pixel_chroma @ unit, 0.0, None)  # only the backdrop's direction
-        cleaned = rgb - (SPILL_AMOUNT * weight * toward)[..., None] * unit
+        toward = pixel_chroma @ unit
+        size = np.linalg.norm(pixel_chroma, axis=2)
+        angle = np.degrees(np.arccos(np.clip(toward / np.maximum(size, 1e-6), -1.0, 1.0)))
+        same_hue = np.clip(1.0 - angle / SPILL_HUE_DEGREES, 0.0, 1.0)
+        near = np.clip(1.0 - distance_transform_edt(inside) / (SPILL_REACH * max(inside.shape)), 0.0, 1.0)
+        excess = np.clip(toward - SPILL_KEEP * strength, 0.0, None)
+        cleaned = rgb - (excess * same_hue * near * inside)[..., None] * unit
         return Image.fromarray(np.clip(cleaned, 0, 255).astype(np.uint8))
 
     def _extract_subject_mask(self, image: Image.Image) -> Image.Image:

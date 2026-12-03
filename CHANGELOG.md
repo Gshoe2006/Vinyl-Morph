@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-03
 
 ### Added
 - **Trigger Words** for a LoRA, next to its tags: many LoRAs don't store the words they were

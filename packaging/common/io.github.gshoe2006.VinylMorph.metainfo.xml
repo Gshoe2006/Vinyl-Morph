@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.3.0" date="2026-12-03">
+      <description>
+        <p>People turn into glossy vinyl dolls, Quick Preview picks the most toy-like draft for you, Turbo works with pooltoy LoRAs, and you can type trigger words for LoRAs that don't list their own.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-01">
       <description>
         <p>Turbo quality renders about three times faster, a Shape Guide slider trades likeness against toy look, and valves come in four designs with an optional second valve. SD 1.5 LoRAs keep their shapes too.</p>

@@ -13,6 +13,9 @@
   that suits your install: an AppImage replaces itself, a .deb or .rpm opens in your software
   installer, a Flatpak bundle downloads with its install command, and AUR or git installs get
   the command to run.
+- **Batch Folder picks the best result**: with Variations set to 2 or 4, each photo is morphed
+  that many times with different seeds and the most toy-like result is saved. On the command
+  line, `--best-of N` does the same.
 
 ## [0.3.0] - 2026-12-03
 

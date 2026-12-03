@@ -19,7 +19,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **LoRA Tags:** Tick the material, valve, face and shape tags a LoRA was trained on (e.g. `ultragloss` vs `matte`, `valve on belly` vs `no valve`). Body tags are never offered. Choices are remembered per LoRA.
 - **Subject & Variations:** Name what's in the photo ("white puppy") and make 1, 2 or 4 variations at once, then pick one from the thumbnail strip.
 - **Compare:** Drag a before/after divider across the result.
-- **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it.
+- **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it. With Variations at 2 or 4, each photo gets that many results and the most toy-like is saved (`--best-of N` on the command line).
 - **More finishes:** Glitter Vinyl, Metallic Foil and Beach-Ball Stripes, alongside Natural, Tinted and Translucent.
 - **Remembers your settings** (sliders, finish, LoRA, tags, base model) in `~/.config/vinyl-morph/settings.json`.
 - **Sharp exports:** Exports and batch results are upscaled 4× with Real-ESRGAN (64 MB, downloaded on first use) instead of stretched from the model's ~768–1024 px.

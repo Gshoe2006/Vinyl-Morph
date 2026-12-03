@@ -1094,7 +1094,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         var_lbl = Gtk.Label(label="Variations:")
         self.var_dropdown = Gtk.DropDown.new_from_strings([str(n) for n in VARIATION_COUNTS])
         self.var_dropdown.set_selected(0)
-        self.var_dropdown.set_tooltip_text("Make several results with different seeds, then pick one")
+        self.var_dropdown.set_tooltip_text(
+            "Make several results with different seeds, then pick one. In Batch Folder, "
+            "the most toy-like of them is saved for each photo."
+        )
         var_box.append(var_lbl)
         var_box.append(self.var_dropdown)
         gen_row.append(var_box)
@@ -2500,6 +2503,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         random_seeds = self.seed_random_check.get_active()
         self._batch_upscale = self.upscale_switch.get_active()
         self._batch_settings = self._settings_dict()
+        # With several Variations, each photo gets that many results and the
+        # most toy-like is saved.
+        self._batch_variations = VARIATION_COUNTS[self.var_dropdown.get_selected()]
         self._clear_variations()
         self._enter_busy()
         thread = threading.Thread(
@@ -2526,28 +2532,46 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._on_batch_complete, 0, [], out_dir, f"Can't create {out_dir}: {exc}", None)
             return
 
+        tries = max(1, getattr(self, "_batch_variations", 1))
         for idx, path in enumerate(photos):
             name = os.path.basename(path)
             if cancel_event.is_set():
                 break
-            seed = random.randint(0, SEED_MAX) if random_seeds else base_params.seed
-            params = dataclasses.replace(base_params, seed=seed)
-
-            def update_step(step: int, total: int, idx=idx, name=name):
-                if cancel_event.is_set():
-                    return
-                GLib.idle_add(self.progress.set_fraction, (idx + step / float(total)) / count)
-                GLib.idle_add(
-                    self.status_label.set_label,
-                    f"Batch {idx + 1}/{count}: {name} — step {step}/{total}",
-                )
+            first_seed = random.randint(0, SEED_MAX) if random_seeds else base_params.seed
 
             GLib.idle_add(self.status_label.set_label, f"Batch {idx + 1}/{count}: {name}")
             try:
                 photo = Image.open(path).convert("RGB")
-                out_img = self.engine.morph(
-                    photo, params, step_cb=update_step, cancel_event=cancel_event
-                )
+                results = []
+                for k in range(tries):
+                    params = dataclasses.replace(base_params, seed=(first_seed + k) % (SEED_MAX + 1))
+                    label = f"{name} ({k + 1}/{tries})" if tries > 1 else name
+
+                    def update_step(step: int, total: int, idx=idx, k=k, label=label):
+                        if cancel_event.is_set():
+                            return
+                        done = idx + (k + step / float(total)) / tries
+                        GLib.idle_add(self.progress.set_fraction, done / count)
+                        GLib.idle_add(
+                            self.status_label.set_label,
+                            f"Batch {idx + 1}/{count}: {label} — step {step}/{total}",
+                        )
+
+                    out_img = self.engine.morph(
+                        photo, params, step_cb=update_step, cancel_event=cancel_event
+                    )
+                    results.append((out_img, self.engine.get_cache(), params))
+                if len(results) > 1:
+                    GLib.idle_add(self.status_label.set_label,
+                                  f"Batch {idx + 1}/{count}: picking the most toy-like of {name}...")
+                    try:
+                        scores = self.engine.toy_scores(
+                            [r[0] for r in results], source=photo, keep_hair=is_person(base_params))
+                        out_img, cache, params = results[best_index(scores)]
+                    except Exception:
+                        out_img, cache, params = results[0]  # picking is a convenience
+                    self.engine.set_cache(cache)  # export and history use the kept result
+                seed = params.seed
                 stem = os.path.splitext(name)[0]
                 if self._batch_upscale:
                     out_img = self.engine.export_image(params.bg_mode, True) or out_img
@@ -2591,6 +2615,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.progress.set_fraction(1.0 if saved and not was_cancelled else 0.0)
         verb = "Batch cancelled" if was_cancelled else "Batch finished"
         message = f"{verb}: saved {saved} pooltoy{'s' if saved != 1 else ''} to {out_dir}."
+        if getattr(self, "_batch_variations", 1) > 1 and saved:
+            message += f" Each is the most toy-like of {self._batch_variations}."
         if failed:
             message += f" Couldn't morph {len(failed)}: {', '.join(failed[:3])}"
             if len(failed) > 3:

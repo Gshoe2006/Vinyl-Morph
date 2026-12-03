@@ -63,6 +63,8 @@ from core import (  # noqa: F401
 
 # Median filter size applied before tracing edges (0 = off); see _edge_map.
 EDGE_TEXTURE_FILTER = 5
+# Median filter size applied to the photo before it is repainted (0 = off).
+INIT_TEXTURE_FILTER = 0
 
 
 @dataclass
@@ -901,6 +903,10 @@ class InflatoEngine:
         )
 
         pre_smooth = 1.0 + (params.gloss * 2.5)
+        if INIT_TEXTURE_FILTER:
+            # Busy fabric (lace, knits) repainted as rainbow speckle; a median
+            # flattens fine texture but keeps the shapes of clothes and faces.
+            styled_subject = styled_subject.filter(ImageFilter.MedianFilter(INIT_TEXTURE_FILTER))
         init_img = styled_subject.filter(ImageFilter.GaussianBlur(radius=pre_smooth))
 
         valve_points = self._valve_points(params, subject_mask, (target_w, target_h))

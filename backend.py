@@ -67,11 +67,6 @@ from core import (  # noqa: F401
 
 
 STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
-# Backdrop colour spill (see InflatoEngine._suppress_backdrop_spill).
-SPILL_MIN_CHROMA = 60.0  # how coloured a backdrop must be; grey, white and black are ~0-15
-SPILL_REACH = 0.15       # how far inside the outline, as a fraction of the image's size
-SPILL_HUE_DEGREES = 6.0  # colours further than this from the backdrop's hue are kept
-SPILL_KEEP = 0.25        # the saturation kept, as a fraction of the backdrop's
 
 
 @dataclass
@@ -444,51 +439,6 @@ class InflatoEngine:
         new_w = max(floor, int(round((w * scale) / 64.0)) * 64)
         new_h = max(floor, int(round((h * scale) / 64.0)) * 64)
         return new_w, new_h
-
-    @staticmethod
-    def _suppress_backdrop_spill(image: Image.Image, mask: Image.Image) -> Image.Image:
-        """Tones down a coloured backdrop's tint on the subject near its outline.
-
-        Light from a strongly coloured backdrop tints the fur beside it (an orange
-        studio wall turned a corgi's white belly orange), and the model
-        exaggerated the tint into a red patch. The tint has the backdrop's hue and
-        is more saturated than the subject's own colours: the belly was 2 degrees
-        from the backdrop's hue at saturation 97, while the tan coat (7 degrees,
-        68) and skin (4-7 degrees, about 60) are less saturated. So only pixels of
-        nearly the backdrop's hue have their saturation capped, at SPILL_KEEP of
-        the backdrop's, fading out SPILL_REACH of the image's size inside the
-        outline.
-        Neutral backdrops (grey, white, black) are left alone.
-        """
-        from scipy.ndimage import distance_transform_edt
-
-        rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
-        inside = np.asarray(mask.convert("L")) > 127
-        if inside.all() or not inside.any():
-            return image
-        # The backdrop just around the subject, not the far corners of the photo.
-        dist_out = distance_transform_edt(~inside)
-        ring = (dist_out > 2) & (dist_out < 0.06 * max(inside.shape))
-        if not ring.any():
-            return image
-        backdrop = np.median(rgb[ring], axis=0)
-        chroma = backdrop - backdrop.mean()
-        strength = float(np.linalg.norm(chroma))
-        if strength < SPILL_MIN_CHROMA:
-            return image
-        unit = chroma / strength
-        pixel_chroma = rgb - rgb.mean(axis=2, keepdims=True)
-        toward = pixel_chroma @ unit
-        size = np.linalg.norm(pixel_chroma, axis=2)
-        angle = np.degrees(np.arccos(np.clip(toward / np.maximum(size, 1e-6), -1.0, 1.0)))
-        same_hue = np.clip(1.0 - angle / SPILL_HUE_DEGREES, 0.0, 1.0)
-        near = np.clip(1.0 - distance_transform_edt(inside) / (SPILL_REACH * max(inside.shape)), 0.0, 1.0)
-        # The whole colour is scaled down, not just its part along the backdrop's
-        # hue: a belly left salmon-pink still came out red.
-        keep = np.minimum(1.0, SPILL_KEEP * strength / np.maximum(size, 1e-6))
-        factor = 1.0 - (1.0 - keep) * same_hue * near * inside
-        cleaned = rgb.mean(axis=2, keepdims=True) + pixel_chroma * factor[..., None]
-        return Image.fromarray(np.clip(cleaned, 0, 255).astype(np.uint8))
 
     def _extract_subject_mask(self, image: Image.Image) -> Image.Image:
         mask = remove(
@@ -1001,10 +951,8 @@ class InflatoEngine:
                 status_cb("Isolating human/animal silhouette with rembg...")
             subject_mask = self._extract_subject_mask(work_img)
         if subject_mask is not None:
-            # work_img itself stays as it was: it is the Original background.
-            subject_img = self._suppress_backdrop_spill(work_img, subject_mask)
             soft_mask = subject_mask.filter(ImageFilter.GaussianBlur(radius=1.2))
-            isolated_subject = Image.composite(subject_img, studio_bg, soft_mask)
+            isolated_subject = Image.composite(work_img, studio_bg, soft_mask)
         else:
             isolated_subject = work_img
 

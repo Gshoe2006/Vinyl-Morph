@@ -239,32 +239,3 @@ def test_device_checked_knows_when_a_probe_is_needed(monkeypatch):
     assert not backend.device_checked("auto")  # cuda:1 is still unchecked
     backend._device_problems["cuda:1"] = "invalid kernel file"
     assert backend.device_checked("auto")
-
-
-def _spill_scene(backdrop):
-    """A 200x200 photo: backdrop around a white subject whose bottom edge is
-    lit by the backdrop's colour, with a tan patch in the middle."""
-    img = Image.new("RGB", (200, 200), backdrop)
-    img.paste((235, 230, 225), (40, 40, 160, 180))   # white fur
-    img.paste((197, 104, 64), (60, 150, 140, 180))   # orange-lit belly at the edge
-    img.paste((165, 106, 69), (80, 60, 120, 100))    # tan coat
-    mask = Image.new("L", (200, 200), 0)
-    mask.paste(255, (40, 40, 160, 180))
-    return img, mask
-
-
-def test_a_coloured_backdrops_tint_is_toned_down():
-    img, mask = _spill_scene((218, 90, 42))  # an orange studio wall
-    out = np.asarray(backend.InflatoEngine._suppress_backdrop_spill(img, mask)).astype(int)
-    src = np.asarray(img).astype(int)
-    saturation = lambda p: p.max() - p.min()
-    assert saturation(out[175, 100]) < 0.7 * saturation(src[175, 100])  # the belly's tint
-    assert np.abs(out[80, 100] - src[80, 100]).max() <= 2   # the tan coat keeps its colour
-    assert (out[10, 10] == src[10, 10]).all()               # the backdrop itself is untouched
-
-
-def test_neutral_backdrops_change_nothing():
-    for backdrop in ((38, 40, 44), (250, 250, 250), (10, 10, 10)):
-        img, mask = _spill_scene(backdrop)
-        out = backend.InflatoEngine._suppress_backdrop_spill(img, mask)
-        assert np.array_equal(np.asarray(out), np.asarray(img))

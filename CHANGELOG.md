@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+- Smarter automatic valve placement: on people it goes on the side of the chest, so it no
+  longer lands on a guitar or on hands holding something; on animals it moves off thin parts
+  such as a bird's legs.
+
 ### Added
 - **Updates**: once a day Vinyl-Morph asks GitHub whether a newer version is out (turn it off
   in Preferences, or check any time from the menu). A banner offers the update, done the way

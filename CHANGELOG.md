@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
 ### Changed
 - Furry pets look like vinyl toys: with Subject Type Pet, or a Subject such as "cat" or
   "corgi", the prompt describes a molded vinyl animal with its fur only painted on, and keeps

@@ -56,7 +56,7 @@ def test_launcher_runs_the_installed_app_and_cli():
 
 def test_packages_ship_every_module():
     script = read("packaging", "build-packages.sh")
-    for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "requirements.txt"):
+    for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "updater.py", "requirements.txt"):
         assert module in script
 
 

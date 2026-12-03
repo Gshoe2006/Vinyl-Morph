@@ -70,8 +70,8 @@ STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
 # Backdrop colour spill (see InflatoEngine._suppress_backdrop_spill).
 SPILL_MIN_CHROMA = 60.0  # how coloured a backdrop must be; grey, white and black are ~0-15
 SPILL_REACH = 0.15       # how far inside the outline, as a fraction of the image's size
-SPILL_HUE_DEGREES = 8.0  # colours further than this from the backdrop's hue are kept
-SPILL_KEEP = 0.5         # the saturation kept, as a fraction of the backdrop's
+SPILL_HUE_DEGREES = 6.0  # colours further than this from the backdrop's hue are kept
+SPILL_KEEP = 0.25        # the saturation kept, as a fraction of the backdrop's
 
 
 @dataclass

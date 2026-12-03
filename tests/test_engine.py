@@ -96,19 +96,19 @@ def test_turbo_stacks_with_the_pooltoy_lora_and_restores_the_scheduler():
     assert engine.pipe.calls[-1] == "disable"
 
 
-def test_a_mask_that_misses_most_of_the_toy_falls_back_to_the_subject():
+def test_the_cut_out_keeps_the_painted_toy_but_not_empty_backdrop():
     subject = Image.new("L", (100, 100), 0)
     subject.paste(255, (20, 10, 80, 90))
+    render = Image.new("RGB", (100, 100), backend.STUDIO_BG)
+    render.paste((230, 220, 200), (20, 10, 80, 70))        # pale vinyl body
     head_only = Image.new("L", (100, 100), 0)
-    head_only.paste(255, (20, 10, 80, 30))   # rembg found the head only
-    fixed = backend.InflatoEngine._guard_alpha(head_only, subject)
-    assert fixed.getpixel((50, 70)) == 255   # the body is back
+    head_only.paste(255, (20, 10, 80, 30))                 # rembg found the head only
+    fixed = backend.InflatoEngine._guard_alpha(head_only, subject, render)
+    assert fixed.getpixel((50, 50)) == 255   # the pale body is back
+    assert fixed.getpixel((50, 82)) == 0     # plain backdrop inside the outline stays out
     good = Image.new("L", (100, 100), 0)
-    good.paste(255, (15, 5, 85, 95))          # a puffier toy, found whole
-    assert backend.InflatoEngine._guard_alpha(good, subject).tobytes() == good.tobytes()
-    holey = good.copy()
-    holey.paste(0, (40, 60, 60, 80))           # a ragged hole inside the subject
-    assert backend.InflatoEngine._guard_alpha(holey, subject).getpixel((50, 70)) == 255
+    good.paste(255, (15, 5, 85, 95))
+    assert backend.InflatoEngine._guard_alpha(good, subject, render).tobytes() == good.tobytes()
 
 
 def test_device_list_starts_with_auto_and_cpu():

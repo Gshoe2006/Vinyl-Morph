@@ -63,6 +63,9 @@ from core import (  # noqa: F401
 
 
 
+STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
+
+
 @dataclass
 class CachedMorphLayers:
     orig_size: Tuple[int, int]
@@ -434,16 +437,23 @@ class InflatoEngine:
         return expanded.filter(ImageFilter.GaussianBlur(radius=4.0))
 
     @staticmethod
-    def _guard_alpha(morphed_alpha: Image.Image, subject_mask: Image.Image) -> Image.Image:
+    def _guard_alpha(
+        morphed_alpha: Image.Image, subject_mask: Image.Image, morphed: Image.Image
+    ) -> Image.Image:
         """rembg on the finished toy sometimes misses pale vinyl against the grey
         backdrop (a corgi draft kept only its head; a bride's skirt came out in
         ragged pieces). The morph keeps the subject's shape, so the subject's own
-        outline, shrunk slightly to avoid a grey fringe where the toy is slimmer,
-        is always part of the cut-out."""
+        outline, shrunk slightly, is added back wherever the toy was painted.
+        Where the render left plain backdrop inside the outline (a grey patch by a
+        cat's shoulder), it stays out."""
         size = morphed_alpha.size
         k = max(3, min(size) // 80) | 1  # an odd filter size, ~1% of the image
-        core_region = subject_mask.convert("L").resize(size).filter(ImageFilter.MinFilter(k))
-        return ImageChops.lighter(morphed_alpha.convert("L"), core_region)
+        core_region = np.asarray(
+            subject_mask.convert("L").resize(size).filter(ImageFilter.MinFilter(k))) > 128
+        rgb = np.asarray(morphed.convert("RGB").resize(size), dtype=np.int16)
+        painted = np.abs(rgb - np.array(STUDIO_BG, dtype=np.int16)).sum(axis=2) > 36
+        add = Image.fromarray((core_region & painted).astype(np.uint8) * 255)
+        return ImageChops.lighter(morphed_alpha.convert("L"), add)
 
     @staticmethod
     def _find_auto_valve_point(mask: Image.Image) -> Tuple[int, int]:
@@ -867,7 +877,7 @@ class InflatoEngine:
         work_img = source_img.convert("RGB").resize((target_w, target_h), Image.Resampling.LANCZOS)
 
         subject_mask: Optional[Image.Image] = None
-        studio_bg = Image.new("RGB", (target_w, target_h), (38, 40, 44))
+        studio_bg = Image.new("RGB", (target_w, target_h), STUDIO_BG)
 
         if params.isolate_subject and params.subject_mask is not None:
             # A mask the user painted replaces rembg's.
@@ -990,7 +1000,7 @@ class InflatoEngine:
             if status_cb:
                 status_cb("Extracting morphed pooltoy alpha & caching layers...")
             morphed_alpha = self._guard_alpha(
-                self._extract_subject_mask(morphed_studio), subject_mask
+                self._extract_subject_mask(morphed_studio), subject_mask, morphed_studio
             )
             allowed_region = self._dilate_mask(subject_mask, params.inflation)
             # The edge is softened when compositing (edge_softness), so it can

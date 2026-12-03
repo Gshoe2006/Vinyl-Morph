@@ -124,6 +124,12 @@ With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every op
 - **First Launch:** Hugging Face `diffusers` and `rembg` will download model weights (~7.5 GB total) to `~/.cache/huggingface` and `~/.u2net` on the first morph. The first morph with an SD 1.5 LoRA downloads another ~2.7 GB (SD 1.5 and its depth ControlNet).
 - **SD 1.5 vs SDXL:** SD 1.5 morphs are about 3× faster (≈27 s vs ≈90 s per morph on a Radeon 890M) at lower resolution. Only one model family is kept in memory; switching LoRA family reloads models.
 
+## Known Limitations
+- **Furry pets** can stay photo-like at Balanced; their Turbo drafts (Quick Preview) usually look more like vinyl.
+- **People with big objects** (a guitar, a bike) stay photo-like, and the automatic valve can land on the object: turn on **Manual Valve** and click where it should go.
+- **Curly hair** sometimes turns cap-like; Quick Preview's automatic pick helps find a seed that keeps it.
+- Results depend a lot on the seed: Quick Preview renders four drafts to choose from.
+
 ## License
 
 Vinyl-Morph is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).

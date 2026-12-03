@@ -560,6 +560,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.lora_family: Optional[str] = None
         self.sd15_base_path: Optional[str] = None  # None = default Stable Diffusion 1.5
         self.lora_tag_choices: Dict[str, List[str]] = {}  # per LoRA file
+        self.lora_trigger_words: Dict[str, str] = {}  # typed trigger words, per LoRA file
         self.source_path: Optional[str] = None
         self.variations: List[Variation] = []
         self.selected_variation = -1
@@ -586,6 +587,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.edge_softness = 1.0
         self._applying_subject_type = False
         self._restoring_settings = False  # settings being applied: valve toggles stay quiet
+        self._filling_trigger = False  # the trigger field is being filled for a LoRA
 
         self._build_ui()
         self._install_actions()
@@ -1083,7 +1085,22 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         gen_row.append(var_box)
 
         self.tags_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        trigger_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        trigger_box.set_valign(Gtk.Align.START)
+        trigger_lbl = Gtk.Label(label="Trigger Words:")
+        self.lora_trigger_entry = Gtk.Entry()
+        self.lora_trigger_entry.set_placeholder_text("e.g. pooltoy, inflatable")
+        self.lora_trigger_entry.set_width_chars(20)
+        self.lora_trigger_entry.set_tooltip_text(
+            "Words this LoRA was trained with, if it doesn't list them itself (see its "
+            "download page). They are always added to the prompt."
+        )
+        self.lora_trigger_entry.connect("changed", self._on_lora_trigger_changed)
+        trigger_box.append(trigger_lbl)
+        trigger_box.append(self.lora_trigger_entry)
+        self.tags_row.append(trigger_box)
         tags_lbl = Gtk.Label(label="LoRA Tags:")
+        self.tags_lbl = tags_lbl
         tags_lbl.set_valign(Gtk.Align.START)
         tags_lbl.set_margin_top(2)
         tags_lbl.set_tooltip_text(
@@ -1097,7 +1114,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.tags_flow.set_hexpand(True)
         self.tags_row.append(tags_lbl)
         self.tags_row.append(self.tags_flow)
-        self.tags_row.set_visible(False)  # shown while a LoRA with tags is loaded
+        self.tags_row.set_visible(False)  # shown while a LoRA is loaded
         rows_box.append(self.tags_row)
 
         self.morph_btn = Gtk.Button(label="Morph!")
@@ -1168,6 +1185,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "lora_path": self.lora_path,
             "sd15_base_path": self.sd15_base_path,
             "lora_tag_choices": self.lora_tag_choices,
+            "lora_trigger_words": self.lora_trigger_words,
+            "lora_trigger": self.lora_trigger_words.get(self.lora_path, "") if self.lora_path else "",
             "upscale": self.upscale_switch.get_active(),
             "detail_pass": self.detail_switch.get_active(),
             "shape_guide": self.shape_guide_scale.get_value(),
@@ -1249,6 +1268,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         restore("lora_tag_choices", lambda v: self.lora_tag_choices.update(
             {str(k): [str(t) for t in tags] for k, tags in dict(v).items()}
         ))
+        restore("lora_trigger_words", lambda v: self.lora_trigger_words.update(
+            {str(k): str(words) for k, words in dict(v).items()}
+        ))
+        if isinstance(s.get("lora_trigger"), str) and isinstance(s.get("lora_path"), str):
+            # A preset or result PNG: the words it was made with, for its LoRA.
+            self.lora_trigger_words[s["lora_path"]] = s["lora_trigger"]
         restore("upscale", lambda v: self.upscale_switch.set_active(bool(v)))
         restore("detail_pass", lambda v: self.detail_switch.set_active(bool(v)))
         restore("shape_guide", lambda v: self.shape_guide_scale.set_value(float(v)))
@@ -1528,6 +1553,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         replaced = name in self.presets
         settings = self._settings_dict()
         settings.pop("lora_tag_choices", None)  # kept per LoRA, not per preset
+        settings.pop("lora_trigger_words", None)
         settings["lora_tags"] = self.lora_tag_choices.get(self.lora_path) if self.lora_path else None
         self.presets[name] = settings
         self.preset_name_entry.set_text("")
@@ -1755,6 +1781,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._clear_tag_toggles()
         self.status_label.set_label(f"Stopped using LoRA {name}. Morphs will use SDXL.")
 
+    def _on_lora_trigger_changed(self, entry: Gtk.Entry):
+        if self.lora_path is not None and not self._filling_trigger:
+            self.lora_trigger_words[self.lora_path] = entry.get_text()
+
     def _clear_tag_toggles(self):
         child = self.tags_flow.get_first_child()
         while child is not None:
@@ -1779,7 +1809,15 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             check.set_active(tag in chosen)
             check.connect("toggled", self._on_tag_toggled, tag)
             self.tags_flow.append(check)
-        self.tags_row.set_visible(bool(info.trigger or info.available))
+        has_tags = bool(info.trigger or info.available)
+        self.tags_lbl.set_visible(has_tags)
+        self.tags_flow.set_visible(has_tags)
+        self._filling_trigger = True
+        try:
+            self.lora_trigger_entry.set_text(self.lora_trigger_words.get(self.lora_path, ""))
+        finally:
+            self._filling_trigger = False
+        self.tags_row.set_visible(True)  # the trigger words field, at least
 
     def _on_tag_toggled(self, btn: Gtk.CheckButton, tag: str):
         if self.lora_path is None:
@@ -1995,6 +2033,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             lora_scale=self.lora_scale.get_value(),
             sd15_base=self.sd15_base_path,
             lora_tags=self.lora_tag_choices.get(self.lora_path) if self.lora_path else None,
+            lora_trigger=self.lora_trigger_words.get(self.lora_path, "") if self.lora_path else "",
             bg_mode=BG_MODE_KEYS[self.bg_dropdown.get_selected()],
             vinyl_style=VINYL_STYLE_KEYS[self.vinyl_dropdown.get_selected()],
             tint_rgb=self._get_selected_tint_rgb(),

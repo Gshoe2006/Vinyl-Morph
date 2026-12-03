@@ -264,3 +264,21 @@ def test_people_may_repaint_more_of_the_photo_than_animals():
     assert core.morph_strength(1.0, "natural", False, person=True) == 0.85  # capped
     assert core.morph_strength(1.0, "natural", False) == 0.78  # animals keep the old cap
     assert core.is_person(person)
+
+
+def test_typed_trigger_words_are_cleaned():
+    assert core.parse_trigger_words(" pooltoy,  inflatable  toy ,,Pooltoy ") == ["pooltoy", "inflatable toy"]
+    assert core.parse_trigger_words("") == []
+
+
+def test_typed_trigger_words_lead_the_prompt_and_survive_fitting():
+    p = core.MorphParams(subject="corgi", lora_trigger="pooltoy, inflatable")
+    words = core.parse_trigger_words(p.lora_trigger)
+    many = [f"tag{i}" for i in range(40)]  # far more than 77 tokens' worth
+    prompt, _p2, _neg = core.fit_prompts(
+        p, core.FAMILY_SDXL, words + many, keep=len(words),
+        count_tokens=lambda text: len(text.split()),  # a rough stand-in for CLIP's tokenizer
+    )
+    assert prompt.startswith("pooltoy, inflatable, ")
+    settings = core.params_to_settings(p)
+    assert core.settings_to_params(settings).lora_trigger == "pooltoy, inflatable"

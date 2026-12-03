@@ -94,6 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--preview", action="store_true", help="small, fast draft")
     gen.add_argument("--lora", help="pooltoy LoRA .safetensors")
     gen.add_argument("--lora-scale", type=float)
+    gen.add_argument("--lora-trigger", metavar="WORDS",
+                     help='trigger words for a LoRA that does not store its own, e.g. "pooltoy, inflatable"')
     gen.add_argument("--sd15-base", help="SD 1.5 checkpoint for SD 1.5 LoRAs")
 
     out = p.add_argument_group("output")
@@ -151,6 +153,7 @@ def params_from_args(args, base_settings: Optional[dict] = None):
         ("seams", "seam_prominence"), ("finish", "vinyl_style"), ("tint", "tint_rgb"),
         ("background", "bg_mode"), ("subject", "subject"), ("seed", "seed"),
         ("lora", "lora_path"), ("lora_scale", "lora_scale"), ("sd15_base", "sd15_base"),
+        ("lora_trigger", "lora_trigger"),
         ("output_size", "output_size"), ("edge_softness", "edge_softness"),
         ("shape_guide", "shape_guide"), ("valve_style", "valve_style"),
         ("extra_valve", "extra_valve"),

@@ -112,6 +112,16 @@ PERSON_BODY = "inflatable vinyl doll, smooth seamless vinyl clothes painted on, 
 PERSON_NEGATIVE = "realistic skin, photo, fabric texture, wrinkles"
 
 
+def parse_trigger_words(text: str) -> List[str]:
+    """Trigger words typed for a LoRA ("pooltoy, inflatable") as a clean list."""
+    words: List[str] = []
+    for part in (text or "").split(","):
+        word = " ".join(part.split())
+        if word and word.lower() not in (w.lower() for w in words):
+            words.append(word)
+    return words
+
+
 def is_person(params: "MorphParams") -> bool:
     """Whether to use the doll wording: Subject Type Person, or a Subject naming one."""
     if params.subject_type == "person":
@@ -195,6 +205,7 @@ class MorphParams:
     valve2_xy: Tuple[float, float] = (0.32, 0.36)  # the second valve, when placed by hand
     turbo: bool = False                           # 8-step LCM render
     subject_type: str = "custom"                  # a SUBJECT_TYPES key, or "custom"
+    lora_trigger: str = ""                        # extra trigger words for the LoRA, comma-separated
 
 
 def morph_strength(
@@ -285,6 +296,7 @@ def settings_to_params(settings: Dict[str, Any], base: Optional[MorphParams] = N
     take("shape_guide", "shape_guide", float)
     take("valve_style", "valve_style", lambda v: v if v in VALVE_STYLES else VALVE_STYLES[v])
     take("extra_valve", "extra_valve", bool)
+    take("lora_trigger", "lora_trigger", str)
     take("subject_type", "subject_type",
          lambda v: v if v in SUBJECT_TYPES or v == "custom" else SUBJECT_TYPES[v])
     return replace(params, **changes)
@@ -314,6 +326,7 @@ def params_to_settings(params: MorphParams) -> Dict[str, Any]:
         "valve_style": params.valve_style,
         "extra_valve": params.extra_valve,
         "subject_type": params.subject_type,
+        "lora_trigger": params.lora_trigger,
     }
 
 

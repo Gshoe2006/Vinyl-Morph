@@ -31,6 +31,7 @@ from core import (  # noqa: F401
     EDGE_GUIDANCE_END,
     edge_scale,
     is_person,
+    parse_trigger_words,
     OUTPUT_SIZE_GENERATION,
     OUTPUT_SIZE_ORIGINAL,
     PREVIEW_SIDE,
@@ -914,11 +915,16 @@ class InflatoEngine:
         if lora_info is None:
             prompt, prompt_2, neg_prompt = build_prompts(params, family, None)
         else:
+            # Trigger words the file declares, plus any typed for it (many LoRAs
+            # don't store theirs, and without it the LoRA barely shows).
+            typed = [w for w in parse_trigger_words(params.lora_trigger)
+                     if w.lower() not in (t.lower() for t in lora_info.trigger)]
+            triggers = lora_info.trigger + typed
             chosen = lora_info.tags[len(lora_info.trigger):] if params.lora_tags is None \
-                else [t for t in params.lora_tags if t not in lora_info.trigger]
+                else [t for t in params.lora_tags if t not in triggers]
             tokenizer = getattr(self.pipe, "tokenizer", None)
             prompt, prompt_2, neg_prompt = fit_prompts(
-                params, family, lora_info.trigger + chosen, keep=len(lora_info.trigger),
+                params, family, triggers + chosen, keep=len(triggers),
                 count_tokens=(lambda text: len(tokenizer(text).input_ids)) if tokenizer else None,
             )
 

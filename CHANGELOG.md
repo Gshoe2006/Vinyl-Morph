@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 ### Added
+- **Trigger Words** for a LoRA, next to its tags: many LoRAs don't store the words they were
+  trained with, and without them the LoRA barely shows. They're remembered per LoRA, saved in
+  result PNGs, and on the command line as `--lora-trigger`.
 - Quick Preview and Variations pick the most toy-like result automatically: CLIP ranks the
   results (each thumbnail's tooltip shows its place) and the best is selected. The first time,
   it downloads 1.7 GB.

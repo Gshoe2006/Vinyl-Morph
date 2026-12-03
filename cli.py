@@ -26,6 +26,13 @@ def _unit(value: str) -> float:
     return v
 
 
+def _count(value: str) -> int:
+    v = int(value)
+    if not 1 <= v <= 16:
+        raise argparse.ArgumentTypeError("must be from 1 to 16")
+    return v
+
+
 def _tint(value: str):
     v = value.lstrip("#")
     if len(v) != 6:
@@ -92,6 +99,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="turbo renders in 8 steps, about 3x faster")
     gen.add_argument("--steps", type=int, help="override the step count")
     gen.add_argument("--preview", action="store_true", help="small, fast draft")
+    gen.add_argument("--best-of", type=_count, default=1, metavar="N",
+                     help="render N results per photo with different seeds and keep the most "
+                          "toy-like (try it with --quality turbo)")
     gen.add_argument("--lora", help="pooltoy LoRA .safetensors")
     gen.add_argument("--lora-scale", type=float)
     gen.add_argument("--lora-trigger", metavar="WORDS",
@@ -179,6 +189,15 @@ def params_from_args(args, base_settings: Optional[dict] = None):
     return dataclasses.replace(params, **changes)
 
 
+def variation_seeds(seed: int, count: int) -> List[int]:
+    """Seeds for `count` results: consecutive from `seed`, or random when it is -1."""
+    import random
+
+    if seed < 0:
+        return [random.randint(0, 2**32 - 1) for _ in range(count)]
+    return [(seed + k) % 2**32 for k in range(count)]
+
+
 def collect_photos(path: str) -> List[str]:
     if os.path.isdir(path):
         return sorted(
@@ -243,16 +262,35 @@ def main(argv: Optional[List[str]] = None) -> int:
     engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
     print(f"Device: {engine.device_label()}", flush=True)
     failed = 0
+    from core import best_index, is_person
+
     for photo in photos:
         start = time.time()
         print(f"{os.path.basename(photo)}:", flush=True)
         try:
             img = Image.open(photo).convert("RGB")
-            result = engine.morph(
-                img, params,
-                status_cb=lambda m: print(f"  {m}", flush=True),
-                step_cb=lambda s, n: print(f"  step {s}/{n}", end="\r", flush=True),
-            )
+            results = []
+            for k, seed in enumerate(variation_seeds(params.seed, max(1, args.best_of))):
+                if args.best_of > 1:
+                    print(f"  result {k + 1}/{args.best_of} (seed {seed})", flush=True)
+                run_params = dataclasses.replace(params, seed=seed)
+                result = engine.morph(
+                    img, run_params,
+                    status_cb=lambda m: print(f"  {m}", flush=True),
+                    step_cb=lambda s, n: print(f"  step {s}/{n}", end="\r", flush=True),
+                )
+                results.append((result, run_params))
+            if len(results) > 1:
+                try:
+                    scores = engine.toy_scores([r for r, _ in results], source=img,
+                                               keep_hair=is_person(params))
+                    best = best_index(scores)
+                except Exception as exc:  # picking is a convenience; keep the first
+                    print(f"\n  couldn't compare results ({exc})", file=sys.stderr, flush=True)
+                    best = 0
+                print(f"\n  kept result {best + 1} (seed {results[best][1].seed}), the most toy-like",
+                      flush=True)
+                result, run_params = results[best]
         except MorphCancelled:
             return 130
         except Exception as exc:  # keep going with the rest of a folder
@@ -260,7 +298,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"\n  failed: {exc}", file=sys.stderr, flush=True)
             continue
         out = output_path(photo, args.output, many)
-        save_png_with_settings(result, out, params, photo)
+        save_png_with_settings(result, out, run_params, photo)
         print(f"\n  saved {out} in {time.time() - start:.0f}s", flush=True)
     return 1 if failed else 0
 

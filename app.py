@@ -4,6 +4,7 @@ import json
 import os
 import random
 import threading
+import time
 from typing import Dict, List, Optional, Tuple
 
 import cairo
@@ -30,6 +31,7 @@ from backend import (
     inspect_lora,
     list_devices,
 )
+import updater
 from core import (
     APP_ID,
     APP_WEBSITE,
@@ -586,6 +588,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.low_memory = False
         self.output_size = OUTPUT_SIZE_ORIGINAL
         self.edge_softness = 1.0
+        self.check_updates = True       # once a day, ask GitHub whether a newer version is out
+        self.last_update_check = 0.0    # time.time() of the last successful check
+        self.available_release: Optional[updater.Release] = None
+        self._checking_update = False
+        self._downloading_update = False
         self._applying_subject_type = False
         self._restoring_settings = False  # settings being applied: valve toggles stay quiet
         self._filling_trigger = False  # the trigger field is being filled for a LoRA
@@ -595,6 +602,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._load_settings()
         self.connect("close-request", self._on_close_request)
         self._start_device_check()
+        GLib.timeout_add_seconds(3, self._maybe_check_for_updates)
 
     # ------------------------------------------------------------- device
 
@@ -654,6 +662,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         header = Adw.HeaderBar()
         toolbar_view.add_top_bar(header)
 
+        # Shown when a newer release is out.
+        self.update_banner = Adw.Banner(button_label="Update…")
+        self.update_banner.connect("button-clicked", lambda _b: self.open_update_dialog())
+        toolbar_view.add_top_bar(self.update_banner)
+
         open_btn = Gtk.Button(label="Open Photo")
         open_btn.add_css_class("suggested-action")
         open_btn.connect("clicked", self._on_open_clicked)
@@ -683,6 +696,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         menu = Gio.Menu()
         menu.append("Preferences", "win.preferences")
+        menu.append("Check for Updates", "win.check-updates")
         menu.append("About Vinyl-Morph", "win.about")
         menu_btn = Gtk.MenuButton()
         menu_btn.set_icon_name("open-menu-symbolic")
@@ -1080,7 +1094,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         var_lbl = Gtk.Label(label="Variations:")
         self.var_dropdown = Gtk.DropDown.new_from_strings([str(n) for n in VARIATION_COUNTS])
         self.var_dropdown.set_selected(0)
-        self.var_dropdown.set_tooltip_text("Make several results with different seeds, then pick one")
+        self.var_dropdown.set_tooltip_text(
+            "Make several results with different seeds, then pick one. In Batch Folder, "
+            "the most toy-like of them is saved for each photo."
+        )
         var_box.append(var_lbl)
         var_box.append(self.var_dropdown)
         gen_row.append(var_box)
@@ -1297,6 +1314,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "low_memory": self.low_memory,
             "output_size": self.output_size,
             "edge_softness": self.edge_softness,
+            "check_updates": self.check_updates,
+            "last_update_check": self.last_update_check,
+            # So the banner comes back after a restart until the update is installed.
+            "update_release": updater.release_to_json(self.available_release)
+            if self.available_release else None,
         }
 
     def _apply_preferences(self, prefs: dict):
@@ -1311,6 +1333,21 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.edge_softness = max(0.0, min(EDGE_SOFTNESS_MAX, float(prefs.get("edge_softness", 1.0))))
         except (TypeError, ValueError):
             pass
+        self.check_updates = bool(prefs.get("check_updates", True))
+        try:
+            last = float(prefs.get("last_update_check", 0.0))
+        except (TypeError, ValueError):
+            last = 0.0
+        # A time in the future (the clock changed) or not a number counts as never.
+        self.last_update_check = last if 0.0 <= last <= time.time() else 0.0
+        saved = prefs.get("update_release")
+        if saved:
+            try:
+                release = updater.release_from_json(saved)
+            except updater.UpdateError:
+                release = None
+            if release and updater.is_newer(release.version, __version__):
+                self._show_update(release)
 
     def _on_close_request(self, _window) -> bool:
         if self.cancel_event is not None:
@@ -1497,6 +1534,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         add("paste", self._on_paste_shortcut)
         add("preferences", self.open_preferences)
         add("about", self.open_about)
+        add("check-updates", lambda: self.check_for_updates(manual=True))
 
     def _on_morph_shortcut(self):
         if self._working:
@@ -2465,6 +2503,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         random_seeds = self.seed_random_check.get_active()
         self._batch_upscale = self.upscale_switch.get_active()
         self._batch_settings = self._settings_dict()
+        # With several Variations, each photo gets that many results and the
+        # most toy-like is saved.
+        self._batch_variations = VARIATION_COUNTS[self.var_dropdown.get_selected()]
         self._clear_variations()
         self._enter_busy()
         thread = threading.Thread(
@@ -2491,28 +2532,46 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._on_batch_complete, 0, [], out_dir, f"Can't create {out_dir}: {exc}", None)
             return
 
+        tries = max(1, getattr(self, "_batch_variations", 1))
         for idx, path in enumerate(photos):
             name = os.path.basename(path)
             if cancel_event.is_set():
                 break
-            seed = random.randint(0, SEED_MAX) if random_seeds else base_params.seed
-            params = dataclasses.replace(base_params, seed=seed)
-
-            def update_step(step: int, total: int, idx=idx, name=name):
-                if cancel_event.is_set():
-                    return
-                GLib.idle_add(self.progress.set_fraction, (idx + step / float(total)) / count)
-                GLib.idle_add(
-                    self.status_label.set_label,
-                    f"Batch {idx + 1}/{count}: {name} — step {step}/{total}",
-                )
+            first_seed = random.randint(0, SEED_MAX) if random_seeds else base_params.seed
 
             GLib.idle_add(self.status_label.set_label, f"Batch {idx + 1}/{count}: {name}")
             try:
                 photo = Image.open(path).convert("RGB")
-                out_img = self.engine.morph(
-                    photo, params, step_cb=update_step, cancel_event=cancel_event
-                )
+                results = []
+                for k in range(tries):
+                    params = dataclasses.replace(base_params, seed=(first_seed + k) % (SEED_MAX + 1))
+                    label = f"{name} ({k + 1}/{tries})" if tries > 1 else name
+
+                    def update_step(step: int, total: int, idx=idx, k=k, label=label):
+                        if cancel_event.is_set():
+                            return
+                        done = idx + (k + step / float(total)) / tries
+                        GLib.idle_add(self.progress.set_fraction, done / count)
+                        GLib.idle_add(
+                            self.status_label.set_label,
+                            f"Batch {idx + 1}/{count}: {label} — step {step}/{total}",
+                        )
+
+                    out_img = self.engine.morph(
+                        photo, params, step_cb=update_step, cancel_event=cancel_event
+                    )
+                    results.append((out_img, self.engine.get_cache(), params))
+                if len(results) > 1:
+                    GLib.idle_add(self.status_label.set_label,
+                                  f"Batch {idx + 1}/{count}: picking the most toy-like of {name}...")
+                    try:
+                        scores = self.engine.toy_scores(
+                            [r[0] for r in results], source=photo, keep_hair=is_person(base_params))
+                        out_img, cache, params = results[best_index(scores)]
+                    except Exception:
+                        out_img, cache, params = results[0]  # picking is a convenience
+                    self.engine.set_cache(cache)  # export and history use the kept result
+                seed = params.seed
                 stem = os.path.splitext(name)[0]
                 if self._batch_upscale:
                     out_img = self.engine.export_image(params.bg_mode, True) or out_img
@@ -2556,6 +2615,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.progress.set_fraction(1.0 if saved and not was_cancelled else 0.0)
         verb = "Batch cancelled" if was_cancelled else "Batch finished"
         message = f"{verb}: saved {saved} pooltoy{'s' if saved != 1 else ''} to {out_dir}."
+        if getattr(self, "_batch_variations", 1) > 1 and saved:
+            message += f" Each is the most toy-like of {self._batch_variations}."
         if failed:
             message += f" Couldn't morph {len(failed)}: {', '.join(failed[:3])}"
             if len(failed) > 3:
@@ -2684,6 +2745,22 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         edge_scale.connect("value-changed", apply_output)
         page.add(output)
 
+        updates = Adw.PreferencesGroup(title="Updates")
+        updates_row, updates_switch = make_switch_row(
+            "Check for updates",
+            "Once a day, ask GitHub whether a newer version is out. "
+            "Your photos and settings never leave your computer.",
+            self.check_updates,
+        )
+        updates.add(updates_row)
+
+        def apply_updates(*_args):
+            self.check_updates = updates_switch.get_active()
+            self._save_settings()
+
+        updates_switch.connect("notify::active", apply_updates)
+        page.add(updates)
+
         def forget_rows(*_args):
             self._processing_rows = None
             return False
@@ -2698,6 +2775,160 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             window.add(page)
             window.connect("close-request", forget_rows)
             window.present()
+
+    # ------------------------------------------------------------ updates
+
+    def _maybe_check_for_updates(self) -> bool:
+        if self.check_updates and time.time() - self.last_update_check >= updater.CHECK_INTERVAL:
+            self.check_for_updates(manual=False)
+        return False  # a one-off timeout
+
+    def check_for_updates(self, manual: bool):
+        """Asks GitHub for the latest release, off the main thread."""
+        if self._checking_update:
+            if manual:
+                self.status_label.set_label("Already checking for updates.")
+            return
+        self._checking_update = True
+        if manual:
+            self.status_label.set_label("Checking for updates...")
+
+        def work():
+            try:
+                release, error = updater.fetch_latest(), None
+            except updater.UpdateError as exc:
+                release, error = None, str(exc)
+            except Exception as exc:  # anything unexpected must still reach the window
+                release, error = None, f"an unexpected error ({type(exc).__name__})"
+            GLib.idle_add(self._on_update_checked, release, error, manual)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_checked(self, release: Optional[updater.Release], error: Optional[str],
+                           manual: bool) -> bool:
+        self._checking_update = False
+        # Counted even when it failed, so an offline machine tries once a day, not every start.
+        self.last_update_check = time.time()
+        if release is None:
+            self._save_settings()
+            if manual:  # automatic checks fail quietly and try again tomorrow
+                self.status_label.set_label(f"Couldn't check for updates: {error}.")
+            return False
+        if updater.is_newer(release.version, __version__):
+            self._show_update(release)
+            if manual:
+                self.open_update_dialog()
+        else:
+            self.available_release = None
+            self.update_banner.set_revealed(False)
+            if manual:
+                self.status_label.set_label(f"Vinyl-Morph {__version__} is the latest version.")
+        self._save_settings()
+        return False
+
+    def _show_update(self, release: updater.Release):
+        self.available_release = release
+        self.update_banner.set_title(f"Vinyl-Morph {release.version} is available")
+        self.update_banner.set_revealed(True)
+
+    def _open_uri(self, uri: str) -> bool:
+        """Opens a link or file in its default app; says so when that fails."""
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, None)
+            return True
+        except GLib.Error as exc:
+            self.status_label.set_label(f"Couldn't open {uri}: {exc.message}.")
+            return False
+
+    def open_update_dialog(self):
+        release = self.available_release
+        if release is None:
+            return
+        kind = updater.install_kind()
+        asset = updater.asset_for(release, kind)
+        notes = updater.plain_notes(release.notes)
+        body = f"{updater.instructions(kind, release)}\n\n{notes}".strip()
+        responses = [("later", "Later", None), ("notes", "Release Notes", None)]
+        if kind == updater.KIND_APPIMAGE and asset:
+            responses.append(("install", "Download and Install", "suggested"))
+        elif kind in (updater.KIND_DEB, updater.KIND_RPM, updater.KIND_FLATPAK) and asset:
+            responses.append(("download", "Download", "suggested"))
+
+        def chosen(response: str):
+            if response == "notes" and release.page_url:
+                self._open_uri(release.page_url)
+            elif response in ("install", "download"):
+                self._start_update_download(kind, release, asset)
+
+        present_choice(self, f"Update to Vinyl-Morph {release.version}", body, responses, chosen)
+
+    def _start_update_download(self, kind: str, release: updater.Release, asset):
+        name, url = asset
+        if kind == updater.KIND_FLATPAK:
+            # The sandbox can't write to Downloads: let the browser fetch the bundle.
+            if self._open_uri(url):
+                self.status_label.set_label(
+                    f"Downloading {name} in your browser. When it's done, install it with: "
+                    f"flatpak install --user ~/Downloads/{name}"
+                )
+            return
+        if self._downloading_update:
+            self.status_label.set_label("The update is already downloading.")
+            return
+        appimage = os.environ.get("APPIMAGE")
+        if kind == updater.KIND_APPIMAGE and not appimage:
+            self.status_label.set_label("Couldn't find this AppImage's file to update it.")
+            return
+        self._downloading_update = True
+        if kind == updater.KIND_APPIMAGE:
+            dest = appimage + ".new"  # beside it, so the swap is one rename
+        else:
+            dest = os.path.join(updater.download_folder(), name)
+        self.status_label.set_label(f"Downloading Vinyl-Morph {release.version}...")
+        shown = [-1]
+
+        def progress(done: int, total: int):
+            percent = done * 100 // total if total else -1
+            if percent != shown[0]:  # one status update per percent, not per chunk
+                shown[0] = percent
+                GLib.idle_add(self.status_label.set_label,
+                              f"Downloading Vinyl-Morph {release.version}... {percent}%")
+
+        def work():
+            try:
+                updater.download(url, dest, progress)
+                if kind == updater.KIND_APPIMAGE:
+                    updater.replace_appimage(dest, appimage)
+                error = None
+            except updater.UpdateError as exc:
+                error = str(exc)
+            except Exception as exc:  # anything unexpected must still reach the window
+                error = f"an unexpected error ({type(exc).__name__})"
+            GLib.idle_add(self._on_update_downloaded, kind, release, dest, error)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_downloaded(self, kind: str, release: updater.Release, dest: str,
+                              error: Optional[str]) -> bool:
+        self._downloading_update = False
+        if error:
+            self.status_label.set_label(f"Couldn't update: {error}.")
+            return False
+        if kind == updater.KIND_APPIMAGE:
+            # Installed: no banner, now or after the restart.
+            self.available_release = None
+            self.update_banner.set_revealed(False)
+            self._save_settings()
+            self.status_label.set_label(
+                f"Updated to Vinyl-Morph {release.version}. Restart Vinyl-Morph to use it."
+            )
+        elif self._open_uri(GLib.filename_to_uri(dest, None)):
+            # The banner stays until the package is installed and this version is replaced.
+            self.status_label.set_label(
+                f"Downloaded {os.path.basename(dest)} to {os.path.dirname(dest)} and opened it "
+                "in your software installer."
+            )
+        return False
 
     def open_about(self):
         details = dict(
@@ -2716,6 +2947,27 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         else:
             Adw.AboutWindow(transient_for=self, modal=True, **details).present()
 
+
+
+def present_choice(parent: Gtk.Window, heading: str, body: str, responses, on_response) -> None:
+    """A dialog with buttons: Adw.AlertDialog (libadwaita 1.5+) or
+    Adw.MessageDialog. responses are (id, label, "suggested" or None); the
+    first one is what Escape or closing the dialog picks."""
+    if hasattr(Adw, "AlertDialog"):
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+    else:
+        dialog = Adw.MessageDialog(transient_for=parent, modal=True, heading=heading, body=body)
+    for response_id, label, appearance in responses:
+        dialog.add_response(response_id, label)
+        if appearance == "suggested":
+            dialog.set_response_appearance(response_id, Adw.ResponseAppearance.SUGGESTED)
+            dialog.set_default_response(response_id)
+    dialog.set_close_response(responses[0][0])
+    dialog.connect("response", lambda _d, response: on_response(response))
+    if hasattr(Adw, "AlertDialog"):
+        dialog.present(parent)
+    else:
+        dialog.present()
 
 
 def make_switch_row(title: str, subtitle: str, active: bool) -> Tuple[Gtk.Widget, Gtk.Switch]:

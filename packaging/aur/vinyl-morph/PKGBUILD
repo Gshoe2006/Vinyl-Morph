@@ -13,7 +13,7 @@
 
 pkgname=vinyl-morph
 _appid=io.github.gshoe2006.VinylMorph
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="GTK4/Libadwaita app that morphs photos into glossy PVC pooltoys with local SDXL"
 arch=('any')
@@ -62,6 +62,9 @@ package() {
   for module in app.py backend.py core.py upscale.py cli.py; do
     install -Dm644 "$module" "$pkgdir/usr/share/$pkgname/$module"
   done
+  if [ -f updater.py ]; then  # from 0.4.0 on
+    install -Dm644 updater.py "$pkgdir/usr/share/$pkgname/updater.py"
+  fi
   install -Dm644 packaging/cachyos/requirements-pip.txt "$pkgdir/usr/share/$pkgname/requirements-pip.txt"
 
   install -Dm755 packaging/cachyos/vinyl-morph.sh     "$pkgdir/usr/bin/$pkgname"

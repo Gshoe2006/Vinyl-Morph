@@ -142,3 +142,50 @@ def test_a_gpu_pytorch_cannot_run_is_refused(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit):
         cli.main([str(photo), "--device", "cuda:9"])
     assert "unknown device" in capsys.readouterr().err
+
+
+def test_best_of_seeds_and_limits():
+    assert parse("x.jpg").best_of == 1
+    assert parse("x.jpg", "--best-of", "4").best_of == 4
+    for bad in ("0", "17"):
+        with pytest.raises(SystemExit):
+            parse("x.jpg", "--best-of", bad)
+    assert cli.variation_seeds(5, 3) == [5, 6, 7]
+    assert cli.variation_seeds(2**32 - 1, 2) == [2**32 - 1, 0]
+    randoms = cli.variation_seeds(-1, 4)
+    assert len(randoms) == 4 and all(0 <= s < 2**32 for s in randoms)
+
+
+def test_best_of_keeps_the_most_toy_like(monkeypatch, tmp_path, capsys):
+    import sys
+    import types
+
+    Image = pytest.importorskip("PIL.Image")
+    photo = tmp_path / "cat.png"
+    Image.new("RGB", (8, 8)).save(photo)
+    rendered = []
+
+    class FakeEngine:
+        def __init__(self, **kw):
+            pass
+
+        def device_label(self):
+            return "fake"
+
+        def morph(self, img, params, **kw):
+            rendered.append(params.seed)
+            return Image.new("RGB", (8, 8), (params.seed % 256, 0, 0))
+
+        def toy_scores(self, images, source=None, keep_hair=False):
+            return [0.1, 0.9, 0.3]  # the second result is the most toy-like
+
+    fake = types.ModuleType("backend")
+    fake.list_devices = lambda: [("auto", "Automatic")]
+    fake.check_device = lambda d: None
+    fake.InflatoEngine, fake.MorphCancelled = FakeEngine, KeyboardInterrupt
+    monkeypatch.setitem(sys.modules, "backend", fake)
+    out = tmp_path / "toy.png"
+    assert cli.main([str(photo), "-o", str(out), "--seed", "10", "--best-of", "3"]) == 0
+    assert rendered == [10, 11, 12]
+    assert "kept result 2 (seed 11)" in capsys.readouterr().out
+    assert Image.open(out).getpixel((0, 0))[0] == 11

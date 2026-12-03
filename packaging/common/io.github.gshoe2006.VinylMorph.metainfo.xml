@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.4.0" date="2026-12-03">
+      <description>
+        <p>Vinyl-Morph tells you when an update is out and helps install it, furry pets turn into molded vinyl toys, the valve lands in a better spot, and Batch Folder keeps the most toy-like of several results.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-03">
       <description>
         <p>People turn into glossy vinyl dolls, Quick Preview picks the most toy-like draft for you, Turbo works with pooltoy LoRAs, and you can type trigger words for LoRAs that don't list their own.</p>

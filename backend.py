@@ -476,30 +476,69 @@ class InflatoEngine:
         return ImageChops.lighter(morphed_alpha.convert("L"), add)
 
     @staticmethod
-    def _find_auto_valve_point(mask: Image.Image) -> Tuple[int, int]:
+    def _thickest_point(arr: np.ndarray, dist: np.ndarray, lo: float, hi: float) -> Tuple[int, int]:
+        """The point deepest inside the outline between lo and hi of its height."""
+        ys = np.where(arr.any(axis=1))[0]
+        y0, h = ys.min(), ys.max() - ys.min()
+        band = np.zeros_like(arr)
+        band[y0 + int(h * lo): y0 + int(h * hi) + 1] = True
+        d = np.where(band & arr, dist, 0)
+        y, x = np.unravel_index(int(np.argmax(d)), d.shape)
+        return int(x), int(y)
+
+    @staticmethod
+    def _find_auto_valve_point(mask: Image.Image, person: bool = False) -> Tuple[int, int]:
+        """Where the valve goes by default.
+
+        People: the side of the chest. Their outline includes whatever they
+        hold, usually in front of the lap or belly (a guitar got the valve);
+        the chest is the thickest part between a third and half of the way
+        down, which a guitar neck or hands are not.
+        Animals: low on the flank, unless that is a thin part (a bird's legs),
+        then the thickest part of the lower body.
+        """
+        from scipy.ndimage import distance_transform_edt  # a scikit-image dependency
+
         arr = np.array(mask) > 128
         ys, xs = np.where(arr)
         if len(xs) == 0:
             return int(mask.width * 0.72), int(mask.height * 0.74)
+        dist = distance_transform_edt(arr)
+        if person:
+            cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+            row = np.where(dist[cy] >= 0.6 * dist[cy, cx])[0]
+            right = row[row >= cx]
+            x = int(cx + (right.max() - cx) * 0.6) if len(right) else cx
+            return x, cy
 
         y_min, y_max = ys.min(), ys.max()
         target_y = int(y_min + (y_max - y_min) * 0.70)
-
         row_xs = np.where(arr[target_y])[0]
         if len(row_xs) > 0:
-            target_x = int(row_xs.min() + (row_xs.max() - row_xs.min()) * 0.68)
-            return target_x, target_y
-
-        return int(xs.mean()), int(ys.mean())
+            point = (int(row_xs.min() + (row_xs.max() - row_xs.min()) * 0.68), target_y)
+        else:
+            point = (int(xs.mean()), int(ys.mean()))
+        if dist[point[1], point[0]] < 0.35 * dist.max():
+            return InflatoEngine._thickest_point(arr, dist, 0.55, 0.85)
+        return point
 
     @staticmethod
-    def _find_auto_second_valve_point(mask: Image.Image) -> Tuple[int, int]:
-        """Where a second valve goes by default: high on the other side of the body
-        from the first (which sits low, toward the right)."""
+    def _find_auto_second_valve_point(mask: Image.Image, person: bool = False) -> Tuple[int, int]:
+        """Where a second valve goes by default: for people the other side of
+        the chest; for animals mid-body on the other side from the first."""
         arr = np.array(mask) > 128
         ys, xs = np.where(arr)
         if len(xs) == 0:
             return int(mask.width * 0.32), int(mask.height * 0.36)
+        if person:
+            from scipy.ndimage import distance_transform_edt
+
+            dist = distance_transform_edt(arr)
+            cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+            row = np.where(dist[cy] >= 0.6 * dist[cy, cx])[0]
+            left = row[row <= cx]
+            x = int(cx - (cx - left.min()) * 0.6) if len(left) else cx
+            return x, cy
         y_min, y_max = ys.min(), ys.max()
         # Mid-body: at 0.40 a corgi's second valve (its ears make the outline
         # tall) sat on its chin, where a stem melted into the face.
@@ -519,7 +558,7 @@ class InflatoEngine:
         if params.manual_valve:
             first = (int(params.valve_xy[0] * w), int(params.valve_xy[1] * h))
         elif subject_mask is not None:
-            first = self._find_auto_valve_point(subject_mask)
+            first = self._find_auto_valve_point(subject_mask, person=is_person(params))
         else:
             first = (int(0.73 * w), int(0.74 * h))
         points = [first]
@@ -527,7 +566,7 @@ class InflatoEngine:
             if params.manual_valve:
                 points.append((int(params.valve2_xy[0] * w), int(params.valve2_xy[1] * h)))
             elif subject_mask is not None:
-                points.append(self._find_auto_second_valve_point(subject_mask))
+                points.append(self._find_auto_second_valve_point(subject_mask, person=is_person(params)))
             else:
                 points.append((int(0.32 * w), int(0.36 * h)))
         return points

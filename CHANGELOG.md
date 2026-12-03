@@ -1,5 +1,27 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.4.0] - 2026-12-03
+
+### Changed
+- Furry pets look like vinyl toys: with Subject Type Pet, or a Subject such as "cat" or
+  "corgi", the prompt describes a molded vinyl animal with its fur only painted on, and keeps
+  fur texture and whiskers out. A tuxedo cat used to keep its real fur at Balanced.
+- Smarter automatic valve placement: on people it goes on the side of the chest, so it no
+  longer lands on a guitar or on hands holding something; on animals it moves off thin parts
+  such as a bird's legs.
+
+### Added
+- **Updates**: once a day Vinyl-Morph asks GitHub whether a newer version is out (turn it off
+  in Preferences, or check any time from the menu). A banner offers the update, done the way
+  that suits your install: an AppImage replaces itself, a .deb or .rpm opens in your software
+  installer, a Flatpak bundle downloads with its install command, and AUR or git installs get
+  the command to run.
+- **Batch Folder picks the best result**: with Variations set to 2 or 4, each photo is morphed
+  that many times with different seeds and the most toy-like result is saved. On the command
+  line, `--best-of N` does the same.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added

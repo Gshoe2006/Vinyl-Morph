@@ -52,6 +52,8 @@ jobs:
 
   flatpak:
     runs-on: ubuntu-24.04
+    # A stalled Flathub download once held a release's packages back for over 40 minutes.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -60,7 +62,13 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq flatpak flatpak-builder
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive -y flathub org.gnome.Platform//51 org.gnome.Sdk//51
+          # The runtime download can stall: give each try 10 minutes, and retry once.
+          for try in 1 2; do
+            timeout 600 flatpak install --user --noninteractive -y flathub \
+                org.gnome.Platform//51 org.gnome.Sdk//51 && break
+            [ "$try" = 2 ] && exit 1
+            echo "Runtime download stalled or failed; retrying"
+          done
 
       - name: Build the Flatpak bundle
         run: |

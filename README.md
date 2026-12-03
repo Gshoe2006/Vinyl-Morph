@@ -3,7 +3,7 @@
 A native **Linux GTK4 + Libadwaita** desktop application that morphs human or animal photos into glossy inflatable PVC pooltoys complete with heat-welded pinch seams and a clear plastic air valve — powered 100% locally via PyTorch, Hugging Face `diffusers` (SDXL Depth ControlNet), and `rembg`.
 
 ## Features
-- **100% Local Offline AI Pipeline:** Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
+- **100% Local AI Pipeline:** morphs run on your computer and your photos never leave it (the only network use is the one-time model download and the optional update check). Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
 - **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.
 - **Valves your way:** The **Valve** menu picks the design (classic plug, tube stem, flat screw cap, or no valve), adds a **Second Valve**, and turns on **Manual Valve** to click where each one goes (a click moves the nearer valve). Off, valves are placed automatically.
 - **Turbo quality:** 8-step renders with the LCM LoRA, about 3× faster than Balanced, for quick results and seed hunting. It works with pooltoy LoRAs too, and Quick Preview drafts always use it.
@@ -19,7 +19,7 @@ A native **Linux GTK4 + Libadwaita** desktop application that morphs human or an
 - **LoRA Tags:** Tick the material, valve, face and shape tags a LoRA was trained on (e.g. `ultragloss` vs `matte`, `valve on belly` vs `no valve`). Body tags are never offered. Choices are remembered per LoRA.
 - **Subject & Variations:** Name what's in the photo ("white puppy") and make 1, 2 or 4 variations at once, then pick one from the thumbnail strip.
 - **Compare:** Drag a before/after divider across the result.
-- **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it.
+- **Batch Folder:** Morph every photo in a folder with the current settings; results go to `vinyl-morph-output/` inside it. With Variations at 2 or 4, each photo gets that many results and the most toy-like is saved (`--best-of N` on the command line).
 - **More finishes:** Glitter Vinyl, Metallic Foil and Beach-Ball Stripes, alongside Natural, Tinted and Translucent.
 - **Remembers your settings** (sliders, finish, LoRA, tags, base model) in `~/.config/vinyl-morph/settings.json`.
 - **Sharp exports:** Exports and batch results are upscaled 4× with Real-ESRGAN (64 MB, downloaded on first use) instead of stretched from the model's ~768–1024 px.
@@ -115,6 +115,13 @@ The tests cover LoRA and checkpoint detection, prompt building (every combinatio
 ```
 
 With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
+
+## Updates
+Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it:
+- **AppImage:** downloads the new AppImage and replaces this one; restart to use it.
+- **.deb / .rpm:** downloads the package to your Downloads folder and opens it in your software installer.
+- **Flatpak:** downloads the bundle in your browser and shows the `flatpak install` command.
+- **AUR / CachyOS package, or a git checkout:** shows the command to run (`yay -Syu vinyl-morph`, `git pull && ./install.sh`).
 
 ## Hardware Notes
 - **Choosing a device:** Preferences lists the CPU and each GPU PyTorch can see. Automatic uses the first GPU, or the CPU if there is none.

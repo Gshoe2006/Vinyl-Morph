@@ -56,7 +56,7 @@ def test_launcher_runs_the_installed_app_and_cli():
 
 def test_packages_ship_every_module():
     script = read("packaging", "build-packages.sh")
-    for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "requirements.txt"):
+    for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "updater.py", "requirements.txt"):
         assert module in script
 
 
@@ -73,3 +73,9 @@ def test_rpm_requires_what_fedora_needs():
     spec = read("packaging", "build-packages.sh")
     for dep in ("gobject-introspection", "python3-onnxruntime", "python3-scikit-image"):
         assert re.search(rf"^Requires:.*\b{re.escape(dep)}\b", spec, re.M), dep
+
+
+def test_the_flatpak_job_cannot_hang_a_release():
+    workflow = read(".github", "workflows", "packages.yml")
+    flatpak_job = workflow.split("  flatpak:", 1)[1].split("\n  release:", 1)[0]
+    assert "timeout-minutes:" in flatpak_job and "timeout 600 flatpak install" in flatpak_job

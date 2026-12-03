@@ -9,7 +9,7 @@ pytest.importorskip("PIL")
 backend = pytest.importorskip("backend")
 
 import numpy as np  # noqa: E402
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
 
 def test_edge_map_traces_the_subject_only():
@@ -131,6 +131,30 @@ def test_picking_prefers_kept_hair_only_when_the_photo_shows_hair():
     engine._clip_sims = lambda images, texts: fake_sims(images, texts, photo_hair=-0.03)
     hat = engine.toy_scores(imgs, source=imgs[0], keep_hair=True)
     assert hat == pytest.approx(plain)                      # a hat in the photo: no change
+
+
+def test_a_persons_valve_avoids_what_they_hold():
+    mask = Image.new("L", (300, 400), 0)
+    d = ImageDraw.Draw(mask)
+    d.ellipse((120, 10, 180, 70), fill=255)            # head
+    d.rectangle((100, 70, 200, 260), fill=255)         # torso
+    d.rectangle((110, 260, 190, 395), fill=255)        # legs
+    d.ellipse((60, 200, 170, 300), fill=255)           # a guitar body at the lap
+    d.rectangle((170, 215, 295, 230), fill=255)        # its neck, out to the right
+    x, y = backend.InflatoEngine._find_auto_valve_point(mask, person=True)
+    assert 130 <= y <= 205 and 100 <= x <= 200          # on the chest, inside the torso
+    x2, y2 = backend.InflatoEngine._find_auto_second_valve_point(mask, person=True)
+    assert y2 == y and x2 < x                          # the other side of the chest
+
+
+def test_an_animals_valve_avoids_thin_legs():
+    mask = Image.new("L", (200, 300), 0)
+    d = ImageDraw.Draw(mask)
+    d.ellipse((30, 20, 170, 190), fill=255)            # a round bird body
+    d.rectangle((80, 190, 86, 290), fill=255)          # thin legs
+    d.rectangle((114, 190, 120, 290), fill=255)
+    x, y = backend.InflatoEngine._find_auto_valve_point(mask)
+    assert y < 190 and 40 < x < 160                    # on the body, not a leg
 
 
 def test_device_list_starts_with_auto_and_cpu():

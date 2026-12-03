@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- The README shows the app and a before/after gallery.
+
 ## [0.4.0] - 2026-12-03
 
 ### Changed

@@ -438,16 +438,14 @@ class InflatoEngine:
     @staticmethod
     def _guard_alpha(morphed_alpha: Image.Image, subject_mask: Image.Image) -> Image.Image:
         """rembg on the finished toy sometimes misses pale vinyl against the grey
-        backdrop (a corgi draft kept only its head). When it covers less than
-        70% of the subject, the subject's own outline is added back: the morph
-        keeps the subject's shape, so that outline is a safe minimum."""
-        found = np.asarray(morphed_alpha.convert("L")) > 128
-        subject = np.asarray(subject_mask.convert("L").resize(morphed_alpha.size)) > 128
-        if subject.sum() and (found & subject).sum() < 0.7 * subject.sum():
-            return ImageChops.lighter(
-                morphed_alpha.convert("L"), subject_mask.convert("L").resize(morphed_alpha.size)
-            )
-        return morphed_alpha
+        backdrop (a corgi draft kept only its head; a bride's skirt came out in
+        ragged pieces). The morph keeps the subject's shape, so the subject's own
+        outline, shrunk slightly to avoid a grey fringe where the toy is slimmer,
+        is always part of the cut-out."""
+        size = morphed_alpha.size
+        k = max(3, min(size) // 80) | 1  # an odd filter size, ~1% of the image
+        core_region = subject_mask.convert("L").resize(size).filter(ImageFilter.MinFilter(k))
+        return ImageChops.lighter(morphed_alpha.convert("L"), core_region)
 
     @staticmethod
     def _find_auto_valve_point(mask: Image.Image) -> Tuple[int, int]:

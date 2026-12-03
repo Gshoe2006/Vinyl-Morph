@@ -105,7 +105,10 @@ def test_a_mask_that_misses_most_of_the_toy_falls_back_to_the_subject():
     assert fixed.getpixel((50, 70)) == 255   # the body is back
     good = Image.new("L", (100, 100), 0)
     good.paste(255, (15, 5, 85, 95))          # a puffier toy, found whole
-    assert backend.InflatoEngine._guard_alpha(good, subject) is good
+    assert backend.InflatoEngine._guard_alpha(good, subject).tobytes() == good.tobytes()
+    holey = good.copy()
+    holey.paste(0, (40, 60, 60, 80))           # a ragged hole inside the subject
+    assert backend.InflatoEngine._guard_alpha(holey, subject).getpixel((50, 70)) == 255
 
 
 def test_device_list_starts_with_auto_and_cpu():

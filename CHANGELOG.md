@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-04
+
 ### Fixed
 - Vinyl-Morph no longer closes at startup on computers with an AMD integrated GPU, such as a
   Ryzen 9000's Radeon 610M: checking that GPU crashed AMD's driver, and the app with it, on

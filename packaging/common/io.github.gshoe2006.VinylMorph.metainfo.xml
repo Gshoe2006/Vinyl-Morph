@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.4.4" date="2026-12-04">
+      <description>
+        <p>Shaggy dogs come out as vinyl, the valve stays off faces in close-up portraits, the automatic pick keeps people's skin tone, and a faster photo cut-out option.</p>
+      </description>
+    </release>
     <release version="0.4.3" date="2026-12-04">
       <description>
         <p>An Arch Linux package is attached to each release, installable with pacman.</p>

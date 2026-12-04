@@ -9,8 +9,8 @@ import threading
 import time
 
 import pytest
-from PIL import Image
 
+Image = pytest.importorskip("PIL.Image")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import webui  # noqa: E402

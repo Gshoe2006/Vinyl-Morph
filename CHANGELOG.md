@@ -17,6 +17,10 @@
   from the photo: a dark-skinned man came out light-skinned on 2 of 4 seeds, and the pick
   chose one of them. Only when the face fills enough of the photo to judge.
 
+- Shaggy dogs look like vinyl: the edge guide no longer traces every strand of a long coat
+  on furry pets, so an Old English sheepdog that kept real-looking fur on all 4 test seeds
+  now comes out as a molded toy. Short-haired pets look the same or smoother.
+
 ### Fixed
 - In a head-and-shoulders portrait, the automatic valve no longer lands on the face (it sat
   over a woman's eye on every seed): it goes on the shoulder below the face instead.

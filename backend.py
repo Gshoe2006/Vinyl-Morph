@@ -36,6 +36,7 @@ from core import (  # noqa: F401
     EDGE_CONTROLNET,
     EDGE_GUIDANCE_END,
     edge_scale,
+    is_furry_pet,
     is_person,
     parse_trigger_words,
     OUTPUT_SIZE_GENERATION,
@@ -92,6 +93,13 @@ FAST_CUTOUT_MAX_CPUS = 8  # Automatic uses the fast model on computers with this
 # The finished toy's cut-out runs on every result, against a plain grey backdrop.
 RESULT_CUTOUT_MODEL = "isnet-general-use"
 MASK_CACHE_SIZE = 4
+
+# The edge guide's blur for furry pets. At sigma 1 it traced every strand of a
+# shaggy coat, and an Old English sheepdog kept real-looking fur on all 4 test
+# seeds; at 3 it keeps the outline, face and markings, and the sheepdog came out
+# as vinyl on both seeds tried. Short-haired pets (a corgi, a white puppy, two
+# tabbies) looked the same or smoother.
+FUR_EDGE_SIGMA = 3.0
 
 # Picking marks down a result with a patch of colour much more vivid than any
 # of that hue on the subject in the photo: a corgi seed painted its belly bright
@@ -932,14 +940,15 @@ class InflatoEngine:
         return Image.merge("RGB", (depth_img, depth_img, depth_img))
 
     @staticmethod
-    def _edge_map(image: Image.Image, mask: Optional[Image.Image]) -> Image.Image:
+    def _edge_map(image: Image.Image, mask: Optional[Image.Image], sigma: float = 1.0) -> Image.Image:
         """Canny edges of the subject (its outline, face and hair) for the edge ControlNet."""
         from skimage.feature import canny  # a rembg dependency
 
         gray = np.asarray(image.convert("L"), dtype=np.float64) / 255.0
-        # Matches OpenCV's Canny(60, 140) after a 5x5 blur, which the tuning used:
-        # sparser maps (sigma 2) lost curly hair, and the hat came back.
-        edges = canny(gray, sigma=1.0, low_threshold=0.18, high_threshold=0.42)
+        # sigma 1 matches OpenCV's Canny(60, 140) after a 5x5 blur, which the
+        # tuning used: on people, sparser maps (sigma 2) lost curly hair, and
+        # the hat came back. Furry pets use FUR_EDGE_SIGMA.
+        edges = canny(gray, sigma=sigma, low_threshold=0.18, high_threshold=0.42)
         if mask is not None:  # the subject only, not the studio background
             near = np.asarray(mask.convert("L").filter(ImageFilter.MaxFilter(9))) > 64
             edges &= near
@@ -1210,7 +1219,8 @@ class InflatoEngine:
         depth_img = self._estimate_puffed_depth(
             isolated_subject, subject_mask, params.inflation, valve_points, params.valve_style
         )
-        edge_img = self._edge_map(isolated_subject, subject_mask)
+        edge_img = self._edge_map(isolated_subject, subject_mask,
+                                  FUR_EDGE_SIGMA if is_furry_pet(params) else 1.0)
         # Without its outline in the edge map, the edge guide reads the valve's
         # spot as plain body and erases it (seen at Shape Guide 1.0 and for the
         # thinner designs).

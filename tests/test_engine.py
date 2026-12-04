@@ -24,6 +24,22 @@ def test_edge_map_traces_the_subject_only():
     assert backend.InflatoEngine._control_images("depth", None) == "depth"  # SD 1.5
 
 
+def test_the_fur_edge_map_keeps_the_outline_not_the_strands():
+    rng = np.random.default_rng(0)
+    img = Image.new("RGB", (128, 128), (38, 40, 44))
+    img.paste((200, 170, 120), (16, 16, 112, 112))           # a tan body
+    fur = np.asarray(img).copy()
+    for x in range(20, 108, 4):                              # thin dark strands across it
+        fur[20:108, x:x + 2] = (40, 30, 20) + rng.integers(0, 10, 3)
+    img = Image.fromarray(fur)
+    sharp = np.asarray(backend.InflatoEngine._edge_map(img, None).convert("L")) > 0
+    soft = np.asarray(backend.InflatoEngine._edge_map(
+        img, None, backend.FUR_EDGE_SIGMA).convert("L")) > 0
+    inside = (slice(28, 100), slice(28, 100))
+    assert sharp[inside].sum() > 4 * soft[inside].sum()      # the strands fade out
+    assert soft[60, 10:22].any()                            # the outline stays
+
+
 def test_valve_points_follow_design_count_and_placement():
     engine = backend.InflatoEngine.__new__(backend.InflatoEngine)  # no models needed
     mask = Image.new("L", (100, 200), 0)

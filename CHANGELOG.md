@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-04
+
 ### Added
 - An Arch Linux package (`vinyl-morph-<version>-1-any.pkg.tar.zst`) is attached to each release:
   install it with `sudo pacman -U`, which also pulls in PyTorch and the rest from the Arch repos.

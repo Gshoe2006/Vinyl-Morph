@@ -219,6 +219,37 @@ def test_check_device_skips_the_cpu_and_caches(monkeypatch):
     assert backend.check_device("cuda:7") == "invalid kernel file"
 
 
+def test_a_gpu_is_probed_in_a_separate_process(monkeypatch):
+    import subprocess
+
+    def answer(returncode=0, stdout="24.0\n", stderr=""):
+        return lambda cmd, **kw: subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+
+    monkeypatch.setattr(backend.subprocess, "run", answer())
+    assert backend._probe_device("cuda:0") is None
+    # The ROCm driver segfaulted on a Radeon 610M instead of raising an error.
+    monkeypatch.setattr(backend.subprocess, "run", answer(-11, ""))
+    assert "crashed" in backend._probe_device("cuda:1") and "SIGSEGV" in backend._probe_device("cuda:1")
+    monkeypatch.setattr(backend.subprocess, "run", answer(
+        1, "", "Traceback ...\nRuntimeError: HIP error: invalid device function\n"))
+    assert backend._probe_device("cuda:1") == "RuntimeError: HIP error: invalid device function"
+
+    def hang(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    monkeypatch.setattr(backend.subprocess, "run", hang)
+    assert "in time" in backend._probe_device("cuda:1")
+
+    def no_python(cmd, **kw):
+        raise OSError("no such file")
+    monkeypatch.setattr(backend.subprocess, "run", no_python)
+    monkeypatch.setattr(backend, "_probe_in_process", lambda d: "probed here")
+    assert backend._probe_device("cuda:1") == "probed here"
+
+
+def test_the_probe_code_runs_as_a_script():
+    compile(backend._PROBE_CODE, "<probe>", "exec")
+
+
 def test_automatic_skips_a_gpu_pytorch_cannot_run(monkeypatch):
     devices = [("auto", "Automatic"), ("cpu", "CPU"), ("cuda:0", "GPU 0: iGPU"), ("cuda:1", "GPU 1: dGPU")]
     monkeypatch.setattr(backend, "list_devices", lambda: devices)

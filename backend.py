@@ -1,6 +1,9 @@
 import gc
 import hashlib
 import math
+import signal
+import subprocess
+import sys
 from collections import OrderedDict
 import threading
 from dataclasses import dataclass
@@ -118,22 +121,60 @@ def list_devices() -> List[Tuple[str, str]]:
 
 _device_problems: dict = {}
 
+# A tiny half-precision operation; prints 24.0 when the GPU can run it.
+_PROBE_CODE = (
+    "import sys, torch\n"
+    "d = sys.argv[1]\n"
+    "x = torch.ones(8, device=d, dtype=torch.float16) * 2 + 1\n"
+    "torch.cuda.synchronize(d)\n"
+    "print(float(x.sum()))\n"
+)
+PROBE_TIMEOUT = 120  # seconds; a first use of a GPU can compile kernels
+
+
+def _probe_in_process(device: str) -> Optional[str]:
+    try:
+        x = torch.ones(8, device=device, dtype=torch.float16) * 2 + 1
+        torch.cuda.synchronize(device)
+        float(x.sum())
+        return None
+    except Exception as exc:  # a GPU PyTorch can't use; the others still work
+        return str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+
+
+def _probe_device(device: str) -> Optional[str]:
+    """Runs the probe in a separate Python process: on a Radeon 610M iGPU,
+    ROCm's driver crashed the whole process (SIGSEGV) instead of raising an
+    error, which closed the app at startup."""
+    try:
+        run = subprocess.run([sys.executable, "-c", _PROBE_CODE, device],
+                             capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return "the graphics card didn't answer a test in time"
+    except OSError:  # no separate Python to run; probe here instead
+        return _probe_in_process(device)
+    if run.returncode == 0 and run.stdout.strip().endswith("24.0"):
+        return None
+    if run.returncode < 0:
+        try:
+            name = signal.Signals(-run.returncode).name
+        except ValueError:
+            name = f"signal {-run.returncode}"
+        return f"the graphics driver crashed while testing this GPU ({name})"
+    lines = [line for line in run.stderr.splitlines() if line.strip()]
+    return lines[-1] if lines else f"the GPU test failed (exit code {run.returncode})"
+
 
 def check_device(device: str) -> Optional[str]:
     """Why a device can't run morphs, or None if it can. A GPU is probed with a
     tiny half-precision operation: PyTorch can list a GPU it has no kernels
     for (e.g. the ROCm build and a Radeon 610M iGPU), which then fails every
-    morph with "invalid kernel file". The answer is cached per device."""
+    morph with "invalid kernel file", or crashes. The answer is cached per
+    device."""
     if not device.startswith("cuda"):
         return None
     if device not in _device_problems:
-        try:
-            x = torch.ones(8, device=device, dtype=torch.float16) * 2 + 1
-            torch.cuda.synchronize(device)
-            float(x.sum())
-            _device_problems[device] = None
-        except Exception as exc:  # a GPU PyTorch can't use; the others still work
-            _device_problems[device] = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        _device_problems[device] = _probe_device(device)
     return _device_problems[device]
 
 

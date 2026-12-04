@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.4.2" date="2026-12-04">
+      <description>
+        <p>Vinyl-Morph no longer closes at startup on computers with an AMD integrated GPU, such as a Ryzen 9000's Radeon 610M.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-04">
       <description>
         <p>Pets that match their background, like a white puppy on a white blanket, are cut out whole, and the automatic pick passes over results with a patch of new, vivid colour.</p>

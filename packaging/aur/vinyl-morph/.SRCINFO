@@ -1,6 +1,6 @@
 pkgbase = vinyl-morph
 	pkgdesc = GTK4/Libadwaita app that morphs photos into glossy PVC pooltoys with local SDXL
-	pkgver = 0.4.1
+	pkgver = 0.4.2
 	pkgrel = 1
 	url = https://github.com/Gshoe2006/Vinyl-Morph
 	arch = any
@@ -32,7 +32,7 @@ pkgbase = vinyl-morph
 	optdepends = python-pytorch-opt-cuda: NVIDIA GPU acceleration (CUDA)
 	optdepends = libnotify: desktop notifications during first-run setup
 	conflicts = vinyl-morph-git
-	source = vinyl-morph::git+https://github.com/Gshoe2006/Vinyl-Morph.git#tag=v0.4.1
+	source = vinyl-morph::git+https://github.com/Gshoe2006/Vinyl-Morph.git#tag=v0.4.2
 	sha256sums = SKIP
 
 pkgname = vinyl-morph

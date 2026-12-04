@@ -196,3 +196,36 @@ def test_cutout_choices_match_the_engine():
     action = next(a for a in cli.build_parser()._actions if a.dest == "cutout")
     assert tuple(action.choices) == backend.CUTOUT_CHOICES
     assert parse("x.jpg").cutout == "auto" and parse("x.jpg", "--cutout", "fast").cutout == "fast"
+
+
+def test_serve_starts_phone_access_without_a_photo(monkeypatch, capsys):
+    import sys
+    import types
+
+    pytest.importorskip("PIL")
+    import webui
+
+    class FakeEngine:
+        def __init__(self, **kw):
+            self.cutout = None
+
+        def device_label(self):
+            return "fake"
+
+    fake = types.ModuleType("backend")
+    fake.list_devices = lambda: [("auto", "Automatic")]
+    fake.check_device = lambda d: None
+    fake.InflatoEngine = FakeEngine
+    monkeypatch.setitem(sys.modules, "backend", fake)
+    served = []
+    monkeypatch.setattr(webui, "serve", lambda engine, port: served.append((engine, port)))
+    assert cli.main(["--serve", "--port", "9000", "--cutout", "fast"]) == 0
+    assert served[0][1] == 9000 and served[0][0].cutout == "fast"
+
+    def busy(engine, port):
+        raise OSError(98, "Address already in use")
+
+    monkeypatch.setattr(webui, "serve", busy)
+    with pytest.raises(SystemExit):
+        cli.main(["--serve"])
+    assert "Address already in use" in capsys.readouterr().err

@@ -65,6 +65,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", help="output PNG, or folder for several photos "
                    "(default: <name>_pooltoy.png next to each photo)")
     p.add_argument("--list-devices", action="store_true", help="list devices and exit")
+    p.add_argument("--serve", action="store_true",
+                   help="phone access: morph photos sent from a phone's browser on the same "
+                        "network (prints the address and a PIN; Ctrl+C stops)")
+    p.add_argument("--port", type=int, default=8765, help="port for --serve (default 8765)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--from-png", metavar="RESULT.png",
                    help="start from the settings saved in an earlier Vinyl-Morph result")
@@ -220,6 +224,22 @@ def output_path(photo: str, output: Optional[str], many: bool) -> str:
     return os.path.join(os.path.dirname(photo) or ".", f"{stem}_pooltoy.png")
 
 
+def make_engine(parser: argparse.ArgumentParser, args):
+    """The engine for args.device, or a parser error if it can't run morphs."""
+    from backend import InflatoEngine, check_device, list_devices
+
+    if args.device not in dict(list_devices()):
+        parser.error(f"unknown device {args.device!r}; see --list-devices")
+    problem = check_device(args.device)
+    if problem:
+        parser.error(f"{args.device} can't run morphs with this PyTorch build ({problem}); "
+                     "choose another device (see --list-devices)")
+    engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
+    engine.cutout = args.cutout
+    print(f"Device: {engine.device_label()}", flush=True)
+    return engine
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -230,8 +250,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         for key, label in list_devices():
             print(f"{key:10} {label}")
         return 0
+    if args.serve:
+        engine = make_engine(parser, args)
+        import webui
+
+        try:
+            webui.serve(engine, port=args.port)
+        except OSError as exc:
+            parser.error(f"can't use port {args.port} ({exc.strerror or exc}); try --port")
+        return 0
     if not args.input:
-        parser.error("give a photo or a folder (or --list-devices)")
+        parser.error("give a photo or a folder (or --serve, or --list-devices)")
     if not os.path.exists(args.input):
         parser.error(f"not found: {args.input}")
 
@@ -254,18 +283,9 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     from PIL import Image
 
-    from backend import InflatoEngine, MorphCancelled
-    from backend import check_device, list_devices
+    from backend import MorphCancelled
 
-    if args.device not in dict(list_devices()):
-        parser.error(f"unknown device {args.device!r}; see --list-devices")
-    problem = check_device(args.device)
-    if problem:
-        parser.error(f"{args.device} can't run morphs with this PyTorch build ({problem}); "
-                     "choose another device (see --list-devices)")
-    engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
-    engine.cutout = args.cutout
-    print(f"Device: {engine.device_label()}", flush=True)
+    engine = make_engine(parser, args)
     failed = 0
     from core import best_index, checks_colours, is_person
 

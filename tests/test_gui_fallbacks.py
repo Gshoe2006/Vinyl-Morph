@@ -211,3 +211,40 @@ def test_the_photo_cut_out_choice_is_applied_and_saved(monkeypatch, tmp_path):
     assert result["first"] == 0 and result["cutout"] == ("fast", "fast")
     with open(tmp_path / "config" / "settings.json") as f:
         assert json.load(f)["preferences"]["cutout"] == "fast"
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, old):
+    import webui
+
+    if old:
+        monkeypatch.setattr(vm, "Adw", OldAdw())
+    monkeypatch.setattr(webui, "DEFAULT_PORT", 0)  # any free port
+
+    def check(win, result):
+        win.open_phone_access()
+        switch, address_row, pin_row, state_row = win._phone_rows
+        assert not address_row.get_visible()
+        switch.set_active(True)
+        assert win.phone_server is not None
+        assert address_row.get_visible() and address_row.get_subtitle().startswith("http://")
+        assert pin_row.get_subtitle() == win.phone_server.pin
+        assert win.phone_server.service.engine is win.engine
+        # A phone morph holds the engine: the window's jobs are refused.
+        assert win.engine_lock.acquire(blocking=False)
+        win._on_phone_job_changed(True)
+        assert win._working and not win._enter_busy()
+        assert win.status_label.get_label() == vm.PHONE_BUSY_MESSAGE
+        win.engine_lock.release()
+        win._on_phone_job_changed(False)
+        assert not win._working
+        # And the window's own morph holds it against the phone.
+        assert win._enter_busy()
+        assert not win.engine_lock.acquire(blocking=False)
+        win._leave_busy()
+        assert win.engine_lock.acquire(blocking=False)
+        win.engine_lock.release()
+        switch.set_active(False)
+        assert win.phone_server is None and not address_row.get_visible()
+
+    run_in_app(monkeypatch, tmp_path, check)

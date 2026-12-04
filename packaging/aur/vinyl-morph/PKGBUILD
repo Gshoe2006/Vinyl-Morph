@@ -65,6 +65,9 @@ package() {
   if [ -f updater.py ]; then  # from 0.4.0 on
     install -Dm644 updater.py "$pkgdir/usr/share/$pkgname/updater.py"
   fi
+  if [ -f webui.py ]; then  # from 0.5.0 on
+    install -Dm644 webui.py "$pkgdir/usr/share/$pkgname/webui.py"
+  fi
   install -Dm644 packaging/cachyos/requirements-pip.txt "$pkgdir/usr/share/$pkgname/requirements-pip.txt"
 
   install -Dm755 packaging/cachyos/vinyl-morph.sh     "$pkgdir/usr/bin/$pkgname"

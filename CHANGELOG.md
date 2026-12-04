@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+- **Phone Access** (menu → Phone Access, or `--cli --serve`): a page that a phone's browser opens
+  over your Wi-Fi to send a photo and get the toy back, with this computer doing the morphing.
+  It asks for a PIN shown on the computer, offers the subject type, finish, quality, background
+  and 1, 2 or 4 results (keeping the most toy-like), and lists the session's earlier results.
+  Phone and window morphs take turns on the one engine.
+
 ## [0.4.4] - 2026-12-04
 
 ### Added

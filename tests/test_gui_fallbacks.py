@@ -32,7 +32,10 @@ class OldAdw:
 def run_in_app(monkeypatch, tmp_path, check):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(vm, "CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setattr(vm, "SETTINGS_PATH", str(tmp_path / "config" / "settings.json"))
+    # Automatic would probe this machine's real GPUs, which takes seconds.
+    monkeypatch.setattr(vm, "resolve_device", lambda d: "cpu" if d == "auto" else d)
     application = vm.InflatoMorphApp()
     result = {}
 
@@ -78,6 +81,9 @@ def test_preferences_and_about_fall_back_to_windows(monkeypatch, tmp_path):
 
 def test_switch_row_fallback_toggles_the_setting(monkeypatch, tmp_path):
     monkeypatch.setattr(vm, "Adw", OldAdw())
+    # As if this machine's GPUs were checked already: the switch applies at once.
+    monkeypatch.setattr(vm, "check_device", lambda d: None)
+    monkeypatch.setattr(vm, "device_checked", lambda d: True)
 
     def check(win, result):
         win.open_preferences()
@@ -174,3 +180,34 @@ def test_the_startup_gpu_check_runs_off_the_main_thread(monkeypatch, tmp_path):
     assert result["probing"] and result["status"].startswith("Checking the graphics card")
     assert result["morph_refused"]
     assert result["probing_after"] is False
+
+
+def find_row(widget, title):
+    """The row titled `title` below `widget`."""
+    if isinstance(widget, Adw.PreferencesRow) and widget.get_title() == title:
+        return widget
+    child = widget.get_first_child()
+    while child is not None:
+        found = find_row(child, title)
+        if found is not None:
+            return found
+        child = child.get_next_sibling()
+    return None
+
+
+def test_the_photo_cut_out_choice_is_applied_and_saved(monkeypatch, tmp_path):
+    import json
+
+    def check(win, result):
+        win.open_preferences()
+        GLib.MainContext.default().iteration(False)
+        group, _rows = win._processing_rows
+        row = find_row(group, "Photo cut-out")
+        result["first"] = row.get_selected()
+        row.set_selected(2)  # Fast
+        result["cutout"] = (win.cutout, win.engine.cutout)
+
+    result = run_in_app(monkeypatch, tmp_path, check)
+    assert result["first"] == 0 and result["cutout"] == ("fast", "fast")
+    with open(tmp_path / "config" / "settings.json") as f:
+        assert json.load(f)["preferences"]["cutout"] == "fast"

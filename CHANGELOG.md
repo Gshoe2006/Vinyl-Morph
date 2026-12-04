@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+- **Photo cut-out** in Preferences: Fast uses BiRefNet lite, which takes half the time on the
+  CPU (3.5 s instead of 7 s per photo on 4 cores) and downloads 0.2 GB instead of 0.9 GB. It
+  still keeps a white puppy on a white blanket whole, with slightly rougher outlines.
+  Automatic, the default, uses Fast on computers with 8 CPU threads or fewer. On the command
+  line, `--cutout auto|best|fast`.
+
+### Changed
+- When you paint the mask yourself, the automatic pick checks for new colours on what you
+  painted rather than on the automatic cut-out: a dog holding a red ball you painted out
+  can't get the ball's red on its belly without being marked down.
+
 ## [0.4.3] - 2026-12-04
 
 ### Added

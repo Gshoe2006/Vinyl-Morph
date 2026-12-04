@@ -116,6 +116,10 @@ def build_parser() -> argparse.ArgumentParser:
     dev.add_argument("--device", default="auto", help='"auto", "cpu", or "cuda:0", "cuda:1"...')
     dev.add_argument("--low-memory", action="store_true",
                      help="bfloat16 on CPU (about half the RAM); layer offload on GPU")
+    # backend.CUTOUT_CHOICES, spelled out so --help doesn't load PyTorch.
+    dev.add_argument("--cutout", choices=["auto", "best", "fast"], default="auto",
+                     help="photo cut-out model: best (BiRefNet), fast (BiRefNet lite, half the "
+                          "time on a CPU), or auto: fast with 8 CPU threads or fewer")
     return p
 
 
@@ -260,6 +264,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error(f"{args.device} can't run morphs with this PyTorch build ({problem}); "
                      "choose another device (see --list-devices)")
     engine = InflatoEngine(device=args.device, low_memory=args.low_memory)
+    engine.cutout = args.cutout
     print(f"Device: {engine.device_label()}", flush=True)
     failed = 0
     from core import best_index, checks_colours, is_person

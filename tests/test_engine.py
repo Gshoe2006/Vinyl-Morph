@@ -290,7 +290,8 @@ def _fake_rembg(monkeypatch, fail=()):
     monkeypatch.setattr(backend, "remove", remove)
     engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
     engine.rembg_session = None
-    engine.photo_rembg_session = None
+    engine.cutout = backend.CUTOUT_BEST
+    engine.photo_rembg_sessions = {}
     engine._photo_masks = backend.OrderedDict()
     return engine, made, cuts
 
@@ -312,6 +313,42 @@ def test_the_photo_cut_out_falls_back_without_birefnet(monkeypatch):
     engine, made, cuts = _fake_rembg(monkeypatch, fail=(backend.PHOTO_CUTOUT_MODEL,))
     engine.photo_subject_mask(Image.new("RGB", (16, 16)))
     assert made == [backend.RESULT_CUTOUT_MODEL] and cuts == [backend.RESULT_CUTOUT_MODEL]
+
+
+def test_the_fast_cut_out_uses_birefnet_lite(monkeypatch):
+    engine, made, cuts = _fake_rembg(monkeypatch)
+    photo = Image.new("RGB", (16, 16), (90, 60, 30))
+    engine.photo_subject_mask(photo)
+    engine.cutout = backend.CUTOUT_FAST
+    engine.photo_subject_mask(photo)  # cut again, with the other model
+    engine.photo_subject_mask(photo)
+    assert made == [backend.PHOTO_CUTOUT_MODEL, backend.FAST_PHOTO_CUTOUT_MODEL]
+    assert cuts == made
+
+
+@pytest.mark.parametrize("cpus, model", [(4, "fast"), (8, "fast"), (12, "best"), (None, "fast")])
+def test_the_automatic_cut_out_suits_the_cpu(monkeypatch, cpus, model):
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    engine.cutout = backend.CUTOUT_AUTO
+    monkeypatch.setattr(backend.os, "cpu_count", lambda: cpus)
+    expected = backend.FAST_PHOTO_CUTOUT_MODEL if model == "fast" else backend.PHOTO_CUTOUT_MODEL
+    assert engine.photo_cutout_model() == expected
+
+
+def test_the_colour_check_uses_the_painted_mask(monkeypatch):
+    engine, _made, cuts = _fake_rembg(monkeypatch)  # the cut-out would keep everything
+    photo = Image.new("RGB", (64, 64), (200, 140, 90))
+    photo.paste((235, 20, 30), (32, 0, 64, 64))           # a red ball beside the dog
+    toy = Image.new("RGB", (64, 64), (210, 150, 95))
+    toy.paste((235, 20, 30), (0, 48, 64, 64))             # the toy took the ball's red
+    painted = Image.new("L", (128, 128), 0)               # the photo's size, not the result's
+    painted.paste(255, (0, 0, 64, 128))                   # the user kept only the dog
+    assert engine.new_colour_fractions([toy], photo, painted) == [pytest.approx(0.25)]
+    engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))
+    assert engine.toy_scores([toy], source=photo, check_colours=True,
+                             subject_mask=painted)[0] < 0
+    assert cuts == []  # the painted mask is used; no cut-out is made
+    assert engine.new_colour_fractions([toy], photo) == [0.0]
 
 
 def test_picking_marks_down_a_new_vivid_colour(monkeypatch):

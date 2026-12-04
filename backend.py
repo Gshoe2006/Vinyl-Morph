@@ -1,13 +1,14 @@
 import gc
 import hashlib
 import math
+import os
 import signal
 import subprocess
 import sys
 from collections import OrderedDict
 import threading
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -77,6 +78,13 @@ STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
 # tabby on a dark rug whole, where isnet-general-use kept only their heads; it
 # takes about 5 s on a CPU instead of 0.2 s, so each photo's mask is cached.
 PHOTO_CUTOUT_MODEL = "birefnet-general"
+# BiRefNet lite keeps the puppy and the tabby whole too, in half the time (3.5 s
+# instead of 7 s per photo on 4 CPU cores), and a 0.2 GB download instead of
+# 0.9 GB; its outlines are a little rougher (94-99% overlap with the full model's).
+FAST_PHOTO_CUTOUT_MODEL = "birefnet-general-lite"
+CUTOUT_AUTO, CUTOUT_BEST, CUTOUT_FAST = "auto", "best", "fast"
+CUTOUT_CHOICES = (CUTOUT_AUTO, CUTOUT_BEST, CUTOUT_FAST)
+FAST_CUTOUT_MAX_CPUS = 8  # Automatic uses the fast model on computers with this many threads or fewer
 # The finished toy's cut-out runs on every result, against a plain grey backdrop.
 RESULT_CUTOUT_MODEL = "isnet-general-use"
 MASK_CACHE_SIZE = 4
@@ -205,7 +213,8 @@ class InflatoEngine:
         self.device = resolve_device(device)  # "cpu" or "cuda:<n>"
         self.dtype = self._pick_dtype()
         self.rembg_session = None  # RESULT_CUTOUT_MODEL
-        self.photo_rembg_session = None  # PHOTO_CUTOUT_MODEL, loaded on first use
+        self.cutout = CUTOUT_AUTO  # which photo cut-out model: see photo_cutout_model()
+        self.photo_rembg_sessions: Dict[str, Any] = {}  # photo cut-out model -> session, loaded on first use
         self._photo_masks: "OrderedDict[str, Image.Image]" = OrderedDict()
         self.depth_processor: Optional[DPTImageProcessor] = None
         self.depth_model: Optional[DPTForDepthEstimation] = None
@@ -326,28 +335,40 @@ class InflatoEngine:
             notify(f"Loading rembg subject isolation model ({RESULT_CUTOUT_MODEL})...")
             self.rembg_session = new_session(RESULT_CUTOUT_MODEL)
 
+    def photo_cutout_model(self) -> str:
+        """The model that cuts out photos: the full BiRefNet, or its lite version
+        when chosen, or with Automatic on a computer with few CPU threads."""
+        if self.cutout == CUTOUT_FAST:
+            return FAST_PHOTO_CUTOUT_MODEL
+        if self.cutout == CUTOUT_AUTO and (os.cpu_count() or 1) <= FAST_CUTOUT_MAX_CPUS:
+            return FAST_PHOTO_CUTOUT_MODEL
+        return PHOTO_CUTOUT_MODEL
+
     def photo_subject_mask(
         self, image: Image.Image, notify: Callable[[str], None] = lambda _msg: None
     ) -> Image.Image:
-        """The photo's cut-out by PHOTO_CUTOUT_MODEL, remembered for the last few
-        photos, so variations and re-morphs of one photo pay for it once."""
+        """The photo's cut-out by photo_cutout_model(), remembered for the last
+        few photos, so variations and re-morphs of one photo pay for it once."""
         image = image.convert("RGB")
-        key = f"{image.size}:{hashlib.sha1(image.tobytes()).hexdigest()}"
+        model = self.photo_cutout_model()
+        key = f"{model}:{image.size}:{hashlib.sha1(image.tobytes()).hexdigest()}"
         cached = self._photo_masks.get(key)
         if cached is not None:
             self._photo_masks.move_to_end(key)
             return cached.copy()
-        if self.photo_rembg_session is None:
-            notify(f"Loading the photo cut-out model ({PHOTO_CUTOUT_MODEL}; "
-                   "the first time downloads 0.9 GB)...")
+        session = self.photo_rembg_sessions.get(model)
+        if session is None:
+            size = "0.2 GB" if model == FAST_PHOTO_CUTOUT_MODEL else "0.9 GB"
+            notify(f"Loading the photo cut-out model ({model}; the first time downloads {size})...")
             try:
-                self.photo_rembg_session = new_session(PHOTO_CUTOUT_MODEL)
+                session = new_session(model)
             except Exception as exc:  # an old rembg without it, or no network
-                print(f"{PHOTO_CUTOUT_MODEL} unavailable ({exc}); using {RESULT_CUTOUT_MODEL}")
+                print(f"{model} unavailable ({exc}); using {RESULT_CUTOUT_MODEL}")
                 self._ensure_rembg(notify)
-                self.photo_rembg_session = self.rembg_session
+                session = self.rembg_session
+            self.photo_rembg_sessions[model] = session
         notify("Isolating human/animal silhouette with rembg...")
-        mask = self._extract_subject_mask(image, self.photo_rembg_session)
+        mask = self._extract_subject_mask(image, session)
         self._photo_masks[key] = mask
         while len(self._photo_masks) > MASK_CACHE_SIZE:
             self._photo_masks.popitem(last=False)
@@ -378,12 +399,13 @@ class InflatoEngine:
     def toy_scores(
         self, images: List[Image.Image], source: Optional[Image.Image] = None,
         keep_hair: bool = False, check_colours: bool = False,
+        subject_mask: Optional[Image.Image] = None,
     ) -> List[float]:
         """How good each result is compared with the others (higher is better):
         how toy-like it looks; with keep_hair, whether a person whose photo
         shows their hair kept it; with check_colours, whether it added a patch
-        of colour the photo doesn't have. The values only mean something
-        relative to each other."""
+        of colour the photo doesn't have (on the subject: subject_mask when the
+        user painted one). The values only mean something relative to each other."""
         sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
         toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
         photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
@@ -397,7 +419,7 @@ class InflatoEngine:
             if hair[0] > 0:  # the photo shows hair, not a hat
                 scores = [s + HAIR_WEIGHT * h for s, h in zip(scores, hair[1:])]
         if check_colours and source is not None:
-            new = self.new_colour_fractions(images, source)
+            new = self.new_colour_fractions(images, source, subject_mask)
             scores = [s - NEW_COLOUR_WEIGHT * max(0.0, f - NEW_COLOUR_FREE)
                       for s, f in zip(scores, new)]
         return scores
@@ -411,15 +433,22 @@ class InflatoEngine:
         return (hue * 36) // 256, chroma
 
     def new_colour_fractions(
-        self, images: List[Image.Image], source: Image.Image
+        self, images: List[Image.Image], source: Image.Image,
+        subject_mask: Optional[Image.Image] = None,
     ) -> List[float]:
         """For each result, the share of the toy painted much more vividly than
         any colour of that hue on the subject in the photo. Chroma, not just hue:
         the corgi's photo had reddish fur already, and the collie's white fur a
-        green cast from the grass; the new patches were far more vivid."""
+        green cast from the grass; the new patches were far more vivid. The
+        subject is subject_mask, the mask the user painted, if given; otherwise
+        the photo's cut-out."""
         # Resized like the morph's working image, so the cut-out is the cached one.
         photo = source.convert("RGB").resize(images[0].size, Image.Resampling.LANCZOS)
-        inside = np.asarray(self.photo_subject_mask(photo)) > 128
+        if subject_mask is not None:
+            mask = subject_mask.convert("L").resize(photo.size, Image.Resampling.BILINEAR)
+        else:
+            mask = self.photo_subject_mask(photo)
+        inside = np.asarray(mask) > 128
         bins, chroma = self._hue_chroma(photo)
         top = np.zeros(36)
         for b in range(36):

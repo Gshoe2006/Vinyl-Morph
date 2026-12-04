@@ -32,7 +32,7 @@ class FakeEngine:
     def set_cache(self, cache):
         self.cache = cache
 
-    def toy_scores(self, images, source=None, keep_hair=False, check_colours=False):
+    def toy_scores(self, images, source=None, keep_hair=False, check_colours=False, **_kw):
         if self.scores is None:
             raise RuntimeError("no CLIP")
         return self.scores

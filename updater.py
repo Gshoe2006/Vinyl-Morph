@@ -208,8 +208,14 @@ def instructions(kind: str, release: Release, app_dir: str = APP_DIR,
         return (f"Vinyl-Morph can download {name} and open it in your software installer, "
                 f"or install it with:\nsudo dnf install {path}")
     if kind == KIND_PACMAN:
-        return ("Update it with your package manager or AUR helper, for example:\n"
+        text = ("Update it with your package manager or AUR helper, for example:\n"
                 "paru -Syu  or  yay -Syu")
+        package = sorted(n for n in release.assets if n.endswith(".pkg.tar.zst"))
+        if package:  # the Arch package attached to the release, from 0.4.3 on
+            where = shlex.quote(os.path.join(folder or download_folder(), package[0]))
+            text += (f"\nOr download {package[0]} from the release page and install it with:\n"
+                     f"sudo pacman -U {where}")
+        return text
     if kind == KIND_GIT:
         return ("Update the checkout, then run the installer again:\n"
                 f"cd {shlex.quote(app_dir)} && git pull && ./install.sh")

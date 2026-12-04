@@ -1,6 +1,6 @@
 name: Packages
 
-# Builds the .deb, .rpm, AppImage and Flatpak bundle. On pull requests and
+# Builds the .deb, .rpm, Arch package, AppImage and Flatpak bundle. On pull requests and
 # manual runs they are kept as workflow artifacts; on a v* tag they are also
 # attached to that tag's GitHub release.
 on:
@@ -50,6 +50,50 @@ jobs:
           name: packages
           path: dist/*
 
+  arch:
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel git python
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # makepkg clones it, and a shallow clone can't be cloned
+
+      - name: Build the package from this commit
+        run: |
+          # The stable AUR PKGBUILD, building this checkout instead of the release tag.
+          # makepkg runs as another user, which git won't let read a root-owned repo.
+          git config --system --add safe.directory '*'
+          VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' core.py)"
+          useradd -m builder
+          install -d -o builder /home/builder/pkg
+          sed -e "s/^pkgver=.*/pkgver=$VERSION/" \
+              -e "s|^source=.*|source=(\"\$pkgname::git+file://$GITHUB_WORKSPACE#commit=$(git rev-parse HEAD)\")|" \
+              packaging/aur/vinyl-morph/PKGBUILD > /home/builder/pkg/PKGBUILD
+          grep -n "^pkgver=\|^source=" /home/builder/pkg/PKGBUILD
+          # The dependencies (PyTorch and the rest) are only needed to run it.
+          su builder -c "cd /home/builder/pkg && makepkg --nodeps --noconfirm"
+          mkdir -p dist
+          cp /home/builder/pkg/*.pkg.tar.zst dist/
+
+      - name: Install the package and check it
+        run: |
+          pacman -Udd --noconfirm dist/*.pkg.tar.zst
+          test -x /usr/bin/vinyl-morph
+          for f in app.py backend.py core.py updater.py; do
+            python -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "/usr/share/vinyl-morph/$f"
+          done
+          test -f /usr/share/applications/io.github.gshoe2006.VinylMorph.desktop
+          test -f /usr/share/metainfo/io.github.gshoe2006.VinylMorph.metainfo.xml
+          pacman -Qi vinyl-morph | grep -E "^(Version|Depends On)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch
+          path: dist/*
+
   flatpak:
     runs-on: ubuntu-24.04
     # A stalled Flathub download once held a release's packages back for over 40 minutes.
@@ -87,7 +131,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [deb-rpm-appimage, flatpak]
+    needs: [deb-rpm-appimage, arch, flatpak]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

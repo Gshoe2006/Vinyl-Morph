@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-04
+
 ### Added
 - **Photo cut-out** in Preferences: Fast uses BiRefNet lite, which takes half the time on the
   CPU (3.5 s instead of 7 s per photo on 4 cores) and downloads 0.2 GB instead of 0.9 GB. It

@@ -176,7 +176,7 @@ def test_best_of_keeps_the_most_toy_like(monkeypatch, tmp_path, capsys):
             rendered.append(params.seed)
             return Image.new("RGB", (8, 8), (params.seed % 256, 0, 0))
 
-        def toy_scores(self, images, source=None, keep_hair=False, check_colours=False):
+        def toy_scores(self, images, source=None, keep_hair=False, check_colours=False, **_kw):
             return [0.1, 0.9, 0.3]  # the second result is the most toy-like
 
     fake = types.ModuleType("backend")
@@ -189,3 +189,10 @@ def test_best_of_keeps_the_most_toy_like(monkeypatch, tmp_path, capsys):
     assert rendered == [10, 11, 12]
     assert "kept result 2 (seed 11)" in capsys.readouterr().out
     assert Image.open(out).getpixel((0, 0))[0] == 11
+
+
+def test_cutout_choices_match_the_engine():
+    backend = pytest.importorskip("backend")
+    action = next(a for a in cli.build_parser()._actions if a.dest == "cutout")
+    assert tuple(action.choices) == backend.CUTOUT_CHOICES
+    assert parse("x.jpg").cutout == "auto" and parse("x.jpg", "--cutout", "fast").cutout == "fast"

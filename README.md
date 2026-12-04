@@ -45,7 +45,7 @@ Photos: Wikimedia Commons, CC0 ([tabby](https://commons.wikimedia.org/wiki/File:
 - **Subject Type:** *Small animal*, *Pet* and *Person* set both sliders in one step, with values tuned from test runs on a robin, a corgi puppy and a standing man. People remain the hardest subject without a pooltoy LoRA.
 - **Edit Mask:** see the mask of what gets morphed before morphing, and paint parts in or out of it with a brush.
 - **Quick Preview:** four small, fast drafts with different seeds. Pick one and click **Morph!** to render it at full quality.
-- **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, keep on-screen results at the sharper **generation size**, and set the **edge softness** of the morphed toy.
+- **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, pick the **Photo cut-out** (Best, or Fast for half the time on slower CPUs; Automatic picks Fast with 8 CPU threads or fewer), keep on-screen results at the sharper **generation size**, and set the **edge softness** of the morphed toy.
 - **Command line:** morph photos or whole folders without the window; results carry the same settings as the app's exports (see below).
 
 ## Install a package
@@ -157,7 +157,7 @@ Vinyl-Morph is free software: you can redistribute it and/or modify it under the
 The models it downloads have their own licenses, which apply to how you use them and what you make with them:
 - Stable Diffusion XL base 1.0: CreativeML Open RAIL++-M
 - Stable Diffusion 1.5 (used only with SD 1.5 LoRAs): CreativeML Open RAIL-M
-- SDXL and SD 1.5 depth ControlNets, the SDXL canny (edge) ControlNet, the SDXL fp16 VAE, MiDaS (Intel/dpt-hybrid-midas), and rembg's BiRefNet (birefnet-general) and isnet-general-use: see each model's page on Hugging Face or GitHub
+- SDXL and SD 1.5 depth ControlNets, the SDXL canny (edge) ControlNet, the SDXL fp16 VAE, MiDaS (Intel/dpt-hybrid-midas), and rembg's BiRefNet (birefnet-general and birefnet-general-lite) and isnet-general-use: see each model's page on Hugging Face or GitHub
 - Real-ESRGAN: BSD 3-Clause
 
 LoRAs and checkpoints you load yourself keep their own licenses.

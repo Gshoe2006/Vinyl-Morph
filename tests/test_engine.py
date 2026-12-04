@@ -24,6 +24,22 @@ def test_edge_map_traces_the_subject_only():
     assert backend.InflatoEngine._control_images("depth", None) == "depth"  # SD 1.5
 
 
+def test_the_fur_edge_map_keeps_the_outline_not_the_strands():
+    rng = np.random.default_rng(0)
+    img = Image.new("RGB", (128, 128), (38, 40, 44))
+    img.paste((200, 170, 120), (16, 16, 112, 112))           # a tan body
+    fur = np.asarray(img).copy()
+    for x in range(20, 108, 4):                              # thin dark strands across it
+        fur[20:108, x:x + 2] = (40, 30, 20) + rng.integers(0, 10, 3)
+    img = Image.fromarray(fur)
+    sharp = np.asarray(backend.InflatoEngine._edge_map(img, None).convert("L")) > 0
+    soft = np.asarray(backend.InflatoEngine._edge_map(
+        img, None, backend.FUR_EDGE_SIGMA).convert("L")) > 0
+    inside = (slice(28, 100), slice(28, 100))
+    assert sharp[inside].sum() > 4 * soft[inside].sum()      # the strands fade out
+    assert soft[60, 10:22].any()                            # the outline stays
+
+
 def test_valve_points_follow_design_count_and_placement():
     engine = backend.InflatoEngine.__new__(backend.InflatoEngine)  # no models needed
     mask = Image.new("L", (100, 200), 0)
@@ -133,6 +149,28 @@ def test_picking_prefers_kept_hair_only_when_the_photo_shows_hair():
     assert hat == pytest.approx(plain)                      # a hat in the photo: no change
 
 
+def test_picking_keeps_a_persons_skin_tone(monkeypatch):
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    imgs = [Image.new("RGB", (100, 100)) for _ in range(2)]
+
+    def fake_sims(images, texts):
+        if texts == backend.SKIN_TEXTS:  # [photo, result 0, result 1]: darker minus lighter
+            return torch.tensor([[d, 0.0] for d in (0.05, -0.01, 0.045)])  # result 0 lighter
+        if texts == backend.HAIR_TEXTS:
+            return torch.zeros(len(images), 2)
+        return torch.tensor([[0.30] * 5, [0.28] * 5])      # result 0 a bit more toy-like
+
+    engine._clip_sims = fake_sims
+    monkeypatch.setattr(backend.InflatoEngine, "_detect_face",
+                        staticmethod(lambda image: (30, 20, 70, 60)))  # 40% of the width
+    assert engine.skin_tone_changes(imgs, imgs[0]) == pytest.approx([0.06, 0.005])
+    scores = engine.toy_scores(imgs, source=imgs[0], keep_hair=True)
+    assert scores[1] > scores[0]
+    monkeypatch.setattr(backend.InflatoEngine, "_detect_face",
+                        staticmethod(lambda image: (45, 20, 55, 30)))  # a small face: not judged
+    assert engine.skin_tone_changes(imgs, imgs[0]) == [0.0, 0.0]
+
+
 def test_a_persons_valve_avoids_what_they_hold():
     mask = Image.new("L", (300, 400), 0)
     d = ImageDraw.Draw(mask)
@@ -145,6 +183,34 @@ def test_a_persons_valve_avoids_what_they_hold():
     assert 130 <= y <= 205 and 100 <= x <= 200          # on the chest, inside the torso
     x2, y2 = backend.InflatoEngine._find_auto_second_valve_point(mask, person=True)
     assert y2 == y and x2 < x                          # the other side of the chest
+
+
+def test_a_close_up_portraits_valve_stays_off_the_face():
+    mask = Image.new("L", (300, 400), 0)
+    d = ImageDraw.Draw(mask)
+    d.ellipse((40, 0, 260, 330), fill=255)             # head and hair, filling the frame
+    d.rectangle((0, 300, 299, 399), fill=255)          # shoulders, cut off by the frame
+    face = (80, 60, 220, 290)
+    x, y = backend.InflatoEngine._find_auto_valve_point(mask, person=True)
+    assert 60 <= y <= 290                              # without the face: on the face
+    x, y = backend.InflatoEngine._find_auto_valve_point(mask, person=True, face=face)
+    assert 290 < y < 400 and mask.getpixel((x, y)) == 255
+    x2, y2 = backend.InflatoEngine._find_auto_second_valve_point(mask, person=True, face=face)
+    assert y2 == y and x2 < x
+
+
+def test_a_face_well_above_the_chest_changes_nothing():
+    mask = Image.new("L", (300, 400), 0)
+    d = ImageDraw.Draw(mask)
+    d.ellipse((120, 10, 180, 70), fill=255)            # head
+    d.rectangle((100, 70, 200, 395), fill=255)         # body
+    plain = backend.InflatoEngine._find_auto_valve_point(mask, person=True)
+    assert backend.InflatoEngine._find_auto_valve_point(
+        mask, person=True, face=(125, 15, 175, 65)) == plain
+
+
+def test_no_face_is_found_in_a_plain_picture():
+    assert backend.InflatoEngine._detect_face(Image.new("RGB", (200, 200), (90, 120, 160))) is None
 
 
 def test_an_animals_valve_avoids_thin_legs():
@@ -290,7 +356,8 @@ def _fake_rembg(monkeypatch, fail=()):
     monkeypatch.setattr(backend, "remove", remove)
     engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
     engine.rembg_session = None
-    engine.photo_rembg_session = None
+    engine.cutout = backend.CUTOUT_BEST
+    engine.photo_rembg_sessions = {}
     engine._photo_masks = backend.OrderedDict()
     return engine, made, cuts
 
@@ -312,6 +379,42 @@ def test_the_photo_cut_out_falls_back_without_birefnet(monkeypatch):
     engine, made, cuts = _fake_rembg(monkeypatch, fail=(backend.PHOTO_CUTOUT_MODEL,))
     engine.photo_subject_mask(Image.new("RGB", (16, 16)))
     assert made == [backend.RESULT_CUTOUT_MODEL] and cuts == [backend.RESULT_CUTOUT_MODEL]
+
+
+def test_the_fast_cut_out_uses_birefnet_lite(monkeypatch):
+    engine, made, cuts = _fake_rembg(monkeypatch)
+    photo = Image.new("RGB", (16, 16), (90, 60, 30))
+    engine.photo_subject_mask(photo)
+    engine.cutout = backend.CUTOUT_FAST
+    engine.photo_subject_mask(photo)  # cut again, with the other model
+    engine.photo_subject_mask(photo)
+    assert made == [backend.PHOTO_CUTOUT_MODEL, backend.FAST_PHOTO_CUTOUT_MODEL]
+    assert cuts == made
+
+
+@pytest.mark.parametrize("cpus, model", [(4, "fast"), (8, "fast"), (12, "best"), (None, "fast")])
+def test_the_automatic_cut_out_suits_the_cpu(monkeypatch, cpus, model):
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    engine.cutout = backend.CUTOUT_AUTO
+    monkeypatch.setattr(backend.os, "cpu_count", lambda: cpus)
+    expected = backend.FAST_PHOTO_CUTOUT_MODEL if model == "fast" else backend.PHOTO_CUTOUT_MODEL
+    assert engine.photo_cutout_model() == expected
+
+
+def test_the_colour_check_uses_the_painted_mask(monkeypatch):
+    engine, _made, cuts = _fake_rembg(monkeypatch)  # the cut-out would keep everything
+    photo = Image.new("RGB", (64, 64), (200, 140, 90))
+    photo.paste((235, 20, 30), (32, 0, 64, 64))           # a red ball beside the dog
+    toy = Image.new("RGB", (64, 64), (210, 150, 95))
+    toy.paste((235, 20, 30), (0, 48, 64, 64))             # the toy took the ball's red
+    painted = Image.new("L", (128, 128), 0)               # the photo's size, not the result's
+    painted.paste(255, (0, 0, 64, 128))                   # the user kept only the dog
+    assert engine.new_colour_fractions([toy], photo, painted) == [pytest.approx(0.25)]
+    engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))
+    assert engine.toy_scores([toy], source=photo, check_colours=True,
+                             subject_mask=painted)[0] < 0
+    assert cuts == []  # the painted mask is used; no cut-out is made
+    assert engine.new_colour_fractions([toy], photo) == [0.0]
 
 
 def test_picking_marks_down_a_new_vivid_colour(monkeypatch):

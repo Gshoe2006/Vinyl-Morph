@@ -18,6 +18,8 @@ from PIL import Image, ImageDraw
 from PIL.PngImagePlugin import PngInfo
 
 from backend import (
+    CUTOUT_AUTO,
+    CUTOUT_CHOICES,
     DEVICE_AUTO,
     DEVICE_CPU,
     FAMILY_SD15,
@@ -77,6 +79,7 @@ SUBJECT_TYPE_LABELS_LIST = ["Custom"] + [SUBJECT_TYPE_LABELS[k] for k in SUBJECT
 OUTPUT_SIZE_KEYS = [OUTPUT_SIZE_ORIGINAL, OUTPUT_SIZE_GENERATION]
 OUTPUT_SIZE_LABELS = ["Original photo size", "Generation size (sharper)"]
 EDGE_SOFTNESS_MAX = 4.0
+CUTOUT_LABELS = ["Automatic", "Best", "Fast"]  # in CUTOUT_CHOICES order
 
 VARIATION_COUNTS = [1, 2, 4]
 PREVIEW_COUNT = 4
@@ -587,6 +590,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         # Preferences (the Settings page).
         self.device_choice = DEVICE_AUTO
         self.low_memory = False
+        self.cutout = CUTOUT_AUTO       # photo cut-out: automatic, best or fast
         self.output_size = OUTPUT_SIZE_ORIGINAL
         self.edge_softness = 1.0
         self.check_updates = True       # once a day, ask GitHub whether a newer version is out
@@ -1313,6 +1317,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         return {
             "device": self.device_choice,
             "low_memory": self.low_memory,
+            "cutout": self.cutout,
             "output_size": self.output_size,
             "edge_softness": self.edge_softness,
             "check_updates": self.check_updates,
@@ -1328,6 +1333,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         # A GPU saved on another machine falls back to Automatic.
         self.device_choice = device if device in known_devices else DEVICE_AUTO
         self.low_memory = bool(prefs.get("low_memory", False))
+        self.cutout = prefs.get("cutout") if prefs.get("cutout") in CUTOUT_CHOICES else CUTOUT_AUTO
+        self.engine.cutout = self.cutout
         if prefs.get("output_size") in OUTPUT_SIZE_KEYS:
             self.output_size = prefs["output_size"]
         try:
@@ -2264,6 +2271,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 scores = self.engine.toy_scores(
                     images, source=src_img, keep_hair=is_person(params_list[0]),
                     check_colours=checks_colours(params_list[0]),
+                    subject_mask=params_list[0].subject_mask,
                 )
             except Exception:
                 scores = None  # picking is a convenience; the results stand without it
@@ -2711,6 +2719,24 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         device_row.connect("notify::selected", apply_processing)
         memory_switch.connect("notify::active", apply_processing)
+
+        # Not one of _processing_rows: a new choice applies from the next photo,
+        # so it can change while a morph runs.
+        cutout_row = Adw.ComboRow(
+            title="Photo cut-out",
+            subtitle="Best keeps outlines most precise; Fast takes half the time on the CPU. "
+                     "Automatic uses Fast on computers with 8 CPU threads or fewer.",
+        )
+        cutout_row.set_model(Gtk.StringList.new(CUTOUT_LABELS))
+        cutout_row.set_selected(CUTOUT_CHOICES.index(self.cutout))
+
+        def apply_cutout(*_args):
+            self.cutout = CUTOUT_CHOICES[cutout_row.get_selected()]
+            self.engine.cutout = self.cutout
+            self._save_settings()
+
+        cutout_row.connect("notify::selected", apply_cutout)
+        processing.add(cutout_row)
         page.add(processing)
 
         output = Adw.PreferencesGroup(title="Output")

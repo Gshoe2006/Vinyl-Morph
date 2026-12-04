@@ -1,13 +1,14 @@
 import gc
 import hashlib
 import math
+import os
 import signal
 import subprocess
 import sys
 from collections import OrderedDict
 import threading
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -35,6 +36,7 @@ from core import (  # noqa: F401
     EDGE_CONTROLNET,
     EDGE_GUIDANCE_END,
     edge_scale,
+    is_furry_pet,
     is_person,
     parse_trigger_words,
     OUTPUT_SIZE_GENERATION,
@@ -46,6 +48,10 @@ from core import (  # noqa: F401
     HAIR_TEXTS,
     HAIR_WEIGHT,
     HEAD_FRACTION,
+    SKIN_FREE,
+    SKIN_MIN_FACE,
+    SKIN_TEXTS,
+    SKIN_WEIGHT,
     TOY_LOOK_TEXTS,
     PHOTO_LOOK_TEXTS,
     TURBO_STEPS,
@@ -77,9 +83,23 @@ STUDIO_BG = (38, 40, 44)  # the grey backdrop the subject is morphed on
 # tabby on a dark rug whole, where isnet-general-use kept only their heads; it
 # takes about 5 s on a CPU instead of 0.2 s, so each photo's mask is cached.
 PHOTO_CUTOUT_MODEL = "birefnet-general"
+# BiRefNet lite keeps the puppy and the tabby whole too, in half the time (3.5 s
+# instead of 7 s per photo on 4 CPU cores), and a 0.2 GB download instead of
+# 0.9 GB; its outlines are a little rougher (94-99% overlap with the full model's).
+FAST_PHOTO_CUTOUT_MODEL = "birefnet-general-lite"
+CUTOUT_AUTO, CUTOUT_BEST, CUTOUT_FAST = "auto", "best", "fast"
+CUTOUT_CHOICES = (CUTOUT_AUTO, CUTOUT_BEST, CUTOUT_FAST)
+FAST_CUTOUT_MAX_CPUS = 8  # Automatic uses the fast model on computers with this many threads or fewer
 # The finished toy's cut-out runs on every result, against a plain grey backdrop.
 RESULT_CUTOUT_MODEL = "isnet-general-use"
 MASK_CACHE_SIZE = 4
+
+# The edge guide's blur for furry pets. At sigma 1 it traced every strand of a
+# shaggy coat, and an Old English sheepdog kept real-looking fur on all 4 test
+# seeds; at 3 it keeps the outline, face and markings, and the sheepdog came out
+# as vinyl on both seeds tried. Short-haired pets (a corgi, a white puppy, two
+# tabbies) looked the same or smoother.
+FUR_EDGE_SIGMA = 3.0
 
 # Picking marks down a result with a patch of colour much more vivid than any
 # of that hue on the subject in the photo: a corgi seed painted its belly bright
@@ -205,7 +225,8 @@ class InflatoEngine:
         self.device = resolve_device(device)  # "cpu" or "cuda:<n>"
         self.dtype = self._pick_dtype()
         self.rembg_session = None  # RESULT_CUTOUT_MODEL
-        self.photo_rembg_session = None  # PHOTO_CUTOUT_MODEL, loaded on first use
+        self.cutout = CUTOUT_AUTO  # which photo cut-out model: see photo_cutout_model()
+        self.photo_rembg_sessions: Dict[str, Any] = {}  # photo cut-out model -> session, loaded on first use
         self._photo_masks: "OrderedDict[str, Image.Image]" = OrderedDict()
         self.depth_processor: Optional[DPTImageProcessor] = None
         self.depth_model: Optional[DPTForDepthEstimation] = None
@@ -326,28 +347,40 @@ class InflatoEngine:
             notify(f"Loading rembg subject isolation model ({RESULT_CUTOUT_MODEL})...")
             self.rembg_session = new_session(RESULT_CUTOUT_MODEL)
 
+    def photo_cutout_model(self) -> str:
+        """The model that cuts out photos: the full BiRefNet, or its lite version
+        when chosen, or with Automatic on a computer with few CPU threads."""
+        if self.cutout == CUTOUT_FAST:
+            return FAST_PHOTO_CUTOUT_MODEL
+        if self.cutout == CUTOUT_AUTO and (os.cpu_count() or 1) <= FAST_CUTOUT_MAX_CPUS:
+            return FAST_PHOTO_CUTOUT_MODEL
+        return PHOTO_CUTOUT_MODEL
+
     def photo_subject_mask(
         self, image: Image.Image, notify: Callable[[str], None] = lambda _msg: None
     ) -> Image.Image:
-        """The photo's cut-out by PHOTO_CUTOUT_MODEL, remembered for the last few
-        photos, so variations and re-morphs of one photo pay for it once."""
+        """The photo's cut-out by photo_cutout_model(), remembered for the last
+        few photos, so variations and re-morphs of one photo pay for it once."""
         image = image.convert("RGB")
-        key = f"{image.size}:{hashlib.sha1(image.tobytes()).hexdigest()}"
+        model = self.photo_cutout_model()
+        key = f"{model}:{image.size}:{hashlib.sha1(image.tobytes()).hexdigest()}"
         cached = self._photo_masks.get(key)
         if cached is not None:
             self._photo_masks.move_to_end(key)
             return cached.copy()
-        if self.photo_rembg_session is None:
-            notify(f"Loading the photo cut-out model ({PHOTO_CUTOUT_MODEL}; "
-                   "the first time downloads 0.9 GB)...")
+        session = self.photo_rembg_sessions.get(model)
+        if session is None:
+            size = "0.2 GB" if model == FAST_PHOTO_CUTOUT_MODEL else "0.9 GB"
+            notify(f"Loading the photo cut-out model ({model}; the first time downloads {size})...")
             try:
-                self.photo_rembg_session = new_session(PHOTO_CUTOUT_MODEL)
+                session = new_session(model)
             except Exception as exc:  # an old rembg without it, or no network
-                print(f"{PHOTO_CUTOUT_MODEL} unavailable ({exc}); using {RESULT_CUTOUT_MODEL}")
+                print(f"{model} unavailable ({exc}); using {RESULT_CUTOUT_MODEL}")
                 self._ensure_rembg(notify)
-                self.photo_rembg_session = self.rembg_session
+                session = self.rembg_session
+            self.photo_rembg_sessions[model] = session
         notify("Isolating human/animal silhouette with rembg...")
-        mask = self._extract_subject_mask(image, self.photo_rembg_session)
+        mask = self._extract_subject_mask(image, session)
         self._photo_masks[key] = mask
         while len(self._photo_masks) > MASK_CACHE_SIZE:
             self._photo_masks.popitem(last=False)
@@ -378,12 +411,14 @@ class InflatoEngine:
     def toy_scores(
         self, images: List[Image.Image], source: Optional[Image.Image] = None,
         keep_hair: bool = False, check_colours: bool = False,
+        subject_mask: Optional[Image.Image] = None,
     ) -> List[float]:
         """How good each result is compared with the others (higher is better):
-        how toy-like it looks; with keep_hair, whether a person whose photo
-        shows their hair kept it; with check_colours, whether it added a patch
-        of colour the photo doesn't have. The values only mean something
-        relative to each other."""
+        how toy-like it looks; with keep_hair (for a person), whether they kept
+        their hair if the photo shows it, and their skin tone if the photo shows
+        their face large enough; with check_colours, whether it added a patch
+        of colour the photo doesn't have (on the subject: subject_mask when the
+        user painted one). The values only mean something relative to each other."""
         sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
         toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
         photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
@@ -396,11 +431,29 @@ class InflatoEngine:
             hair = (heads[:, 0] - heads[:, 1]).tolist()
             if hair[0] > 0:  # the photo shows hair, not a hat
                 scores = [s + HAIR_WEIGHT * h for s, h in zip(scores, hair[1:])]
+            changed = self.skin_tone_changes(images, source)
+            scores = [s - SKIN_WEIGHT * max(0.0, c - SKIN_FREE) for s, c in zip(scores, changed)]
         if check_colours and source is not None:
-            new = self.new_colour_fractions(images, source)
+            new = self.new_colour_fractions(images, source, subject_mask)
             scores = [s - NEW_COLOUR_WEIGHT * max(0.0, f - NEW_COLOUR_FREE)
                       for s, f in zip(scores, new)]
         return scores
+
+    def skin_tone_changes(self, images: List[Image.Image], source: Image.Image) -> List[float]:
+        """For each result, how far its face's skin tone reads from the photo's
+        (CLIP, darker vs lighter skin); zeros when the photo shows no face, or
+        one too small to judge."""
+        photo = source.convert("RGB").resize(images[0].size, Image.Resampling.LANCZOS)
+        face = self._detect_face(photo)
+        if face is None or face[2] - face[0] < SKIN_MIN_FACE * photo.width:
+            return [0.0] * len(images)
+        pad = int(0.15 * (face[2] - face[0]))
+        box = (max(0, face[0] - pad), max(0, face[1] - pad),
+               min(photo.width, face[2] + pad), min(photo.height, face[3] + pad))
+        crops = [photo.crop(box)] + [im.convert("RGB").resize(photo.size).crop(box) for im in images]
+        sims = self._clip_sims(crops, SKIN_TEXTS)
+        tone = (sims[:, 0] - sims[:, 1]).tolist()
+        return [abs(t - tone[0]) for t in tone[1:]]
 
     @staticmethod
     def _hue_chroma(image: Image.Image) -> Tuple[np.ndarray, np.ndarray]:
@@ -411,15 +464,22 @@ class InflatoEngine:
         return (hue * 36) // 256, chroma
 
     def new_colour_fractions(
-        self, images: List[Image.Image], source: Image.Image
+        self, images: List[Image.Image], source: Image.Image,
+        subject_mask: Optional[Image.Image] = None,
     ) -> List[float]:
         """For each result, the share of the toy painted much more vividly than
         any colour of that hue on the subject in the photo. Chroma, not just hue:
         the corgi's photo had reddish fur already, and the collie's white fur a
-        green cast from the grass; the new patches were far more vivid."""
+        green cast from the grass; the new patches were far more vivid. The
+        subject is subject_mask, the mask the user painted, if given; otherwise
+        the photo's cut-out."""
         # Resized like the morph's working image, so the cut-out is the cached one.
         photo = source.convert("RGB").resize(images[0].size, Image.Resampling.LANCZOS)
-        inside = np.asarray(self.photo_subject_mask(photo)) > 128
+        if subject_mask is not None:
+            mask = subject_mask.convert("L").resize(photo.size, Image.Resampling.BILINEAR)
+        else:
+            mask = self.photo_subject_mask(photo)
+        inside = np.asarray(mask) > 128
         bins, chroma = self._hue_chroma(photo)
         top = np.zeros(36)
         for b in range(36):
@@ -614,13 +674,62 @@ class InflatoEngine:
         return int(x), int(y)
 
     @staticmethod
-    def _find_auto_valve_point(mask: Image.Image, person: bool = False) -> Tuple[int, int]:
+    def _detect_face(image: Image.Image) -> Optional[Tuple[int, int, int, int]]:
+        """The box (x0, y0, x1, y1) of the largest frontal face in the photo, or
+        None. scikit-image's LBP face cascade: about 0.2 s, found the face in
+        each test portrait and none in the pet photos."""
+        try:
+            from skimage import data
+            from skimage.feature import Cascade
+
+            scale = min(1.0, 512 / max(image.size))
+            small = image.convert("L").resize(
+                (max(1, int(image.width * scale)), max(1, int(image.height * scale))))
+            faces = Cascade(data.lbp_frontal_face_cascade_filename()).detect_multi_scale(
+                img=np.asarray(small, dtype=np.float64) / 255.0, scale_factor=1.2, step_ratio=1,
+                min_size=(24, 24), max_size=small.size, min_neighbor_number=4)
+        except Exception:  # face finding only refines valve placement
+            return None
+        if not faces:
+            return None
+        big = max(faces, key=lambda f: f["width"])
+        # The cascade finds a face at several sizes; the union of those around
+        # the largest covers the whole face.
+        boxes = [(f["c"], f["r"], f["c"] + f["width"], f["r"] + f["height"]) for f in faces
+                 if big["c"] <= f["c"] + f["width"] / 2 <= big["c"] + big["width"]
+                 and big["r"] <= f["r"] + f["height"] / 2 <= big["r"] + big["height"]]
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        return tuple(int(round(v / scale)) for v in (x0, y0, x1, y1))
+
+    @staticmethod
+    def _person_chest(arr: np.ndarray, dist: np.ndarray,
+                      face: Optional[Tuple[int, int, int, int]]) -> Tuple[int, int]:
+        """The middle of a person's chest: the thickest part between a third and
+        half of the way down; in a head-and-shoulders photo that is the face, so
+        then below it, on the shoulders if the chest is out of the picture."""
+        cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+        if face is not None:
+            _x0, y0, _x1, y1 = face
+            height = y1 - y0
+            if cy < y1 + 0.25 * height:
+                ys = np.where(arr.any(axis=1))[0]
+                lowest = int(ys.max() - 0.04 * (ys.max() - ys.min()))
+                cy = int(min(y1 + 0.5 * height, lowest))
+                cx = int(np.argmax(np.where(arr[cy], dist[cy], 0)))
+        return cx, cy
+
+    @staticmethod
+    def _find_auto_valve_point(mask: Image.Image, person: bool = False,
+                               face: Optional[Tuple[int, int, int, int]] = None) -> Tuple[int, int]:
         """Where the valve goes by default.
 
         People: the side of the chest. Their outline includes whatever they
         hold, usually in front of the lap or belly (a guitar got the valve);
         the chest is the thickest part between a third and half of the way
         down, which a guitar neck or hands are not.
+        With the box of their face, never on the face: in a close-up portrait
+        the "chest" band was the face, and the valve sat over an eye.
         Animals: low on the flank, unless that is a thin part (a bird's legs),
         then the thickest part of the lower body.
         """
@@ -632,7 +741,7 @@ class InflatoEngine:
             return int(mask.width * 0.72), int(mask.height * 0.74)
         dist = distance_transform_edt(arr)
         if person:
-            cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+            cx, cy = InflatoEngine._person_chest(arr, dist, face)
             row = np.where(dist[cy] >= 0.6 * dist[cy, cx])[0]
             right = row[row >= cx]
             x = int(cx + (right.max() - cx) * 0.6) if len(right) else cx
@@ -650,7 +759,8 @@ class InflatoEngine:
         return point
 
     @staticmethod
-    def _find_auto_second_valve_point(mask: Image.Image, person: bool = False) -> Tuple[int, int]:
+    def _find_auto_second_valve_point(mask: Image.Image, person: bool = False,
+                                      face: Optional[Tuple[int, int, int, int]] = None) -> Tuple[int, int]:
         """Where a second valve goes by default: for people the other side of
         the chest; for animals mid-body on the other side from the first."""
         arr = np.array(mask) > 128
@@ -661,7 +771,7 @@ class InflatoEngine:
             from scipy.ndimage import distance_transform_edt
 
             dist = distance_transform_edt(arr)
-            cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+            cx, cy = InflatoEngine._person_chest(arr, dist, face)
             row = np.where(dist[cy] >= 0.6 * dist[cy, cx])[0]
             left = row[row <= cx]
             x = int(cx - (cx - left.min()) * 0.6) if len(left) else cx
@@ -676,16 +786,22 @@ class InflatoEngine:
         return int(xs.mean()), int(ys.mean())
 
     def _valve_points(
-        self, params: MorphParams, subject_mask: Optional[Image.Image], size: Tuple[int, int]
+        self, params: MorphParams, subject_mask: Optional[Image.Image], size: Tuple[int, int],
+        image: Optional[Image.Image] = None,
     ) -> List[Tuple[int, int]]:
-        """Pixel positions of the valves to draw (none for the no-valve design)."""
+        """Pixel positions of the valves to draw (none for the no-valve design).
+        `image` is the photo at `size`, for finding a person's face."""
         if params.valve_style == "none":
             return []
         w, h = size
+        person = is_person(params)
+        face = None
+        if person and not params.manual_valve and subject_mask is not None and image is not None:
+            face = self._detect_face(image)
         if params.manual_valve:
             first = (int(params.valve_xy[0] * w), int(params.valve_xy[1] * h))
         elif subject_mask is not None:
-            first = self._find_auto_valve_point(subject_mask, person=is_person(params))
+            first = self._find_auto_valve_point(subject_mask, person=person, face=face)
         else:
             first = (int(0.73 * w), int(0.74 * h))
         points = [first]
@@ -693,7 +809,7 @@ class InflatoEngine:
             if params.manual_valve:
                 points.append((int(params.valve2_xy[0] * w), int(params.valve2_xy[1] * h)))
             elif subject_mask is not None:
-                points.append(self._find_auto_second_valve_point(subject_mask, person=is_person(params)))
+                points.append(self._find_auto_second_valve_point(subject_mask, person=person, face=face))
             else:
                 points.append((int(0.32 * w), int(0.36 * h)))
         return points
@@ -824,14 +940,15 @@ class InflatoEngine:
         return Image.merge("RGB", (depth_img, depth_img, depth_img))
 
     @staticmethod
-    def _edge_map(image: Image.Image, mask: Optional[Image.Image]) -> Image.Image:
+    def _edge_map(image: Image.Image, mask: Optional[Image.Image], sigma: float = 1.0) -> Image.Image:
         """Canny edges of the subject (its outline, face and hair) for the edge ControlNet."""
         from skimage.feature import canny  # a rembg dependency
 
         gray = np.asarray(image.convert("L"), dtype=np.float64) / 255.0
-        # Matches OpenCV's Canny(60, 140) after a 5x5 blur, which the tuning used:
-        # sparser maps (sigma 2) lost curly hair, and the hat came back.
-        edges = canny(gray, sigma=1.0, low_threshold=0.18, high_threshold=0.42)
+        # sigma 1 matches OpenCV's Canny(60, 140) after a 5x5 blur, which the
+        # tuning used: on people, sparser maps (sigma 2) lost curly hair, and
+        # the hat came back. Furry pets use FUR_EDGE_SIGMA.
+        edges = canny(gray, sigma=sigma, low_threshold=0.18, high_threshold=0.42)
         if mask is not None:  # the subject only, not the studio background
             near = np.asarray(mask.convert("L").filter(ImageFilter.MaxFilter(9))) > 64
             edges &= near
@@ -1092,7 +1209,7 @@ class InflatoEngine:
         pre_smooth = 1.0 + (params.gloss * 2.5)
         init_img = styled_subject.filter(ImageFilter.GaussianBlur(radius=pre_smooth))
 
-        valve_points = self._valve_points(params, subject_mask, (target_w, target_h))
+        valve_points = self._valve_points(params, subject_mask, (target_w, target_h), work_img)
         for point in valve_points:
             init_img = self._stamp_valve_guide(init_img, point, params.valve_style)
         check_cancel()
@@ -1102,7 +1219,8 @@ class InflatoEngine:
         depth_img = self._estimate_puffed_depth(
             isolated_subject, subject_mask, params.inflation, valve_points, params.valve_style
         )
-        edge_img = self._edge_map(isolated_subject, subject_mask)
+        edge_img = self._edge_map(isolated_subject, subject_mask,
+                                  FUR_EDGE_SIGMA if is_furry_pet(params) else 1.0)
         # Without its outline in the edge map, the edge guide reads the valve's
         # spot as plain body and erases it (seen at Shape Guide 1.0 and for the
         # thinner designs).

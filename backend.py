@@ -47,6 +47,10 @@ from core import (  # noqa: F401
     HAIR_TEXTS,
     HAIR_WEIGHT,
     HEAD_FRACTION,
+    SKIN_FREE,
+    SKIN_MIN_FACE,
+    SKIN_TEXTS,
+    SKIN_WEIGHT,
     TOY_LOOK_TEXTS,
     PHOTO_LOOK_TEXTS,
     TURBO_STEPS,
@@ -402,8 +406,9 @@ class InflatoEngine:
         subject_mask: Optional[Image.Image] = None,
     ) -> List[float]:
         """How good each result is compared with the others (higher is better):
-        how toy-like it looks; with keep_hair, whether a person whose photo
-        shows their hair kept it; with check_colours, whether it added a patch
+        how toy-like it looks; with keep_hair (for a person), whether they kept
+        their hair if the photo shows it, and their skin tone if the photo shows
+        their face large enough; with check_colours, whether it added a patch
         of colour the photo doesn't have (on the subject: subject_mask when the
         user painted one). The values only mean something relative to each other."""
         sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
@@ -418,11 +423,29 @@ class InflatoEngine:
             hair = (heads[:, 0] - heads[:, 1]).tolist()
             if hair[0] > 0:  # the photo shows hair, not a hat
                 scores = [s + HAIR_WEIGHT * h for s, h in zip(scores, hair[1:])]
+            changed = self.skin_tone_changes(images, source)
+            scores = [s - SKIN_WEIGHT * max(0.0, c - SKIN_FREE) for s, c in zip(scores, changed)]
         if check_colours and source is not None:
             new = self.new_colour_fractions(images, source, subject_mask)
             scores = [s - NEW_COLOUR_WEIGHT * max(0.0, f - NEW_COLOUR_FREE)
                       for s, f in zip(scores, new)]
         return scores
+
+    def skin_tone_changes(self, images: List[Image.Image], source: Image.Image) -> List[float]:
+        """For each result, how far its face's skin tone reads from the photo's
+        (CLIP, darker vs lighter skin); zeros when the photo shows no face, or
+        one too small to judge."""
+        photo = source.convert("RGB").resize(images[0].size, Image.Resampling.LANCZOS)
+        face = self._detect_face(photo)
+        if face is None or face[2] - face[0] < SKIN_MIN_FACE * photo.width:
+            return [0.0] * len(images)
+        pad = int(0.15 * (face[2] - face[0]))
+        box = (max(0, face[0] - pad), max(0, face[1] - pad),
+               min(photo.width, face[2] + pad), min(photo.height, face[3] + pad))
+        crops = [photo.crop(box)] + [im.convert("RGB").resize(photo.size).crop(box) for im in images]
+        sims = self._clip_sims(crops, SKIN_TEXTS)
+        tone = (sims[:, 0] - sims[:, 1]).tolist()
+        return [abs(t - tone[0]) for t in tone[1:]]
 
     @staticmethod
     def _hue_chroma(image: Image.Image) -> Tuple[np.ndarray, np.ndarray]:
@@ -643,13 +666,62 @@ class InflatoEngine:
         return int(x), int(y)
 
     @staticmethod
-    def _find_auto_valve_point(mask: Image.Image, person: bool = False) -> Tuple[int, int]:
+    def _detect_face(image: Image.Image) -> Optional[Tuple[int, int, int, int]]:
+        """The box (x0, y0, x1, y1) of the largest frontal face in the photo, or
+        None. scikit-image's LBP face cascade: about 0.2 s, found the face in
+        each test portrait and none in the pet photos."""
+        try:
+            from skimage import data
+            from skimage.feature import Cascade
+
+            scale = min(1.0, 512 / max(image.size))
+            small = image.convert("L").resize(
+                (max(1, int(image.width * scale)), max(1, int(image.height * scale))))
+            faces = Cascade(data.lbp_frontal_face_cascade_filename()).detect_multi_scale(
+                img=np.asarray(small, dtype=np.float64) / 255.0, scale_factor=1.2, step_ratio=1,
+                min_size=(24, 24), max_size=small.size, min_neighbor_number=4)
+        except Exception:  # face finding only refines valve placement
+            return None
+        if not faces:
+            return None
+        big = max(faces, key=lambda f: f["width"])
+        # The cascade finds a face at several sizes; the union of those around
+        # the largest covers the whole face.
+        boxes = [(f["c"], f["r"], f["c"] + f["width"], f["r"] + f["height"]) for f in faces
+                 if big["c"] <= f["c"] + f["width"] / 2 <= big["c"] + big["width"]
+                 and big["r"] <= f["r"] + f["height"] / 2 <= big["r"] + big["height"]]
+        x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+        x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+        return tuple(int(round(v / scale)) for v in (x0, y0, x1, y1))
+
+    @staticmethod
+    def _person_chest(arr: np.ndarray, dist: np.ndarray,
+                      face: Optional[Tuple[int, int, int, int]]) -> Tuple[int, int]:
+        """The middle of a person's chest: the thickest part between a third and
+        half of the way down; in a head-and-shoulders photo that is the face, so
+        then below it, on the shoulders if the chest is out of the picture."""
+        cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+        if face is not None:
+            _x0, y0, _x1, y1 = face
+            height = y1 - y0
+            if cy < y1 + 0.25 * height:
+                ys = np.where(arr.any(axis=1))[0]
+                lowest = int(ys.max() - 0.04 * (ys.max() - ys.min()))
+                cy = int(min(y1 + 0.5 * height, lowest))
+                cx = int(np.argmax(np.where(arr[cy], dist[cy], 0)))
+        return cx, cy
+
+    @staticmethod
+    def _find_auto_valve_point(mask: Image.Image, person: bool = False,
+                               face: Optional[Tuple[int, int, int, int]] = None) -> Tuple[int, int]:
         """Where the valve goes by default.
 
         People: the side of the chest. Their outline includes whatever they
         hold, usually in front of the lap or belly (a guitar got the valve);
         the chest is the thickest part between a third and half of the way
         down, which a guitar neck or hands are not.
+        With the box of their face, never on the face: in a close-up portrait
+        the "chest" band was the face, and the valve sat over an eye.
         Animals: low on the flank, unless that is a thin part (a bird's legs),
         then the thickest part of the lower body.
         """
@@ -661,7 +733,7 @@ class InflatoEngine:
             return int(mask.width * 0.72), int(mask.height * 0.74)
         dist = distance_transform_edt(arr)
         if person:
-            cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+            cx, cy = InflatoEngine._person_chest(arr, dist, face)
             row = np.where(dist[cy] >= 0.6 * dist[cy, cx])[0]
             right = row[row >= cx]
             x = int(cx + (right.max() - cx) * 0.6) if len(right) else cx
@@ -679,7 +751,8 @@ class InflatoEngine:
         return point
 
     @staticmethod
-    def _find_auto_second_valve_point(mask: Image.Image, person: bool = False) -> Tuple[int, int]:
+    def _find_auto_second_valve_point(mask: Image.Image, person: bool = False,
+                                      face: Optional[Tuple[int, int, int, int]] = None) -> Tuple[int, int]:
         """Where a second valve goes by default: for people the other side of
         the chest; for animals mid-body on the other side from the first."""
         arr = np.array(mask) > 128
@@ -690,7 +763,7 @@ class InflatoEngine:
             from scipy.ndimage import distance_transform_edt
 
             dist = distance_transform_edt(arr)
-            cx, cy = InflatoEngine._thickest_point(arr, dist, 0.33, 0.50)
+            cx, cy = InflatoEngine._person_chest(arr, dist, face)
             row = np.where(dist[cy] >= 0.6 * dist[cy, cx])[0]
             left = row[row <= cx]
             x = int(cx - (cx - left.min()) * 0.6) if len(left) else cx
@@ -705,16 +778,22 @@ class InflatoEngine:
         return int(xs.mean()), int(ys.mean())
 
     def _valve_points(
-        self, params: MorphParams, subject_mask: Optional[Image.Image], size: Tuple[int, int]
+        self, params: MorphParams, subject_mask: Optional[Image.Image], size: Tuple[int, int],
+        image: Optional[Image.Image] = None,
     ) -> List[Tuple[int, int]]:
-        """Pixel positions of the valves to draw (none for the no-valve design)."""
+        """Pixel positions of the valves to draw (none for the no-valve design).
+        `image` is the photo at `size`, for finding a person's face."""
         if params.valve_style == "none":
             return []
         w, h = size
+        person = is_person(params)
+        face = None
+        if person and not params.manual_valve and subject_mask is not None and image is not None:
+            face = self._detect_face(image)
         if params.manual_valve:
             first = (int(params.valve_xy[0] * w), int(params.valve_xy[1] * h))
         elif subject_mask is not None:
-            first = self._find_auto_valve_point(subject_mask, person=is_person(params))
+            first = self._find_auto_valve_point(subject_mask, person=person, face=face)
         else:
             first = (int(0.73 * w), int(0.74 * h))
         points = [first]
@@ -722,7 +801,7 @@ class InflatoEngine:
             if params.manual_valve:
                 points.append((int(params.valve2_xy[0] * w), int(params.valve2_xy[1] * h)))
             elif subject_mask is not None:
-                points.append(self._find_auto_second_valve_point(subject_mask, person=is_person(params)))
+                points.append(self._find_auto_second_valve_point(subject_mask, person=person, face=face))
             else:
                 points.append((int(0.32 * w), int(0.36 * h)))
         return points
@@ -1121,7 +1200,7 @@ class InflatoEngine:
         pre_smooth = 1.0 + (params.gloss * 2.5)
         init_img = styled_subject.filter(ImageFilter.GaussianBlur(radius=pre_smooth))
 
-        valve_points = self._valve_points(params, subject_mask, (target_w, target_h))
+        valve_points = self._valve_points(params, subject_mask, (target_w, target_h), work_img)
         for point in valve_points:
             init_img = self._stamp_valve_guide(init_img, point, params.valve_style)
         check_cancel()

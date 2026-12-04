@@ -13,6 +13,13 @@
 - When you paint the mask yourself, the automatic pick checks for new colours on what you
   painted rather than on the automatic cut-out: a dog holding a red ball you painted out
   can't get the ball's red on its belly without being marked down.
+- For people, the automatic pick passes over results whose face has a different skin tone
+  from the photo: a dark-skinned man came out light-skinned on 2 of 4 seeds, and the pick
+  chose one of them. Only when the face fills enough of the photo to judge.
+
+### Fixed
+- In a head-and-shoulders portrait, the automatic valve no longer lands on the face (it sat
+  over a woman's eye on every seed): it goes on the shoulder below the face instead.
 
 ## [0.4.3] - 2026-12-04
 

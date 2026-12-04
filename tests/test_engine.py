@@ -133,6 +133,28 @@ def test_picking_prefers_kept_hair_only_when_the_photo_shows_hair():
     assert hat == pytest.approx(plain)                      # a hat in the photo: no change
 
 
+def test_picking_keeps_a_persons_skin_tone(monkeypatch):
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    imgs = [Image.new("RGB", (100, 100)) for _ in range(2)]
+
+    def fake_sims(images, texts):
+        if texts == backend.SKIN_TEXTS:  # [photo, result 0, result 1]: darker minus lighter
+            return torch.tensor([[d, 0.0] for d in (0.05, -0.01, 0.045)])  # result 0 lighter
+        if texts == backend.HAIR_TEXTS:
+            return torch.zeros(len(images), 2)
+        return torch.tensor([[0.30] * 5, [0.28] * 5])      # result 0 a bit more toy-like
+
+    engine._clip_sims = fake_sims
+    monkeypatch.setattr(backend.InflatoEngine, "_detect_face",
+                        staticmethod(lambda image: (30, 20, 70, 60)))  # 40% of the width
+    assert engine.skin_tone_changes(imgs, imgs[0]) == pytest.approx([0.06, 0.005])
+    scores = engine.toy_scores(imgs, source=imgs[0], keep_hair=True)
+    assert scores[1] > scores[0]
+    monkeypatch.setattr(backend.InflatoEngine, "_detect_face",
+                        staticmethod(lambda image: (45, 20, 55, 30)))  # a small face: not judged
+    assert engine.skin_tone_changes(imgs, imgs[0]) == [0.0, 0.0]
+
+
 def test_a_persons_valve_avoids_what_they_hold():
     mask = Image.new("L", (300, 400), 0)
     d = ImageDraw.Draw(mask)
@@ -145,6 +167,34 @@ def test_a_persons_valve_avoids_what_they_hold():
     assert 130 <= y <= 205 and 100 <= x <= 200          # on the chest, inside the torso
     x2, y2 = backend.InflatoEngine._find_auto_second_valve_point(mask, person=True)
     assert y2 == y and x2 < x                          # the other side of the chest
+
+
+def test_a_close_up_portraits_valve_stays_off_the_face():
+    mask = Image.new("L", (300, 400), 0)
+    d = ImageDraw.Draw(mask)
+    d.ellipse((40, 0, 260, 330), fill=255)             # head and hair, filling the frame
+    d.rectangle((0, 300, 299, 399), fill=255)          # shoulders, cut off by the frame
+    face = (80, 60, 220, 290)
+    x, y = backend.InflatoEngine._find_auto_valve_point(mask, person=True)
+    assert 60 <= y <= 290                              # without the face: on the face
+    x, y = backend.InflatoEngine._find_auto_valve_point(mask, person=True, face=face)
+    assert 290 < y < 400 and mask.getpixel((x, y)) == 255
+    x2, y2 = backend.InflatoEngine._find_auto_second_valve_point(mask, person=True, face=face)
+    assert y2 == y and x2 < x
+
+
+def test_a_face_well_above_the_chest_changes_nothing():
+    mask = Image.new("L", (300, 400), 0)
+    d = ImageDraw.Draw(mask)
+    d.ellipse((120, 10, 180, 70), fill=255)            # head
+    d.rectangle((100, 70, 200, 395), fill=255)         # body
+    plain = backend.InflatoEngine._find_auto_valve_point(mask, person=True)
+    assert backend.InflatoEngine._find_auto_valve_point(
+        mask, person=True, face=(125, 15, 175, 65)) == plain
+
+
+def test_no_face_is_found_in_a_plain_picture():
+    assert backend.InflatoEngine._detect_face(Image.new("RGB", (200, 200), (90, 120, 160))) is None
 
 
 def test_an_animals_valve_avoids_thin_legs():

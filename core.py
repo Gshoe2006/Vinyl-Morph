@@ -179,6 +179,17 @@ HAIR_TEXTS = ["a person with their hair showing", "a person wearing a hat or cap
 HAIR_WEIGHT = 1.0
 HEAD_FRACTION = 0.35  # the top of the frame, where a standing or seated person's head is
 
+# For people, results whose face reads as a different skin tone from the photo's
+# rank lower: a dark-skinned man came out light-skinned on 2 of 4 seeds, and
+# the toy-look score picked one. On his face, the light-skinned seed read 0.06
+# lighter than the photo; every other seed of 4 people was within 0.013. Faces
+# narrower than SKIN_MIN_FACE of the picture (a bride in a full-length photo)
+# read too noisily to judge.
+SKIN_TEXTS = ["a face with dark brown skin", "a face with light pale skin"]
+SKIN_FREE = 0.02      # this much difference is ignored
+SKIN_WEIGHT = 2.0     # score lost per unit of difference beyond SKIN_FREE
+SKIN_MIN_FACE = 0.15  # face width / picture width
+
 
 def checks_colours(params: "MorphParams") -> bool:
     """Whether picking should mark down colours the photo doesn't have: not

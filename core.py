@@ -10,7 +10,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 APP_ID = "io.github.gshoe2006.VinylMorph"
 APP_WEBSITE = "https://github.com/Gshoe2006/Vinyl-Morph"
 
@@ -178,6 +178,12 @@ PHOTO_LOOK_TEXTS = [
 HAIR_TEXTS = ["a person with their hair showing", "a person wearing a hat or cap"]
 HAIR_WEIGHT = 1.0
 HEAD_FRACTION = 0.35  # the top of the frame, where a standing or seated person's head is
+
+
+def checks_colours(params: "MorphParams") -> bool:
+    """Whether picking should mark down colours the photo doesn't have: not
+    with a finish that adds colour on purpose, or a LoRA that may recolour."""
+    return params.vinyl_style == "natural" and not params.lora_path
 
 
 def best_index(scores: List[float]) -> int:

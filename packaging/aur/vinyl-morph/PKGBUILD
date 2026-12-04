@@ -13,7 +13,7 @@
 
 pkgname=vinyl-morph
 _appid=io.github.gshoe2006.VinylMorph
-pkgver=0.4.0
+pkgver=0.4.1
 pkgrel=1
 pkgdesc="GTK4/Libadwaita app that morphs photos into glossy PVC pooltoys with local SDXL"
 arch=('any')

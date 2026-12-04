@@ -176,7 +176,7 @@ def test_best_of_keeps_the_most_toy_like(monkeypatch, tmp_path, capsys):
             rendered.append(params.seed)
             return Image.new("RGB", (8, 8), (params.seed % 256, 0, 0))
 
-        def toy_scores(self, images, source=None, keep_hair=False):
+        def toy_scores(self, images, source=None, keep_hair=False, check_colours=False):
             return [0.1, 0.9, 0.3]  # the second result is the most toy-like
 
     fake = types.ModuleType("backend")

@@ -56,7 +56,7 @@ Download the package for your distribution from the [latest release](https://git
 |---|---|---|
 | Debian 12+, Ubuntu 24.04+, Mint, Pop!_OS | `vinyl-morph_<version>_all.deb` | `sudo apt install ./vinyl-morph_*_all.deb` |
 | Fedora 40+ | `vinyl-morph-<version>-1.noarch.rpm` | `sudo dnf install ./vinyl-morph-*.noarch.rpm` |
-| Arch, CachyOS, Manjaro | AUR `vinyl-morph` | `yay -S vinyl-morph` (or `vinyl-morph-git`, or build from source as below) |
+| Arch, CachyOS, Manjaro | `vinyl-morph-<version>-1-any.pkg.tar.zst`, or AUR `vinyl-morph` | `sudo pacman -U vinyl-morph-*-any.pkg.tar.zst`, or `yay -S vinyl-morph` (or `vinyl-morph-git`, or build from source as below) |
 | Any distribution, sandboxed | `Vinyl-Morph-<version>-x86_64.flatpak` | `flatpak install --user ./Vinyl-Morph-*.flatpak` (needs Flathub for the GNOME runtime) |
 | Any distribution, one file | `Vinyl-Morph-<version>-x86_64.AppImage` | `chmod +x Vinyl-Morph-*.AppImage && ./Vinyl-Morph-*.AppImage` |
 
@@ -65,7 +65,7 @@ Download the package for your distribution from the [latest release](https://git
 - **The Flatpak** shares the model download folders (`~/.cache/huggingface`, `~/.u2net`) with a regular install, so the models aren't downloaded twice.
 - **openSUSE** names its GTK packages differently from Fedora, so the `.rpm` may not install there. Use the Flatpak or the AppImage instead.
 
-Build the packages yourself with `packaging/build-packages.sh` (`.deb` and `.rpm`), `packaging/appimage/build-appimage.sh` (on Ubuntu 24.04), or the Flatpak manifest in `packaging/flatpak/`.
+Build the packages yourself with `packaging/build-packages.sh` (`.deb` and `.rpm`), `makepkg` with `packaging/aur/vinyl-morph/PKGBUILD` (Arch), `packaging/appimage/build-appimage.sh` (on Ubuntu 24.04), or the Flatpak manifest in `packaging/flatpak/`.
 
 ## Install on CachyOS / Arch Linux (from source)
 
@@ -134,7 +134,7 @@ Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, yo
 - **AppImage:** downloads the new AppImage and replaces this one; restart to use it.
 - **.deb / .rpm:** downloads the package to your Downloads folder and opens it in your software installer.
 - **Flatpak:** downloads the bundle in your browser and shows the `flatpak install` command.
-- **AUR / CachyOS package, or a git checkout:** shows the command to run (`yay -Syu vinyl-morph`, `git pull && ./install.sh`).
+- **Arch, AUR or CachyOS package, or a git checkout:** shows the command to run (`yay -Syu vinyl-morph`, or `sudo pacman -U` with the release's Arch package; `git pull && ./install.sh`).
 
 ## Hardware Notes
 - **Choosing a device:** Preferences lists the CPU and each GPU PyTorch can see. Automatic uses the first GPU, or the CPU if there is none.

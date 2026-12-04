@@ -169,3 +169,14 @@ def test_release_notes_become_plain_text():
     long = "\n".join(f"- line {i}" for i in range(200))
     cut = updater.plain_notes(long, limit=100)
     assert len(cut) <= 102 and cut.endswith("…")
+
+
+def test_pacman_installs_are_offered_the_arch_package_when_there_is_one():
+    without = Release(version="0.4.3", notes="", page_url="", assets={})
+    assert "pacman -U" not in updater.instructions("pacman", without, folder="/d")
+    release = Release(version="0.4.3", notes="", page_url="", assets={
+        "vinyl-morph-0.4.3-1-any.pkg.tar.zst": "https://x/arch",
+        "vinyl-morph_0.4.3_all.deb": "https://x/deb"})
+    text = updater.instructions("pacman", release, folder="/home/u/My Downloads")
+    assert "yay -Syu" in text
+    assert "sudo pacman -U '/home/u/My Downloads/vinyl-morph-0.4.3-1-any.pkg.tar.zst'" in text

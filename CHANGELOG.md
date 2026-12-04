@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.4.1] - 2026-12-03
+## [0.4.1] - 2026-12-04
 
 ### Fixed
 - Pets that match their background are cut out whole: a white puppy on a white blanket and a

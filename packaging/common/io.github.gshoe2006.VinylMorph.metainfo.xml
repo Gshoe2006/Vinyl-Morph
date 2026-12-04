@@ -34,7 +34,7 @@
     <internet>first-run</internet>
   </requires>
   <releases>
-    <release version="0.4.1" date="2026-12-03">
+    <release version="0.4.1" date="2026-12-04">
       <description>
         <p>Pets that match their background, like a white puppy on a white blanket, are cut out whole, and the automatic pick passes over results with a patch of new, vivid colour.</p>
       </description>

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-05
+
 ### Added
 - **Phone Access** (menu → Phone Access, or `--cli --serve`): a page that a phone's browser opens
   over your Wi-Fi to send a photo and get the toy back, with this computer doing the morphing.

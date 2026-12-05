@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.5.0" date="2026-12-05">
+      <description>
+        <p>Phone Access: send a photo from your phone's browser over your Wi-Fi and get the toy back, with this computer doing the morphing.</p>
+      </description>
+    </release>
     <release version="0.4.4" date="2026-12-04">
       <description>
         <p>Shaggy dogs come out as vinyl, the valve stays off faces in close-up portraits, the automatic pick keeps people's skin tone, and a faster photo cut-out option.</p>

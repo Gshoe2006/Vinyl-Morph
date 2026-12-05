@@ -830,7 +830,7 @@ start().catch((e) => showError("login-error", e.message));
 
 
 def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
-          print_fn: Callable[[str], None] = print) -> None:
+          print_fn: Callable[[str], None] = lambda text: print(text, flush=True)) -> None:
     """Runs phone access from the command line until Ctrl+C."""
     server = PhoneServer(MorphService(engine), host=host, port=port)
     print_fn(f"Phone access is on. On a phone on the same network, open\n\n    {server.url()}\n\n"

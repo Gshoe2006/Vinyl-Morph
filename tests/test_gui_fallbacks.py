@@ -237,7 +237,7 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         assert win.status_label.get_label() == vm.PHONE_BUSY_MESSAGE
         win.engine_lock.release()
         win._on_phone_job_changed(False)
-        assert not win._working
+        assert not win.phone_morphing and not win._phone_has_engine  # the GPU check may still run
         # And the window's own morph holds it against the phone.
         assert win._enter_busy()
         assert not win.engine_lock.acquire(blocking=False)

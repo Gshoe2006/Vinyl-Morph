@@ -78,7 +78,7 @@ pkgver() {
 package() {
   cd "$_appname"
 
-  for module in app.py backend.py core.py upscale.py cli.py updater.py; do
+  for module in app.py backend.py core.py upscale.py cli.py updater.py webui.py; do
     install -Dm644 "$module" "$pkgdir/usr/share/$_appname/$module"
   done
   install -Dm644 "$srcdir/requirements-pip.txt" "$pkgdir/usr/share/$_appname/requirements-pip.txt"

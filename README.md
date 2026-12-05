@@ -16,7 +16,7 @@ Each result is the most toy-like of four seeds, picked automatically, at Balance
 Photos: Wikimedia Commons, CC0 ([tabby](https://commons.wikimedia.org/wiki/File:Red_tabby_sitting_on_a_cat_house.jpg), [corgi](https://commons.wikimedia.org/wiki/File:Fawn_and_white_Welsh_Corgi_puppy_standing_on_rear_legs_and_sticking_out_the_tongue.jpg), [macaw](https://commons.wikimedia.org/wiki/File:Macaw_parrot_sitting_on_a_tree_branch.jpg_.jpg)).
 
 ## Features
-- **100% Local AI Pipeline:** morphs run on your computer and your photos never leave it (the only network use is the one-time model download and the optional update check). Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
+- **100% Local AI Pipeline:** morphs run on your computer and your photos never leave it (the only network use is the one-time model download, the optional update check, and Phone Access on your own network when you turn it on). Uses `Intel/dpt-hybrid-midas` for 3D puffed depth estimation + `diffusers/controlnet-depth-sdxl-1.0-small` + `stabilityai/stable-diffusion-xl-base-1.0`.
 - **Automatic Subject Isolation (`rembg`):** Isolates humans and animals from cluttered backgrounds with BiRefNet, even a white puppy on a white blanket, and dilates the silhouette mask dynamically based on your **Puffiness** so puffed vinyl seams aren't clipped.
 - **Valves your way:** The **Valve** menu picks the design (classic plug, tube stem, flat screw cap, or no valve), adds a **Second Valve**, and turns on **Manual Valve** to click where each one goes (a click moves the nearer valve). Off, valves are placed automatically.
 - **Turbo quality:** 8-step renders with the LCM LoRA, about 3× faster than Balanced, for quick results and seed hunting. It works with pooltoy LoRAs too, and Quick Preview drafts always use it.
@@ -47,6 +47,7 @@ Photos: Wikimedia Commons, CC0 ([tabby](https://commons.wikimedia.org/wiki/File:
 - **Quick Preview:** four small, fast drafts with different seeds. Pick one and click **Morph!** to render it at full quality.
 - **Preferences** (menu, or Ctrl+,): choose the device (Automatic, CPU, GPU 0, GPU 1…), turn on **Low memory mode**, pick the **Photo cut-out** (Best, or Fast for half the time on slower CPUs; Automatic picks Fast with 8 CPU threads or fewer), keep on-screen results at the sharper **generation size**, and set the **edge softness** of the morphed toy.
 - **Command line:** morph photos or whole folders without the window; results carry the same settings as the app's exports (see below).
+- **Phone Access:** morph photos from your phone's browser over your Wi-Fi; this computer does the work (see below).
 
 ## Install a package
 
@@ -128,6 +129,21 @@ The tests cover LoRA and checkpoint detection, prompt building (every combinatio
 ```
 
 With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
+
+## Phone Access
+Take a photo on your phone and get the toy back on it, with this computer doing the morphing. Nothing to install on the phone, and it works with Android and iPhone alike.
+
+1. In Vinyl-Morph, open the menu → **Phone Access** and turn on **Allow phone access**. It shows an address such as `http://192.168.1.20:8765` and a 6-digit PIN.
+2. On a phone on the same Wi-Fi network, open that address in the browser and enter the PIN.
+3. Tap to take or choose a photo, pick what's in it, the finish, quality and background, and tap **Morph!**. Save the result to the phone when it's done.
+
+Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) does the same from a terminal and prints the address and PIN; `--port` picks another port.
+
+- Morphs from the phone and from the window take turns: while one runs, the other waits.
+- The phone page keeps your last choices, and lists the last 12 results until Vinyl-Morph is closed. Results are kept in memory only; nothing is saved on the computer.
+- A new PIN is made each time phone access is turned on. After 5 wrong PINs a device is locked out for 5 minutes.
+- The page is plain HTTP, so use it on a network you trust (your home Wi-Fi), not public Wi-Fi. For the same reason, phones don't offer the **Share** button; use **Save**.
+- If the phone can't reach the address, a firewall on the computer is probably blocking port 8765. With ufw (CachyOS's default): `sudo ufw allow 8765/tcp`; with firewalld (Fedora): `sudo firewall-cmd --add-port=8765/tcp`.
 
 ## Updates
 Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it:

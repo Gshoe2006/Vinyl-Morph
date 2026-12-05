@@ -34,6 +34,7 @@ from backend import (
     list_devices,
 )
 import updater
+import webui
 from core import (
     APP_ID,
     APP_WEBSITE,
@@ -93,6 +94,7 @@ BRUSH_SIZE_MIN, BRUSH_SIZE_MAX = 0.01, 0.15
 SEED_MAX = 2**32 - 1
 LORA_SCALE_MAX = 1.5
 BUSY_MESSAGE = "Wait for the current morph to finish, or cancel it."
+PHONE_BUSY_MESSAGE = "A photo from your phone is being morphed. Try again when it's done."
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 THUMB_SIZE = 72
 HISTORY_MAX = 24
@@ -578,6 +580,13 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.presets: Dict[str, dict] = {}
         self.is_busy = False
         self.cancel_event: Optional[threading.Event] = None
+        # Held while the window or a phone (webui) uses the engine: one at a time.
+        self.engine_lock = threading.Lock()
+        self._holding_engine = False
+        self.phone_server: Optional[webui.PhoneServer] = None
+        self.phone_morphing = False  # a photo from a phone is being morphed
+        self._phone_rows = None  # rows of an open Phone Access dialog
+        self._phone_problem: Optional[str] = None  # why phone access couldn't start
 
         # Mask for the loaded photo: rembg's, and whether the user painted it.
         self.auto_mask: Optional[Image.Image] = None
@@ -613,8 +622,19 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     @property
     def _working(self) -> bool:
-        """A morph, a mask load or a GPU check is running."""
-        return self.is_busy or self.mask_loading or self.device_probing
+        """A morph (here or from a phone), a mask load or a GPU check is running."""
+        return (self.is_busy or self.mask_loading or self.device_probing or self.phone_morphing
+                or self._phone_has_engine)
+
+    @property
+    def _phone_has_engine(self) -> bool:
+        """A phone's morph holds the engine (and its cached result) right now."""
+        return self.engine_lock.locked() and not self._holding_engine
+
+    def _say_busy(self):
+        self.status_label.set_label(
+            PHONE_BUSY_MESSAGE if self._phone_has_engine or (self.phone_morphing and not self.is_busy)
+            else BUSY_MESSAGE)
 
     def _start_device_check(self):
         """Checks the saved device in the background: the first use of a GPU can
@@ -653,7 +673,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.status_label.set_label(
                 f"{label} {message}" if label.startswith("Restored") else message
             )
-        elif label.startswith(("Backend ready", "Checking the graphics card")) or label == BUSY_MESSAGE:
+        elif label.startswith(("Backend ready", "Checking the graphics card")) or label in (BUSY_MESSAGE, PHONE_BUSY_MESSAGE):
             # BUSY_MESSAGE: something was tried during the check; it's done now.
             self.status_label.set_label(self._ready_message())
         return False
@@ -700,6 +720,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         header.pack_start(self.sd15_clear_btn)
 
         menu = Gio.Menu()
+        menu.append("Phone Access", "win.phone-access")
         menu.append("Preferences", "win.preferences")
         menu.append("Check for Updates", "win.check-updates")
         menu.append("About Vinyl-Morph", "win.about")
@@ -1360,6 +1381,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     def _on_close_request(self, _window) -> bool:
         if self.cancel_event is not None:
             self.cancel_event.set()
+        self._stop_phone_access()
         self._save_settings()
         return False  # let the window close
 
@@ -1370,7 +1392,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.tint_btn.set_sensitive(style_key in TINTABLE_STYLES)
 
     def _on_bg_mode_changed(self, dropdown: Gtk.DropDown, _pspec):
-        if self.is_busy or not self.engine.has_cache():
+        if self.is_busy or self._phone_has_engine or not self.engine.has_cache():
             return
         bg_mode = BG_MODE_KEYS[dropdown.get_selected()]
         recomposited = self._recomposite(bg_mode)
@@ -1466,7 +1488,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             return
         if self._working:
             btn.set_active(False)
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         self.mask_loading = True
         self._sync_work_state()
@@ -1540,19 +1562,20 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         add("morph", self._on_morph_shortcut)
         add("cancel", lambda: self._cancel_morph() if self.is_busy and self._cancellable else None)
         add("paste", self._on_paste_shortcut)
+        add("phone-access", self.open_phone_access)
         add("preferences", self.open_preferences)
         add("about", self.open_about)
         add("check-updates", lambda: self.check_for_updates(manual=True))
 
     def _on_morph_shortcut(self):
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
         elif self.source_image is not None:
             self._on_morph_clicked(None)
 
     def _on_export_shortcut(self):
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
         elif self.result_image is not None:
             self._on_save_clicked(None)
 
@@ -1611,7 +1634,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
     def _on_preset_apply(self, _btn, name: str):
         self.presets_popover.popdown()
         if self.is_busy:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         preset = dict(self.presets.get(name, {}))
         tags = preset.pop("lora_tags", None)
@@ -1662,7 +1685,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _load_source_photo(self, path: str) -> bool:
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return False
         try:
             opened = Image.open(path)
@@ -1726,7 +1749,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _paste_photo(self):
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         clipboard = self.get_clipboard()
         formats = clipboard.get_formats()
@@ -1768,7 +1791,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_lora_clicked(self, _btn):
         if self.is_busy:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         dialog = Gtk.FileDialog(title="Select Pooltoy LoRA for SDXL or SD 1.5 (.safetensors)")
         lora_filter = Gtk.FileFilter()
@@ -1815,7 +1838,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_lora_clear_clicked(self, _btn):
         if self.is_busy:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         name = os.path.basename(self.lora_path or "")
         self.lora_path = None
@@ -1879,7 +1902,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_sd15_base_clicked(self, _btn):
         if self.is_busy:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         dialog = Gtk.FileDialog(title="Select SD 1.5 Base Checkpoint (.safetensors)")
         ckpt_filter = Gtk.FileFilter()
@@ -1912,7 +1935,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_sd15_clear_clicked(self, _btn):
         if self.is_busy:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         self.sd15_base_path = None
         self.sd15_base_btn.set_label("SD 1.5 Base: Default")
@@ -1935,7 +1958,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _ask_save_path(self, title: str, name: str, on_path, needs_result: bool = True):
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         if needs_result and not self.result_image:
             self.status_label.set_label("Morph a photo first.")
@@ -1969,7 +1992,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         before = self.output_canvas_source if side_by_side else None
         png_info = self._png_info()
         fallback = self.result_image
-        self._enter_busy(cancellable=False, label="Exporting...")
+        if not self._enter_busy(cancellable=False, label="Exporting..."):
+            return
 
         def work():
             try:
@@ -2021,7 +2045,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         frames_params = [dataclasses.replace(base, inflation=v) for v in GIF_INFLATION_LEVELS]
         saved_cache = self.engine.get_cache()
         src = self.source_image.copy()
-        self._enter_busy()
+        if not self._enter_busy():
+            return
         cancel_event = self.cancel_event
         count = len(frames_params)
 
@@ -2099,7 +2124,13 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.seed_spin.update()  # commit a value typed without pressing Enter
         return int(self.seed_spin.get_value())
 
-    def _enter_busy(self, cancellable: bool = True, label: str = "Cancel"):
+    def _enter_busy(self, cancellable: bool = True, label: str = "Cancel") -> bool:
+        """Locks the controls for a job on the engine. False (and nothing
+        locked) if a phone's morph took the engine first."""
+        if not self.engine_lock.acquire(blocking=False):
+            self.status_label.set_label(PHONE_BUSY_MESSAGE)
+            return False
+        self._holding_engine = True
         self.is_busy = True
         self._cancellable = cancellable
         self.cancel_event = threading.Event()
@@ -2113,8 +2144,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.mask_btn.set_sensitive(False)
         self.progress.set_fraction(0.0)
         self._sync_work_state()
+        return True
 
     def _leave_busy(self):
+        if self._holding_engine:
+            self._holding_engine = False
+            self.engine_lock.release()
         self.is_busy = False
         self.cancel_event = None
         self.morph_btn.set_label("Morph!")
@@ -2180,7 +2215,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self._cancel_morph()
             return
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         if not self.source_image:
             return
@@ -2200,7 +2235,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_preview_clicked(self, _btn):
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         if not self.source_image:
             return
@@ -2212,9 +2247,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._start_morph(params_list)
 
     def _start_morph(self, params_list: List[MorphParams]):
+        if not self._enter_busy():
+            return
         self._run_made_with = self._made_with(params_list[0].seed, self.source_path)
         self._clear_variations()
-        self._enter_busy()
         # A batch may have pointed Compare at one of its photos.
         self.output_canvas.set_compare_source(self.source_image)
 
@@ -2319,7 +2355,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.selected_variation = index
         bg_mode = bg_mode or BG_MODE_KEYS[self.bg_dropdown.get_selected()]
         image = variation.image
-        if not self.is_busy:
+        if not self.is_busy and not self._phone_has_engine:
             # Background switching and Export work on the selected variation.
             self.engine.set_cache(variation.cache)
             image = self._recomposite(bg_mode) or variation.image
@@ -2373,8 +2409,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_history_clicked(self, _btn, index: int):
         self.history_popover.popdown()
-        if self.is_busy:
-            self.status_label.set_label(BUSY_MESSAGE)
+        if self.is_busy or self._phone_has_engine:
+            self._say_busy()
             return
         variation, source = self.history[index]
         if variation not in self.variations:
@@ -2484,7 +2520,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_batch_clicked(self, _btn):
         if self._working:
-            self.status_label.set_label(BUSY_MESSAGE)
+            self._say_busy()
             return
         dialog = Gtk.FileDialog(title="Select a Folder of Photos to Morph")
         dialog.select_folder(self, None, self._on_batch_folder_selected)
@@ -2515,9 +2551,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._batch_settings = self._settings_dict()
         # With several Variations, each photo gets that many results and the
         # most toy-like is saved.
+        if not self._enter_busy():
+            return
         self._batch_variations = VARIATION_COUNTS[self.var_dropdown.get_selected()]
         self._clear_variations()
-        self._enter_busy()
         thread = threading.Thread(
             target=self._worker_batch,
             args=(photos, out_dir, base_params, random_seeds, self.cancel_event),
@@ -2762,7 +2799,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.output_size = OUTPUT_SIZE_KEYS[size_row.get_selected()]
             self.edge_softness = edge_scale.get_value()
             self._save_settings()
-            if self.is_busy or not self.engine.has_cache():
+            if self.is_busy or self._phone_has_engine or not self.engine.has_cache():
                 return  # the next morph uses them
             self.status_label.set_label("Updated the result with the new output settings.")
             bg_mode = BG_MODE_KEYS[self.bg_dropdown.get_selected()]
@@ -2958,6 +2995,126 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 "in your software installer."
             )
         return False
+
+    # ------------------------------------------------------- phone access
+
+    def _start_phone_access(self) -> Optional[str]:
+        """Starts the phone web page; an error message if it can't."""
+        if self.phone_server is not None:
+            return None
+
+        def changed(job):  # from the phone worker thread
+            GLib.idle_add(self._on_phone_job_changed, job is not None)
+
+        service = webui.MorphService(
+            self.engine, can_start=lambda: not (self.mask_loading or self.device_probing),
+            on_change=changed, engine_lock=self.engine_lock)
+        try:
+            self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT)
+        except OSError as exc:
+            service.stop()
+            return (f"Port {webui.DEFAULT_PORT} is in use by another program "
+                    f"({exc.strerror or exc}). Close it, or use vinyl-morph --cli --serve --port N.")
+        self.phone_server.start()
+        return None
+
+    def _stop_phone_access(self):
+        if self.phone_server is not None:
+            self.phone_server.stop()  # also cancels a phone morph that is running
+            self.phone_server = None
+
+    def _on_phone_job_changed(self, morphing: bool) -> bool:
+        self.phone_morphing = morphing
+        if (not morphing and not self.is_busy and not self._phone_has_engine
+                and 0 <= self.selected_variation < len(self.variations)):
+            # A variation picked during the phone's morph: export and background
+            # switches work on it from now on.
+            self.engine.set_cache(self.variations[self.selected_variation].cache)
+        if morphing:
+            self.status_label.set_label("Morphing a photo from your phone...")
+        elif self.status_label.get_label() in ("Morphing a photo from your phone...", PHONE_BUSY_MESSAGE):
+            self.status_label.set_label("Your phone's morph is done.")
+        self._sync_work_state()
+        self._sync_phone_rows()
+        return False
+
+    def _sync_phone_rows(self):
+        if self._phone_rows is None:
+            return
+        switch, address_row, pin_row, state_row = self._phone_rows
+        on = self.phone_server is not None
+        if switch.get_active() != on:
+            switch.set_active(on)
+        for row in (address_row, pin_row):
+            row.set_visible(on)
+        state_row.set_visible(on or bool(self._phone_problem))
+        if not on and self._phone_problem:
+            state_row.set_subtitle(self._phone_problem)
+        if on:
+            address_row.set_subtitle(self.phone_server.url())
+            pin_row.set_subtitle(self.phone_server.pin)
+            state_row.set_subtitle(
+                "Morphing a photo from a phone..." if self.phone_morphing else "Waiting for a photo")
+
+    def open_phone_access(self):
+        if self._phone_rows is not None:
+            return  # already open
+        self._phone_problem = None
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(
+            title="Phone Access",
+            description="Morph photos from your phone: open the address below in its browser, "
+                        "on the same Wi-Fi network as this computer, and enter the PIN. This "
+                        "computer does the morphing; the photo goes nowhere else.",
+        )
+        switch_row, switch = make_switch_row(
+            "Allow phone access", "Until you turn it off or close Vinyl-Morph",
+            self.phone_server is not None)
+        address_row = Adw.ActionRow(title="Address")
+        address_row.set_subtitle_selectable(True)
+        copy_btn = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
+        copy_btn.set_valign(Gtk.Align.CENTER)
+        copy_btn.set_tooltip_text("Copy the address")
+        copy_btn.add_css_class("flat")
+        copy_btn.connect("clicked", lambda _b: self.get_clipboard().set(address_row.get_subtitle()))
+        address_row.add_suffix(copy_btn)
+        pin_row = Adw.ActionRow(title="PIN")
+        pin_row.set_subtitle_selectable(True)
+        state_row = Adw.ActionRow(title="Status")
+        for row in (switch_row, address_row, pin_row, state_row):
+            group.add(row)
+        page.add(group)
+        self._phone_rows = (switch, address_row, pin_row, state_row)
+
+        def toggled(*_args):
+            want = switch.get_active()
+            if want and self.phone_server is None:
+                self._phone_problem = self._start_phone_access()
+                if self._phone_problem:
+                    self.status_label.set_label(self._phone_problem)
+            elif not want and self.phone_server is not None:
+                self._stop_phone_access()
+                self.phone_morphing = False
+                self._sync_work_state()
+            self._sync_phone_rows()
+
+        switch.connect("notify::active", toggled)
+        self._sync_phone_rows()
+
+        def forget_rows(*_args):
+            self._phone_rows = None
+            return False
+
+        if hasattr(Adw, "PreferencesDialog"):  # libadwaita 1.5+
+            dialog = Adw.PreferencesDialog(title="Phone Access")
+            dialog.add(page)
+            dialog.connect("closed", forget_rows)
+            dialog.present(self)
+        else:
+            window = Adw.PreferencesWindow(transient_for=self, modal=True, title="Phone Access")
+            window.add(page)
+            window.connect("close-request", forget_rows)
+            window.present()
 
     def open_about(self):
         details = dict(

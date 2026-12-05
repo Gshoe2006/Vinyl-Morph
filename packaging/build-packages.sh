@@ -23,7 +23,7 @@ FORMATS=("$@")
 stage() {
     local dest="$1"
     install -Dm755 "$ROOT/packaging/common/vinyl-morph" "$dest/usr/bin/vinyl-morph"
-    for f in app.py backend.py core.py upscale.py cli.py rocm_prune.py updater.py requirements.txt vinyl-morph.svg; do
+    for f in app.py backend.py core.py upscale.py cli.py rocm_prune.py updater.py webui.py requirements.txt vinyl-morph.svg; do
         install -Dm644 "$ROOT/$f" "$dest/usr/share/vinyl-morph/$f"
     done
     install -Dm644 "$ROOT/packaging/cachyos/$APP_ID.desktop" "$dest/usr/share/applications/$APP_ID.desktop"

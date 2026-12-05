@@ -56,8 +56,15 @@ def test_launcher_runs_the_installed_app_and_cli():
 
 def test_packages_ship_every_module():
     script = read("packaging", "build-packages.sh")
-    for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "updater.py", "requirements.txt"):
+    for module in ("app.py", "backend.py", "core.py", "upscale.py", "cli.py", "updater.py", "webui.py",
+                   "requirements.txt"):
         assert module in script
+    # Every package lists the modules itself.
+    for path in (("packaging", "flatpak", "io.github.gshoe2006.VinylMorph.yml"),
+                 ("packaging", "appimage", "build-appimage.sh"),
+                 ("packaging", "cachyos", "PKGBUILD"),
+                 ("packaging", "aur", "vinyl-morph", "PKGBUILD")):
+        assert "webui.py" in read(*path), path
 
 
 def test_appimage_keeps_its_libraries_away_from_host_tools():

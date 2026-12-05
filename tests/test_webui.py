@@ -1,0 +1,338 @@
+"""Phone access: the option parsing, the job queue and the HTTP API, with a
+fake engine (no GPU, no GTK)."""
+import http.client
+import io
+import json
+import os
+import sys
+import threading
+import time
+
+import pytest
+
+Image = pytest.importorskip("PIL.Image")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import webui  # noqa: E402
+from core import MorphCancelled, TURBO_STEPS  # noqa: E402
+
+
+class FakeEngine:
+    def __init__(self, gate=None, fail=False):
+        self.calls = []
+        self.cache = "app-cache"
+        self.gate = gate
+        self.fail = fail
+
+    def get_cache(self):
+        return self.cache
+
+    def set_cache(self, cache):
+        self.cache = cache
+
+    def morph(self, img, params, status_cb=None, step_cb=None, cancel_event=None):
+        self.calls.append((img.size, params))
+        self.cache = "phone-cache"
+        if status_cb:
+            status_cb("Rendering...")
+        for i in range(3):
+            if self.gate is not None:
+                self.gate.wait(5)
+            if cancel_event is not None and cancel_event.is_set():
+                raise MorphCancelled()
+            if step_cb:
+                step_cb(i + 1, 3)
+        if self.fail:
+            raise RuntimeError("out of memory")
+        shade = params.seed % 256
+        return Image.new("RGB", (64, 64), (shade, 0, 0))
+
+    def toy_scores(self, images, source=None, keep_hair=False, check_colours=False, subject_mask=None):
+        # The reddest result wins.
+        return [float(im.getpixel((0, 0))[0]) for im in images]
+
+
+def photo_bytes(size=(300, 200), fmt="JPEG"):
+    out = io.BytesIO()
+    Image.new("RGB", size, (10, 120, 200)).save(out, format=fmt)
+    return out.getvalue()
+
+
+def wait_for(service, job_id, states=(webui.DONE, webui.FAILED, webui.CANCELLED), timeout=5):
+    end = time.time() + timeout
+    while time.time() < end:
+        status = service.status(job_id)
+        if status["state"] in states:
+            return status
+        time.sleep(0.02)
+    raise AssertionError(f"job stuck: {service.status(job_id)}")
+
+
+# ------------------------------------------------------------- options
+
+def test_params_from_options_defaults():
+    params, count = webui.params_from_options({})
+    assert count == 1
+    assert params.vinyl_style == "natural" and params.bg_mode == "original"
+    assert params.steps == 30 and not params.turbo
+    assert params.output_size == webui.OUTPUT_SIZE_GENERATION
+
+
+def test_params_from_options_choices():
+    params, count = webui.params_from_options({
+        "subject_type": "pet", "subject": "  white   puppy ", "finish": "tinted", "tint": "#ff8000",
+        "quality": "turbo", "background": "transparent", "variations": "4"})
+    assert count == 4
+    assert (params.inflation, params.vinyl_strength) == webui.SUBJECT_TYPES["pet"]
+    assert params.subject == "white puppy" and params.subject_type == "pet"
+    assert params.tint_rgb == (255, 128, 0)
+    assert params.turbo and params.steps == TURBO_STEPS
+    assert params.bg_mode == "transparent"
+
+
+@pytest.mark.parametrize("opts", [
+    {"finish": "gold"}, {"quality": "ultra"}, {"variations": "3"}, {"background": "space"},
+    {"subject_type": "dragon"}, {"tint": "zzzzzz"}, {"tint": "#fff"}, {"subject": "x" * 81},
+])
+def test_params_from_options_rejects_bad_values(opts):
+    with pytest.raises(webui.OptionError):
+        webui.params_from_options(opts)
+
+
+def test_options_match_what_params_accept():
+    opts = webui.options()
+    for key, items in (("finish", opts["finishes"]), ("quality", opts["qualities"]),
+                       ("background", opts["backgrounds"]), ("subject_type", opts["subject_types"])):
+        for value, _label in items:
+            webui.params_from_options({key: value})
+
+
+def test_prepare_photo_rotates_and_shrinks():
+    img = Image.new("RGB", (4000, 1000), (1, 2, 3))
+    exif = img.getexif()
+    exif[0x0112] = 6  # stored sideways: rotate 90 degrees to show it
+    out = io.BytesIO()
+    img.save(out, format="JPEG", exif=exif)
+    photo = webui.prepare_photo(out.getvalue())
+    assert photo.mode == "RGB"
+    assert photo.size == (512, webui.MAX_PHOTO_SIDE)
+
+
+def test_prepare_photo_rejects_non_images():
+    with pytest.raises(webui.OptionError):
+        webui.prepare_photo(b"not a photo")
+
+
+# ------------------------------------------------------------- service
+
+def test_service_runs_a_job_and_restores_the_app_cache():
+    engine = FakeEngine()
+    service = webui.MorphService(engine)
+    params, _ = webui.params_from_options({})
+    job = service.submit(Image.new("RGB", (100, 80)), params, 1)
+    status = wait_for(service, job.id)
+    assert status["state"] == webui.DONE
+    assert status["seed"] is not None
+    got = service.get(job.id)
+    assert Image.open(io.BytesIO(got.png)).size == (64, 64)
+    assert Image.open(io.BytesIO(got.thumb)).format == "JPEG"
+    assert got.photo is None
+    assert engine.cache == "app-cache"
+    assert [j["id"] for j in service.recent()] == [job.id]
+    service.stop()
+
+
+def test_service_keeps_the_most_toy_like_variation():
+    engine = FakeEngine()
+    service = webui.MorphService(engine)
+    params, _ = webui.params_from_options({})
+    job = service.submit(Image.new("RGB", (100, 80)), params, 4)
+    status = wait_for(service, job.id)
+    assert len(engine.calls) == 4
+    best_seed = max((p.seed for _, p in engine.calls), key=lambda s: s % 256)
+    assert status["seed"] == best_seed
+    service.stop()
+
+
+def test_service_reports_failures():
+    service = webui.MorphService(FakeEngine(fail=True))
+    params, _ = webui.params_from_options({})
+    status = wait_for(service, service.submit(Image.new("RGB", (10, 10)), params, 1).id)
+    assert status["state"] == webui.FAILED
+    assert "out of memory" in status["message"]
+    service.stop()
+
+
+def test_service_cancels_running_and_queued_jobs():
+    gate = threading.Event()
+    engine = FakeEngine(gate=gate)
+    service = webui.MorphService(engine)
+    params, _ = webui.params_from_options({})
+    first = service.submit(Image.new("RGB", (10, 10)), params, 1)
+    second = service.submit(Image.new("RGB", (10, 10)), params, 1)
+    wait_for(service, first.id, states=(webui.RUNNING,))
+    assert service.status(second.id)["position"] == 1
+    assert service.cancel(second.id)
+    assert service.status(second.id)["state"] == webui.CANCELLED
+    assert service.cancel(first.id)
+    gate.set()
+    assert wait_for(service, first.id)["state"] == webui.CANCELLED
+    assert not service.cancel(first.id)
+    assert len(engine.calls) == 1
+    service.stop()
+
+
+def test_service_waits_while_the_app_is_busy():
+    busy = threading.Event()
+    busy.set()
+    changes = []
+    service = webui.MorphService(FakeEngine(), can_start=lambda: not busy.is_set(),
+                                 on_change=changes.append)
+    params, _ = webui.params_from_options({})
+    job = service.submit(Image.new("RGB", (10, 10)), params, 1)
+    time.sleep(0.3)
+    status = service.status(job.id)
+    assert status["state"] == webui.QUEUED
+    assert "busy" in status["message"]
+    busy.clear()
+    assert wait_for(service, job.id)["state"] == webui.DONE
+    time.sleep(0.05)
+    assert changes[0] is not None and changes[0].id == job.id and changes[-1] is None
+    service.stop()
+
+
+def test_service_waits_for_the_shared_engine_lock():
+    lock = threading.Lock()
+    lock.acquire()  # the app is morphing
+    service = webui.MorphService(FakeEngine(), engine_lock=lock)
+    params, _ = webui.params_from_options({})
+    job = service.submit(Image.new("RGB", (10, 10)), params, 1)
+    time.sleep(0.3)
+    assert service.status(job.id)["state"] == webui.QUEUED
+    lock.release()
+    assert wait_for(service, job.id)["state"] == webui.DONE
+    time.sleep(0.05)
+    assert lock.acquire(blocking=False)  # released after the job
+    service.stop()
+
+
+def test_service_forgets_old_results():
+    service = webui.MorphService(FakeEngine())
+    params, _ = webui.params_from_options({})
+    ids = []
+    for _ in range(webui.KEEP_JOBS + 3):
+        ids.append(service.submit(Image.new("RGB", (10, 10)), params, 1).id)
+        wait_for(service, ids[-1])
+    assert len(service.recent()) == webui.KEEP_JOBS
+    assert service.get(ids[0]) is None
+    service.stop()
+
+
+# ------------------------------------------------------------- HTTP
+
+@pytest.fixture
+def server():
+    srv = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0, pin="123456")
+    srv.start()
+    yield srv
+    srv.stop()
+
+
+def request(srv, method, path, body=None, headers=None, cookie=None):
+    conn = http.client.HTTPConnection("127.0.0.1", srv.port, timeout=5)
+    headers = dict(headers or {})
+    if cookie:
+        headers["Cookie"] = cookie
+    conn.request(method, path, body=body, headers=headers)
+    resp = conn.getresponse()
+    data = resp.read()
+    conn.close()
+    return resp, data
+
+
+def login(srv, pin="123456"):
+    resp, data = request(srv, "POST", "/api/login", json.dumps({"pin": pin}),
+                         {"Content-Type": "application/json"})
+    cookie = resp.getheader("Set-Cookie")
+    return resp, (cookie.split(";")[0] if cookie else None)
+
+
+def test_page_and_manifest_are_public(server):
+    resp, body = request(server, "GET", "/")
+    assert resp.status == 200 and b"Vinyl-Morph" in body
+    assert "default-src 'self'" in resp.getheader("Content-Security-Policy")
+    resp, body = request(server, "GET", "/manifest.webmanifest")
+    assert json.loads(body)["start_url"] == "/"
+    resp, body = request(server, "GET", "/icon.svg")
+    assert resp.status == 200 and b"<svg" in body
+
+
+def test_api_needs_the_pin(server):
+    resp, _ = request(server, "GET", "/api/options")
+    assert resp.status == 401
+    resp, _ = request(server, "POST", "/api/morph", photo_bytes())
+    assert resp.status == 401
+    resp, _ = request(server, "GET", "/api/options", cookie="vm_session=made-up")
+    assert resp.status == 401
+    resp, body = request(server, "GET", "/api/session")
+    assert json.loads(body) == {"authorized": False}
+
+
+def test_login_sets_an_httponly_cookie(server):
+    resp, cookie = login(server)
+    assert resp.status == 200
+    assert "HttpOnly" in resp.getheader("Set-Cookie") and "SameSite=Strict" in resp.getheader("Set-Cookie")
+    resp, body = request(server, "GET", "/api/session", cookie=cookie)
+    assert json.loads(body) == {"authorized": True}
+    resp, body = request(server, "GET", "/api/options", cookie=cookie)
+    assert resp.status == 200 and json.loads(body)["variations"] == [1, 2, 4]
+
+
+def test_wrong_pins_lock_the_address_out(server):
+    for _ in range(webui.PIN_TRIES):
+        resp, cookie = login(server, "000000")
+        assert resp.status == 403 and cookie is None
+    resp, cookie = login(server)  # even the right PIN, for now
+    assert resp.status == 429 and cookie is None
+
+
+def test_morph_over_http(server):
+    _, cookie = login(server)
+    resp, body = request(server, "POST", "/api/morph?finish=glitter&variations=2&quality=fast",
+                         photo_bytes(), {"Content-Type": "image/jpeg"}, cookie)
+    assert resp.status == 200, body
+    job = json.loads(body)
+    status = wait_for(server.service, job["id"])
+    assert status["state"] == webui.DONE
+    _, params = server.service.engine.calls[-1]
+    assert params.vinyl_style == "glitter" and params.steps == 15
+    resp, body = request(server, "GET", f"/api/jobs/{job['id']}", cookie=cookie)
+    assert json.loads(body)["state"] == "done"
+    resp, png = request(server, "GET", f"/api/jobs/{job['id']}/result?download=1", cookie=cookie)
+    assert resp.getheader("Content-Type") == "image/png"
+    assert resp.getheader("Content-Disposition").startswith("attachment;")
+    assert Image.open(io.BytesIO(png)).size == (64, 64)
+    resp, _ = request(server, "GET", f"/api/jobs/{job['id']}/thumb", cookie=cookie)
+    assert resp.getheader("Content-Type") == "image/jpeg"
+    resp, body = request(server, "GET", "/api/jobs", cookie=cookie)
+    assert [j["id"] for j in json.loads(body)] == [job["id"]]
+
+
+def test_morph_rejects_bad_requests(server):
+    _, cookie = login(server)
+    resp, body = request(server, "POST", "/api/morph?finish=gold", photo_bytes(), cookie=cookie)
+    assert resp.status == 400 and "finish" in json.loads(body)["error"]
+    resp, body = request(server, "POST", "/api/morph", b"hello", cookie=cookie)
+    assert resp.status == 400
+    resp, _ = request(server, "POST", "/api/morph", None,
+                      {"Content-Length": str(webui.MAX_UPLOAD + 1)}, cookie)
+    assert resp.status == 413
+    resp, _ = request(server, "GET", "/api/jobs/nope", cookie=cookie)
+    assert resp.status == 404
+    resp, _ = request(server, "POST", "/api/jobs/nope/cancel", b"", cookie=cookie)
+    assert resp.status == 409
+
+
+def test_local_address_is_an_ipv4_address():
+    parts = webui.local_address().split(".")
+    assert len(parts) == 4 and all(p.isdigit() for p in parts)

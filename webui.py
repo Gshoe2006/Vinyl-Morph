@@ -1,0 +1,843 @@
+"""Phone access: a small web page on the local network, so a phone (or any
+browser) can send a photo to this computer and get the vinyl toy back.
+
+The computer does the morphing, at its usual speed and quality; the phone only
+uploads the photo and shows the result. A 6-digit PIN, shown on the computer,
+keeps other devices on the network out. Standard library only, apart from PIL,
+so the page and the job queue are testable without GTK or torch.
+"""
+import dataclasses
+import hmac
+import http.server
+import io
+import json
+import os
+import random
+import secrets
+import socket
+import threading
+import time
+from collections import OrderedDict
+from typing import Callable, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+
+from PIL import Image, ImageOps
+
+from core import (
+    APP_ID,
+    OUTPUT_SIZE_GENERATION,
+    QUALITY_STEPS,
+    QUALITY_TURBO,
+    SUBJECT_TYPE_LABELS,
+    SUBJECT_TYPES,
+    TURBO_STEPS,
+    MorphCancelled,
+    MorphParams,
+    best_index,
+    checks_colours,
+    is_person,
+)
+
+DEFAULT_PORT = 8765
+MAX_UPLOAD = 40 * 1024 * 1024    # bytes; a phone's full-size photo is 3-15 MB
+MAX_PHOTO_SIDE = 2048            # larger photos are scaled down first: results are generation-sized
+KEEP_JOBS = 12                   # finished results kept in memory for the page's list
+PIN_TRIES = 5                    # wrong PINs from one address before it is locked out
+LOCKOUT_SECONDS = 300
+SUBJECT_MAX = 80                 # characters of "what is it?"
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+# The page's icon: next to the code in a checkout, AppImage and .deb/.rpm; in the
+# icon theme for the Arch packages and the Flatpak.
+ICON_PATHS = [os.path.join(APP_DIR, "vinyl-morph.svg")] + [
+    os.path.join(prefix, "share/icons/hicolor/scalable/apps", f"{APP_ID}.svg")
+    for prefix in ("/usr", "/app")]
+
+FINISHES = [("natural", "Natural colours"), ("tinted", "Tinted"), ("translucent", "Translucent"),
+            ("glitter", "Glitter"), ("metallic", "Metallic"), ("beachball", "Beach-ball stripes")]
+TINTED_FINISHES = ("tinted", "translucent", "glitter", "metallic")
+QUALITIES = [(QUALITY_TURBO, "Turbo"), ("fast", "Fast"), ("balanced", "Balanced"), ("best", "Best")]
+BACKGROUNDS = [("original", "Photo background"), ("studio", "Studio backdrop"),
+               ("transparent", "Transparent")]
+VARIATIONS = (1, 2, 4)
+
+# Job states, as the page sees them.
+QUEUED, RUNNING, DONE, FAILED, CANCELLED = "queued", "running", "done", "failed", "cancelled"
+
+
+class OptionError(ValueError):
+    """A morph request with a value the page never sends."""
+
+
+def options() -> dict:
+    """The choices the page offers, with labels."""
+    return {
+        "subject_types": [["custom", "Other"]] + [[k, SUBJECT_TYPE_LABELS[k]] for k in SUBJECT_TYPES],
+        "finishes": [list(f) for f in FINISHES],
+        "tinted_finishes": list(TINTED_FINISHES),
+        "qualities": [list(q) for q in QUALITIES],
+        "backgrounds": [list(b) for b in BACKGROUNDS],
+        "variations": list(VARIATIONS),
+    }
+
+
+def params_from_options(opts: Dict[str, str], base: Optional[MorphParams] = None) -> Tuple[MorphParams, int]:
+    """MorphParams and a variation count from the page's request. Raises
+    OptionError for anything the page wouldn't send."""
+    params = base or MorphParams()
+    changes = {"output_size": OUTPUT_SIZE_GENERATION, "manual_valve": False, "subject_mask": None,
+               "lora_path": None, "preview": False}
+
+    def pick(key, allowed, default):
+        value = opts.get(key, default)
+        if value not in allowed:
+            raise OptionError(f"bad {key}: {value!r}")
+        return value
+
+    subject_type = pick("subject_type", ["custom"] + list(SUBJECT_TYPES), "custom")
+    changes["subject_type"] = subject_type
+    if subject_type in SUBJECT_TYPES:
+        changes["inflation"], changes["vinyl_strength"] = SUBJECT_TYPES[subject_type]
+    subject = " ".join(str(opts.get("subject", "")).split())
+    if len(subject) > SUBJECT_MAX:
+        raise OptionError("the subject is too long")
+    changes["subject"] = subject
+    changes["vinyl_style"] = pick("finish", [k for k, _ in FINISHES], "natural")
+    tint = str(opts.get("tint", "")).lstrip("#")
+    if tint:
+        try:
+            if len(tint) != 6:
+                raise ValueError
+            changes["tint_rgb"] = tuple(int(tint[i:i + 2], 16) for i in (0, 2, 4))
+        except ValueError:
+            raise OptionError(f"bad tint: {tint!r}") from None
+    quality = pick("quality", [k for k, _ in QUALITIES], "balanced")
+    if quality == QUALITY_TURBO:
+        changes["turbo"], changes["steps"] = True, TURBO_STEPS
+    else:
+        changes["turbo"], changes["steps"] = False, QUALITY_STEPS[quality]
+    changes["bg_mode"] = pick("background", [k for k, _ in BACKGROUNDS], "original")
+    count = int(pick("variations", [str(v) for v in VARIATIONS], "1"))
+    return dataclasses.replace(params, **changes), count
+
+
+def prepare_photo(data: bytes) -> Image.Image:
+    """The uploaded photo, upright (phones store rotation in EXIF) and at most
+    MAX_PHOTO_SIDE on its longer side. Raises OptionError if it isn't an image."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+    except Exception as exc:  # PIL raises several kinds for bad data
+        raise OptionError("that file isn't a photo Vinyl-Morph can read") from exc
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    if max(img.size) > MAX_PHOTO_SIDE:
+        img.thumbnail((MAX_PHOTO_SIDE, MAX_PHOTO_SIDE), Image.Resampling.LANCZOS)
+    return img
+
+
+@dataclasses.dataclass
+class Job:
+    id: str
+    photo: Image.Image
+    params: MorphParams
+    count: int
+    created: float = dataclasses.field(default_factory=time.time)
+    state: str = QUEUED
+    message: str = "Waiting for the computer..."
+    step: int = 0
+    steps: int = 0
+    result_index: int = 0          # which of `count` results is rendering, from 1
+    seed: Optional[int] = None     # the kept result's seed
+    png: Optional[bytes] = None
+    thumb: Optional[bytes] = None
+    cancel_event: threading.Event = dataclasses.field(default_factory=threading.Event)
+
+    def to_json(self, position: int = 0) -> dict:
+        return {
+            "id": self.id, "state": self.state, "message": self.message,
+            "step": self.step, "steps": self.steps, "result": self.result_index,
+            "count": self.count, "position": position, "seed": self.seed,
+            "subject": self.params.subject, "created": self.created,
+        }
+
+
+class MorphService:
+    """Runs phone morph jobs one at a time on one engine.
+
+    `can_start` is asked before each job: the app returns False while it is
+    working itself, and the job waits. `engine_lock`, shared with the app, is
+    held for each job, so the app and the phone never use the engine at once
+    even if both start in the same instant. `on_change` is called (from the
+    worker thread) when a job starts or ends, so the app can show it.
+    """
+
+    def __init__(self, engine, can_start: Callable[[], bool] = lambda: True,
+                 on_change: Callable[[Optional["Job"]], None] = lambda job: None,
+                 engine_lock: Optional[threading.Lock] = None):
+        self.engine = engine
+        self.can_start = can_start
+        self.on_change = on_change
+        self.engine_lock = engine_lock or threading.Lock()
+        self.jobs: "OrderedDict[str, Job]" = OrderedDict()
+        self.lock = threading.Lock()
+        self.wake = threading.Condition(self.lock)
+        self.running: Optional[Job] = None
+        self.stopped = False
+        self.worker = threading.Thread(target=self._work, name="phone-morphs", daemon=True)
+        self.worker.start()
+
+    @property
+    def working(self) -> bool:
+        """A phone job is rendering right now."""
+        return self.running is not None
+
+    def submit(self, photo: Image.Image, params: MorphParams, count: int) -> Job:
+        job = Job(secrets.token_hex(8), photo, params, count)
+        with self.lock:
+            self.jobs[job.id] = job
+            self._forget_old()
+            self.wake.notify_all()
+        return job
+
+    def status(self, job_id: str) -> Optional[dict]:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                return None
+            waiting = [j for j in self.jobs.values() if j.state == QUEUED]
+            position = waiting.index(job) + 1 if job in waiting else 0
+            return job.to_json(position)
+
+    def recent(self) -> List[dict]:
+        with self.lock:
+            return [j.to_json() for j in reversed(self.jobs.values()) if j.state == DONE]
+
+    def get(self, job_id: str) -> Optional[Job]:
+        with self.lock:
+            return self.jobs.get(job_id)
+
+    def cancel(self, job_id: str) -> bool:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None or job.state not in (QUEUED, RUNNING):
+                return False
+            job.cancel_event.set()
+            if job.state == QUEUED:
+                job.state, job.message = CANCELLED, "Cancelled."
+            return True
+
+    def stop(self):
+        with self.lock:
+            self.stopped = True
+            for job in self.jobs.values():
+                job.cancel_event.set()
+            self.wake.notify_all()
+
+    def _forget_old(self):
+        finished = [j for j in self.jobs.values() if j.state in (DONE, FAILED, CANCELLED)]
+        for job in finished[:max(0, len(finished) - KEEP_JOBS)]:
+            del self.jobs[job.id]
+
+    def _next(self) -> Optional[Job]:
+        with self.lock:
+            while not self.stopped:
+                job = next((j for j in self.jobs.values() if j.state == QUEUED), None)
+                if job is not None and self.can_start() and self.engine_lock.acquire(blocking=False):
+                    job.state, job.message = RUNNING, "Starting..."
+                    self.running = job
+                    return job
+                if job is not None:
+                    job.message = "Waiting: the computer is busy with a morph of its own..."
+                self.wake.wait(timeout=0.5)
+        return None
+
+    def _work(self):
+        while True:
+            job = self._next()
+            if job is None:
+                return
+            self.on_change(job)
+            # The app's result on screen is recomposited from the engine's cache
+            # (background switches, export): keep it as it was.
+            saved_cache = self.engine.get_cache()
+            try:
+                self._render(job)
+            except MorphCancelled:
+                job.state, job.message = CANCELLED, "Cancelled."
+            except Exception as exc:  # reported on the page
+                job.state, job.message = FAILED, f"The morph failed: {exc}"
+            finally:
+                self.engine.set_cache(saved_cache)
+                self.engine_lock.release()
+                with self.lock:
+                    job.photo = None  # not needed any more
+                    self.running = None
+                    self._forget_old()
+                    self.wake.notify_all()
+                self.on_change(None)
+
+    def _render(self, job: Job):
+        seeds = [random.randint(0, 2**32 - 1) for _ in range(job.count)]
+        results = []
+
+        def status(msg: str):
+            job.message = msg if job.count == 1 else f"Result {job.result_index} of {job.count}: {msg}"
+
+        def step(s: int, n: int):
+            job.step, job.steps = s, n
+
+        for k, seed in enumerate(seeds):
+            job.result_index, job.step, job.steps = k + 1, 0, 0
+            params = dataclasses.replace(job.params, seed=seed)
+            results.append((self.engine.morph(job.photo, params, status_cb=status, step_cb=step,
+                                              cancel_event=job.cancel_event), seed))
+        best = 0
+        if len(results) > 1:
+            job.message = "Picking the most toy-like result..."
+            try:
+                scores = self.engine.toy_scores(
+                    [r for r, _ in results], source=job.photo, keep_hair=is_person(job.params),
+                    check_colours=checks_colours(job.params))
+                best = best_index(scores)
+            except Exception:  # picking is a convenience; keep the first
+                best = 0
+        image, job.seed = results[best]
+        out = io.BytesIO()
+        image.save(out, format="PNG")
+        thumb = image.convert("RGB")
+        thumb.thumbnail((320, 320))
+        small = io.BytesIO()
+        thumb.save(small, format="JPEG", quality=85)
+        job.png, job.thumb = out.getvalue(), small.getvalue()
+        job.state, job.message = DONE, "Done."
+
+
+def local_address() -> str:
+    """This computer's address on the local network, as a phone would reach it."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("192.0.2.1", 9))  # no packet is sent; it only picks the outgoing interface
+        return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        sock.close()
+
+
+class PhoneServer:
+    """The web server: the page, a PIN login and the job API."""
+
+    def __init__(self, service: MorphService, host: str = "0.0.0.0", port: int = DEFAULT_PORT,
+                 pin: Optional[str] = None):
+        self.service = service
+        self.pin = pin or f"{secrets.randbelow(10**6):06d}"
+        self.sessions = set()
+        self.failures: Dict[str, Tuple[int, float]] = {}  # address -> (wrong PINs, when locked)
+        self.httpd = http.server.ThreadingHTTPServer((host, port), self._handler())
+        self.httpd.daemon_threads = True
+        self.thread: Optional[threading.Thread] = None
+
+    @property
+    def port(self) -> int:
+        return self.httpd.server_address[1]
+
+    def url(self) -> str:
+        return f"http://{local_address()}:{self.port}"
+
+    def start(self):
+        self.thread = threading.Thread(target=self.httpd.serve_forever, name="phone-web", daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.service.stop()
+
+    def check_pin(self, address: str, pin: str) -> Optional[str]:
+        """A new session id for a right PIN; None for a wrong one. Raises
+        PermissionError while the address is locked out."""
+        tries, since = self.failures.get(address, (0, 0.0))
+        if tries >= PIN_TRIES:
+            if time.time() - since < LOCKOUT_SECONDS:
+                raise PermissionError
+            tries = 0
+        if hmac.compare_digest(str(pin).strip(), self.pin):
+            self.failures.pop(address, None)
+            session = secrets.token_urlsafe(24)
+            self.sessions.add(session)
+            return session
+        self.failures[address] = (tries + 1, time.time())
+        return None
+
+    def _handler(self):
+        server = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            server_version = "Vinyl-Morph"
+
+            def log_message(self, *_args):
+                pass  # no request log on the terminal
+
+            # ---------------------------------------------------- helpers
+            def _send(self, code: int, body: bytes, ctype: str, headers: Optional[dict] = None):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                if ctype.startswith("text/html"):
+                    self.send_header("Content-Security-Policy",
+                                     "default-src 'self'; img-src 'self' blob: data:; "
+                                     "style-src 'unsafe-inline'; script-src 'unsafe-inline'")
+                self.send_header("Cache-Control", "no-store")
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            def _json(self, code: int, data, headers: Optional[dict] = None):
+                self._send(code, json.dumps(data).encode(), "application/json", headers)
+
+            def _session(self) -> Optional[str]:
+                for part in self.headers.get("Cookie", "").split(";"):
+                    name, _, value = part.strip().partition("=")
+                    if name == "vm_session" and value in server.sessions:
+                        return value
+                return None
+
+            def _body(self, limit: int) -> Optional[bytes]:
+                try:
+                    length = int(self.headers.get("Content-Length", ""))
+                except ValueError:
+                    self._json(411, {"error": "length required"})
+                    return None
+                if length > limit:
+                    self._json(413, {"error": f"the photo is larger than {limit // 2**20} MB"})
+                    self.close_connection = True
+                    return None
+                return self.rfile.read(length)
+
+            # ---------------------------------------------------- routes
+            def do_HEAD(self):
+                self.do_GET()
+
+            def do_GET(self):
+                url = urlparse(self.path)
+                path = url.path
+                if path == "/":
+                    return self._send(200, PAGE.encode(), "text/html; charset=utf-8")
+                if path == "/manifest.webmanifest":
+                    return self._send(200, json.dumps(MANIFEST).encode(), "application/manifest+json")
+                if path == "/icon.svg":
+                    for icon in ICON_PATHS:
+                        try:
+                            with open(icon, "rb") as f:
+                                return self._send(200, f.read(), "image/svg+xml")
+                        except OSError:
+                            continue
+                    return self._json(404, {"error": "not found"})
+                if path == "/api/session":
+                    return self._json(200, {"authorized": self._session() is not None})
+                if not self._session():
+                    return self._json(401, {"error": "enter the PIN shown on the computer"})
+                if path == "/api/options":
+                    return self._json(200, options())
+                if path == "/api/jobs":
+                    return self._json(200, server.service.recent())
+                parts = path.strip("/").split("/")
+                if len(parts) >= 3 and parts[:2] == ["api", "jobs"]:
+                    job = server.service.get(parts[2])
+                    if job is None:
+                        return self._json(404, {"error": "that result is gone"})
+                    if len(parts) == 3:
+                        return self._json(200, server.service.status(job.id))
+                    if parts[3] in ("result", "thumb") and job.state == DONE:
+                        if parts[3] == "thumb":
+                            return self._send(200, job.thumb, "image/jpeg")
+                        name = f"vinyl-morph-{job.seed}.png"
+                        disposition = "attachment" if "download" in parse_qs(url.query) else "inline"
+                        return self._send(200, job.png, "image/png",
+                                          {"Content-Disposition": f'{disposition}; filename="{name}"'})
+                return self._json(404, {"error": "not found"})
+
+            def do_POST(self):
+                url = urlparse(self.path)
+                path = url.path
+                if path == "/api/login":
+                    body = self._body(1024)
+                    if body is None:
+                        return
+                    try:
+                        pin = json.loads(body or b"{}").get("pin", "")
+                    except (ValueError, AttributeError):
+                        pin = ""
+                    try:
+                        session = server.check_pin(self.client_address[0], str(pin))
+                    except PermissionError:
+                        return self._json(429, {"error": "Too many wrong PINs. Try again in 5 minutes."})
+                    if session is None:
+                        return self._json(403, {"error": "That PIN is wrong."})
+                    return self._json(200, {"ok": True}, {
+                        "Set-Cookie": f"vm_session={session}; Path=/; HttpOnly; SameSite=Strict"})
+                if not self._session():
+                    return self._json(401, {"error": "enter the PIN shown on the computer"})
+                if path == "/api/morph":
+                    query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+                    try:
+                        params, count = params_from_options(query)
+                    except OptionError as exc:
+                        return self._json(400, {"error": str(exc)})
+                    body = self._body(MAX_UPLOAD)
+                    if body is None:
+                        return
+                    try:
+                        photo = prepare_photo(body)
+                    except OptionError as exc:
+                        return self._json(400, {"error": str(exc)})
+                    job = server.service.submit(photo, params, count)
+                    return self._json(200, server.service.status(job.id))
+                parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel":
+                    self._body(1024)  # an empty body, if any
+                    if server.service.cancel(parts[2]):
+                        return self._json(200, {"ok": True})
+                    return self._json(409, {"error": "that morph has already finished"})
+                return self._json(404, {"error": "not found"})
+
+        return Handler
+
+
+MANIFEST = {
+    "name": "Vinyl-Morph",
+    "short_name": "Vinyl-Morph",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#1d1b20",
+    "theme_color": "#1d1b20",
+    "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
+}
+
+PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d1b20">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<title>Vinyl-Morph</title>
+<style>
+:root {
+  --bg: #f6f5f8; --card: #ffffff; --text: #1d1b20; --muted: #615d68; --line: #dcd8e0;
+  --accent: #3d63dd; --accent-text: #ffffff; --danger: #c4314b; --radius: 14px;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1d1b20; --card: #2a2730; --text: #f1eef5; --muted: #b3aebb; --line: #3e3a45;
+          --accent: #8aa4ff; --accent-text: #10131f; --danger: #ff8a9c; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+       font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 560px; margin: 0 auto; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+h1 { font-size: 22px; margin: 4px 0 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+        padding: 16px; margin-bottom: 16px; }
+label { display: block; font-weight: 600; margin: 14px 0 6px; }
+label:first-child { margin-top: 0; }
+input[type=text], input[type=tel], select { width: 100%; font: inherit; color: inherit;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 11px 12px; }
+input[type=color] { width: 56px; height: 44px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--bg); padding: 4px; }
+button, a.button { font: inherit; font-weight: 600; border: 0; border-radius: 12px; padding: 13px 16px;
+         min-height: 48px; cursor: pointer; }
+a.button { display: flex; align-items: center; justify-content: center; text-decoration: none; }
+button.primary { background: var(--accent); color: var(--accent-text); width: 100%; }
+button.secondary, a.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); }
+button:disabled { opacity: .5; cursor: default; }
+.row { display: flex; gap: 10px; }
+.row > * { flex: 1; }
+.segments { display: flex; flex-wrap: wrap; gap: 8px; }
+.segments button { flex: 1 1 auto; background: var(--bg); color: var(--text);
+                   border: 1px solid var(--line); padding: 10px 12px; min-height: 44px; }
+.segments button[aria-pressed=true] { background: var(--accent); color: var(--accent-text);
+                                      border-color: var(--accent); }
+.picker { display: flex; align-items: center; justify-content: center; text-align: center;
+          min-height: 180px; border: 2px dashed var(--line); border-radius: var(--radius);
+          color: var(--muted); cursor: pointer; overflow: hidden; }
+.picker img { width: 100%; max-height: 60vh; object-fit: contain; display: block; }
+.hint { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
+.error { color: var(--danger); margin: 10px 0 0; }
+progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.result img { width: 100%; border-radius: 10px; display: block; touch-action: manipulation;
+              background: repeating-conic-gradient(#8882 0 25%, transparent 0 50%) 0 0 / 20px 20px; }
+.strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
+.strip img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; cursor: pointer;
+             border: 1px solid var(--line); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Vinyl-Morph</h1>
+
+  <section id="login" class="card" hidden>
+    <form id="login-form">
+      <label for="pin">PIN</label>
+      <input id="pin" type="tel" inputmode="numeric" autocomplete="one-time-code" maxlength="6"
+             placeholder="6 digits">
+      <p class="hint">Shown on the computer, in Vinyl-Morph's Phone Access window (or the
+        terminal you started it from).</p>
+      <p id="login-error" class="error" hidden></p>
+      <p><button class="primary" type="submit">Connect</button></p>
+    </form>
+  </section>
+
+  <div id="app" hidden>
+    <section class="card">
+      <div id="picker" class="picker" role="button" tabindex="0">
+        <span id="picker-text">Tap to take or choose a photo</span>
+        <img id="preview" alt="Your photo" hidden>
+      </div>
+      <input id="file" type="file" accept="image/*" hidden>
+
+      <label>What's in the photo?</label>
+      <div id="subject-types" class="segments" role="group" aria-label="Subject type"></div>
+      <input id="subject" type="text" maxlength="80" placeholder="Optional, e.g. white puppy"
+             aria-label="Describe it" style="margin-top:10px">
+
+      <label for="finish">Finish</label>
+      <div class="row">
+        <select id="finish"></select>
+        <input id="tint" type="color" value="#00afff" aria-label="Tint colour" hidden style="flex:0 0 56px">
+      </div>
+
+      <div class="row">
+        <div><label for="quality">Quality</label><select id="quality"></select></div>
+        <div><label for="variations">Results</label><select id="variations"></select></div>
+      </div>
+      <p class="hint">With 2 or 4 results, the most toy-like one is kept.</p>
+
+      <label for="background">Background</label>
+      <select id="background"></select>
+
+      <p id="form-error" class="error" hidden></p>
+      <p><button id="morph" class="primary" disabled>Morph!</button></p>
+    </section>
+
+    <section id="progress-card" class="card" hidden>
+      <p id="progress-text" style="margin-top:0">Uploading...</p>
+      <progress id="progress-bar" max="1" value="0"></progress>
+      <p><button id="cancel" class="secondary" style="width:100%">Cancel</button></p>
+    </section>
+
+    <section id="result-card" class="card result" hidden>
+      <img id="result" alt="The vinyl toy">
+      <p class="hint">Touch and hold the picture to see your photo.</p>
+      <div class="row" style="margin-top:12px">
+        <a id="save" class="button secondary" download>Save</a>
+        <button id="share" class="secondary" hidden>Share</button>
+        <button id="again" class="secondary">Morph again</button>
+      </div>
+    </section>
+
+    <section id="recent-card" class="card" hidden>
+      <label style="margin-top:0">Earlier results</label>
+      <div id="recent" class="strip"></div>
+    </section>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("vm." + k); return v === null ? d : v; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("vm." + k, v); } catch (e) {} },
+};
+let photo = null, photoUrl = null, job = null, opts = null, subjectType = store.get("subject_type", "custom");
+
+async function api(path, init) {
+  const r = await fetch(path, Object.assign({ credentials: "same-origin" }, init || {}));
+  let data = null;
+  try { data = await r.json(); } catch (e) {}
+  if (r.status === 401) { showLogin(); throw new Error("Enter the PIN"); }
+  if (!r.ok) throw new Error((data && data.error) || ("Error " + r.status));
+  return data;
+}
+
+function showLogin() { $("login").hidden = false; $("app").hidden = true; $("pin").focus(); }
+
+async function start() {
+  const s = await (await fetch("/api/session")).json();
+  if (!s.authorized) return showLogin();
+  opts = await api("/api/options");
+  $("login").hidden = true; $("app").hidden = false;
+  fillSelect("finish", opts.finishes, store.get("finish", "natural"));
+  fillSelect("quality", opts.qualities, store.get("quality", "balanced"));
+  fillSelect("variations", opts.variations.map((v) => [String(v), v === 1 ? "1" : v + ", keep the best"]),
+             store.get("variations", "1"));
+  fillSelect("background", opts.backgrounds, store.get("background", "original"));
+  $("tint").value = store.get("tint", "#00afff");
+  $("subject").value = store.get("subject", "");
+  const seg = $("subject-types"); seg.textContent = "";
+  for (const [key, label] of opts.subject_types) {
+    const b = document.createElement("button");
+    b.type = "button"; b.textContent = label; b.dataset.key = key;
+    b.onclick = () => { subjectType = key; store.set("subject_type", key); markSegments(); };
+    seg.appendChild(b);
+  }
+  markSegments(); syncTint(); loadRecent();
+}
+
+function fillSelect(id, items, chosen) {
+  const sel = $(id); sel.textContent = "";
+  for (const [value, label] of items) {
+    const o = document.createElement("option"); o.value = value; o.textContent = label; sel.appendChild(o);
+  }
+  if ([...sel.options].some((o) => o.value === chosen)) sel.value = chosen;
+  sel.onchange = () => { store.set(id, sel.value); syncTint(); };
+}
+function markSegments() {
+  for (const b of $("subject-types").children) b.setAttribute("aria-pressed", String(b.dataset.key === subjectType));
+}
+function syncTint() { $("tint").hidden = !(opts && opts.tinted_finishes.includes($("finish").value)); }
+function showError(id, msg) { const e = $(id); e.textContent = msg; e.hidden = !msg; }
+
+$("login-form").onsubmit = async (ev) => {
+  ev.preventDefault();
+  showError("login-error", "");
+  const r = await fetch("/api/login", { method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: $("pin").value }) });
+  if (r.ok) return start();
+  let msg = "That didn't work.";
+  try { msg = (await r.json()).error || msg; } catch (e) {}
+  showError("login-error", msg);
+};
+
+$("picker").onclick = () => $("file").click();
+$("picker").onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); $("file").click(); } };
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  photo = f;
+  if (photoUrl) URL.revokeObjectURL(photoUrl);
+  photoUrl = URL.createObjectURL(f);
+  $("preview").src = photoUrl; $("preview").hidden = false; $("picker-text").hidden = true;
+  $("morph").disabled = false; showError("form-error", "");
+};
+$("subject").onchange = () => store.set("subject", $("subject").value);
+$("tint").onchange = () => store.set("tint", $("tint").value);
+
+$("morph").onclick = () => morph();
+$("again").onclick = () => morph();
+
+async function morph() {
+  if (!photo) return;
+  showError("form-error", "");
+  const q = new URLSearchParams({
+    subject_type: subjectType, subject: $("subject").value.trim(), finish: $("finish").value,
+    quality: $("quality").value, variations: $("variations").value, background: $("background").value,
+  });
+  if (!$("tint").hidden) q.set("tint", $("tint").value);
+  setBusy(true, "Uploading the photo...");
+  try {
+    job = await api("/api/morph?" + q, { method: "POST", body: photo,
+      headers: { "Content-Type": photo.type || "application/octet-stream" } });
+    poll();
+  } catch (e) { setBusy(false); showError("form-error", e.message); }
+}
+
+function setBusy(busy, text) {
+  $("morph").disabled = busy || !photo; $("again").disabled = busy;
+  $("progress-card").hidden = !busy;
+  if (text) $("progress-text").textContent = text;
+  $("progress-bar").removeAttribute("value");
+  $("cancel").disabled = false;
+}
+
+async function poll() {
+  if (!job) return;
+  let s;
+  try { s = await api("/api/jobs/" + job.id); } catch (e) { setBusy(false); showError("form-error", e.message); return; }
+  job = s;
+  if (s.state === "queued") {
+    $("progress-text").textContent = s.position > 1 ? "Waiting: " + (s.position - 1) + " ahead of you..." : s.message;
+    $("progress-bar").removeAttribute("value");
+  } else if (s.state === "running") {
+    $("progress-text").textContent = s.message;
+    if (s.steps) { $("progress-bar").max = s.steps * s.count; $("progress-bar").value = (s.result - 1) * s.steps + s.step; }
+  } else {
+    setBusy(false);
+    if (s.state === "done") showResult(s);
+    else if (s.state === "failed") showError("form-error", s.message);
+    job = null; return;
+  }
+  setTimeout(poll, 700);
+}
+
+$("cancel").onclick = async () => {
+  if (!job) return;
+  $("cancel").disabled = true; $("progress-text").textContent = "Cancelling...";
+  try { await api("/api/jobs/" + job.id + "/cancel", { method: "POST" }); } catch (e) {}
+};
+
+function showResult(s, beforeUrl) {
+  const url = "/api/jobs/" + s.id + "/result";
+  $("result").src = url; $("result").dataset.after = url;
+  $("result").dataset.before = beforeUrl === undefined ? (photoUrl || "") : beforeUrl;
+  $("save").href = url + "?download=1";
+  $("save").setAttribute("download", "vinyl-morph-" + s.seed + ".png");
+  $("result-card").hidden = false;
+  $("share").hidden = !(navigator.canShare && window.File);
+  $("result-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  loadRecent();
+}
+
+const img = $("result");
+const showBefore = () => { if (img.dataset.before) img.src = img.dataset.before; };
+const showAfter = () => { if (img.dataset.after) img.src = img.dataset.after; };
+img.addEventListener("pointerdown", showBefore);
+for (const ev of ["pointerup", "pointerleave", "pointercancel"]) img.addEventListener(ev, showAfter);
+img.addEventListener("contextmenu", (ev) => ev.preventDefault());
+
+$("share").onclick = async () => {
+  try {
+    const blob = await (await fetch(img.dataset.after, { credentials: "same-origin" })).blob();
+    const file = new File([blob], $("save").getAttribute("download"), { type: "image/png" });
+    if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file], title: "Vinyl-Morph" });
+  } catch (e) {}
+};
+
+async function loadRecent() {
+  let items = [];
+  try { items = await api("/api/jobs"); } catch (e) { return; }
+  const strip = $("recent"); strip.textContent = "";
+  for (const s of items) {
+    const t = document.createElement("img");
+    t.src = "/api/jobs/" + s.id + "/thumb"; t.alt = s.subject || "Earlier result"; t.loading = "lazy";
+    t.onclick = () => showResult(s, "");
+    strip.appendChild(t);
+  }
+  $("recent-card").hidden = items.length < 2;
+}
+
+start().catch((e) => showError("login-error", e.message));
+</script>
+</body>
+</html>
+"""
+
+
+def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
+          print_fn: Callable[[str], None] = lambda text: print(text, flush=True)) -> None:
+    """Runs phone access from the command line until Ctrl+C."""
+    server = PhoneServer(MorphService(engine), host=host, port=port)
+    print_fn(f"Phone access is on. On a phone on the same network, open\n\n    {server.url()}\n\n"
+             f"and enter the PIN {server.pin}. Press Ctrl+C to stop.")
+    try:
+        server.httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()

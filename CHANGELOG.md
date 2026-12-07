@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-07
+
 ### Added
 - Phone Access shows a **QR code** of its address: point the phone's camera at it instead of
   typing. `--serve` prints it in the terminal.

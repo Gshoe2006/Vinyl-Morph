@@ -68,9 +68,12 @@ class OptionError(ValueError):
     """A morph request with a value the page never sends."""
 
 
-def options() -> dict:
-    """The choices the page offers, with labels."""
+def options(base: Optional[MorphParams] = None) -> dict:
+    """The choices the page offers, with labels, and what the computer's own
+    settings (`base`) add: the pooltoy LoRA's name, if one is loaded."""
+    lora = os.path.basename(base.lora_path) if base is not None and base.lora_path else None
     return {
+        "lora": lora,
         "subject_types": [["custom", "Other"]] + [[k, SUBJECT_TYPE_LABELS[k]] for k in SUBJECT_TYPES],
         "finishes": [list(f) for f in FINISHES],
         "tinted_finishes": list(TINTED_FINISHES),
@@ -81,11 +84,14 @@ def options() -> dict:
 
 
 def params_from_options(opts: Dict[str, str], base: Optional[MorphParams] = None) -> Tuple[MorphParams, int]:
-    """MorphParams and a variation count from the page's request. Raises
-    OptionError for anything the page wouldn't send."""
+    """MorphParams and a variation count from the page's request, on top of
+    `base`: the computer's own look settings (gloss, seams, shape guide,
+    valve design, LoRA, Puffiness and Vinyl Strength for "Other"). What
+    belongs to the computer's photo (painted mask, valves placed by hand) is
+    dropped. Raises OptionError for anything the page wouldn't send."""
     params = base or MorphParams()
     changes = {"output_size": OUTPUT_SIZE_GENERATION, "manual_valve": False, "subject_mask": None,
-               "lora_path": None, "preview": False}
+               "preview": False}
 
     def pick(key, allowed, default):
         value = opts.get(key, default)
@@ -311,6 +317,210 @@ class MorphService:
         job.state, job.message = DONE, "Done."
 
 
+# ----------------------------------------------------------------- QR code
+# A QR code of the address, so a phone's camera opens the page without typing.
+# Byte mode, error correction level M, versions 1-6 (up to 106 bytes): enough
+# for any address. No version information is needed below version 7.
+
+# version -> (EC codewords per block, data codewords of each block)
+_QR_BLOCKS = {1: (10, [16]), 2: (16, [28]), 3: (26, [44]), 4: (18, [32, 32]),
+              5: (24, [43, 43]), 6: (16, [27, 27, 27, 27])}
+_QR_ALIGN = {1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34]}
+_GF_EXP = [0] * 512
+_GF_LOG = [0] * 256
+_x = 1
+for _i in range(255):
+    _GF_EXP[_i] = _x
+    _GF_LOG[_x] = _i
+    _x <<= 1
+    if _x & 0x100:
+        _x ^= 0x11D
+for _i in range(255, 512):
+    _GF_EXP[_i] = _GF_EXP[_i - 255]
+
+
+def _rs_remainder(data: List[int], n: int) -> List[int]:
+    """Reed-Solomon error correction codewords: data(x) * x^n mod g(x)."""
+    gen = [1]
+    for i in range(n):  # g(x) = (x - a^0)(x - a^1)...(x - a^(n-1))
+        nxt = [0] * (len(gen) + 1)
+        for j, c in enumerate(gen):
+            nxt[j] ^= c
+            if c:
+                nxt[j + 1] ^= _GF_EXP[_GF_LOG[c] + i]
+        gen = nxt
+    rem = list(data) + [0] * n
+    for i in range(len(data)):
+        coef = rem[i]
+        if coef:
+            for j in range(1, len(gen)):
+                if gen[j]:
+                    rem[i + j] ^= _GF_EXP[_GF_LOG[gen[j]] + _GF_LOG[coef]]
+    return rem[len(data):]
+
+
+def qr_matrix(text: str) -> List[List[bool]]:
+    """The QR code for `text` as rows of dark (True) and light modules, without
+    the quiet zone. Raises ValueError if it is longer than 106 bytes."""
+    data = text.encode("utf-8")
+    version = next((v for v, (_, blocks) in _QR_BLOCKS.items() if len(data) + 2 <= sum(blocks)), None)
+    if version is None:
+        raise ValueError("too long for a QR code here")
+    ec_len, blocks = _QR_BLOCKS[version]
+    capacity = sum(blocks)
+
+    # Data bits: byte mode, length, the bytes, terminator, padding.
+    bits = [0, 1, 0, 0] + [(len(data) >> i) & 1 for i in range(7, -1, -1)]
+    for byte in data:
+        bits += [(byte >> i) & 1 for i in range(7, -1, -1)]
+    bits += [0] * min(4, capacity * 8 - len(bits))
+    bits += [0] * (-len(bits) % 8)
+    codewords = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    pad = [0xEC, 0x11]
+    while len(codewords) < capacity:
+        codewords.append(pad[(len(codewords) - len(bits) // 8) % 2])
+
+    # Split into blocks, add error correction, interleave.
+    split, start = [], 0
+    for size in blocks:
+        split.append(codewords[start:start + size])
+        start += size
+    ecs = [_rs_remainder(b, ec_len) for b in split]
+    final = [b[i] for i in range(max(blocks)) for b in split if i < len(b)]
+    final += [e[i] for i in range(ec_len) for e in ecs]
+
+    size = version * 4 + 17
+    grid = [[False] * size for _ in range(size)]
+    fixed = [[False] * size for _ in range(size)]  # function modules: not data, not masked
+
+    def put(x, y, dark):
+        grid[y][x] = dark
+        fixed[y][x] = True
+
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):  # finder patterns and separators
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < size and 0 <= y < size:
+                    ring = max(abs(dx), abs(dy))
+                    put(x, y, ring not in (2, 4))
+    for i in range(size):  # timing patterns
+        if not fixed[6][i]:
+            put(i, 6, i % 2 == 0)
+        if not fixed[i][6]:
+            put(6, i, i % 2 == 0)
+    centers = _QR_ALIGN[version]
+    for cy in centers:
+        for cx in centers:
+            if fixed[cy][cx]:
+                continue  # overlaps a finder pattern
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    put(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+    for i in range(9):  # reserve the format areas (written below)
+        for x, y in ((8, i), (i, 8)):
+            if not fixed[y][x]:
+                put(x, y, False)
+    for i in range(8):
+        put(size - 1 - i, 8, False)
+        put(8, size - 1 - i, False)
+    put(8, size - 8, True)  # the dark module
+
+    # Data, in two-column zigzags from the bottom right, skipping the timing column.
+    data_bits = [(cw >> (7 - i)) & 1 for cw in final for i in range(8)]
+    k = 0
+    right = size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                upward = ((right + 1) & 2) == 0
+                y = size - 1 - vert if upward else vert
+                if not fixed[y][x] and k < len(data_bits):
+                    grid[y][x] = data_bits[k] == 1
+                    k += 1
+        right -= 2
+
+    masks = [lambda x, y: (x + y) % 2 == 0, lambda x, y: y % 2 == 0, lambda x, y: x % 3 == 0,
+             lambda x, y: (x + y) % 3 == 0, lambda x, y: (x // 3 + y // 2) % 2 == 0,
+             lambda x, y: x * y % 2 + x * y % 3 == 0, lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
+             lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0]
+
+    def with_mask(m):
+        out = [row[:] for row in grid]
+        for y in range(size):
+            for x in range(size):
+                if not fixed[y][x] and masks[m](x, y):
+                    out[y][x] = not out[y][x]
+        fmt = (0 << 3) | m  # level M is 00
+        rem = fmt
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        fbits = ((fmt << 10) | rem) ^ 0x5412
+        bit = [(fbits >> i) & 1 == 1 for i in range(15)]
+        for i in range(6):
+            out[i][8] = bit[i]
+        out[7][8], out[8][8], out[8][7] = bit[6], bit[7], bit[8]
+        for i in range(9, 15):
+            out[8][14 - i] = bit[i]
+        for i in range(8):
+            out[8][size - 1 - i] = bit[i]
+        for i in range(8, 15):
+            out[size - 15 + i][8] = bit[i]
+        return out
+
+    def penalty(m):
+        score = 0
+        lines = m + [list(col) for col in zip(*m)]
+        for line in lines:  # runs of 5 or more of one colour
+            run = 1
+            for a, b in zip(line, line[1:]):
+                run = run + 1 if a == b else 1
+                if run == 5:
+                    score += 3
+                elif run > 5:
+                    score += 1
+        for y in range(size - 1):  # 2x2 blocks of one colour
+            for x in range(size - 1):
+                if m[y][x] == m[y][x + 1] == m[y + 1][x] == m[y + 1][x + 1]:
+                    score += 3
+        finder = [True, False, True, True, True, False, True]
+        for line in lines:  # finder-like patterns
+            for i in range(size - 6):
+                if line[i:i + 7] == finder:
+                    before = line[max(0, i - 4):i]
+                    after = line[i + 7:i + 11]
+                    if (len(before) == 4 and not any(before)) or (len(after) == 4 and not any(after)):
+                        score += 40
+        dark = sum(map(sum, m))
+        score += abs(dark * 20 - size * size * 10) // (size * size) * 10
+        return score
+
+    return min((with_mask(m) for m in range(8)), key=penalty)
+
+
+def qr_text(text: str) -> str:
+    """The QR code drawn with block characters, two rows per line, for a
+    terminal with a dark background (light modules are drawn)."""
+    m = qr_matrix(text)
+    size = len(m) + 4
+    light = [[True] * size for _ in range(size)]  # with a 2-module quiet zone
+    for y, row in enumerate(m):
+        for x, dark in enumerate(row):
+            light[y + 2][x + 2] = not dark
+    light.append([False] * size)
+    chars = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
+    return "\n".join("".join(chars[light[y][x], light[y + 1][x]] for x in range(size))
+                     for y in range(0, size, 2))
+
+
+class _QuietServer(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass  # a dropped connection or a plain-HTTP visit to the HTTPS port: no traceback
+
+
 def local_address() -> str:
     """This computer's address on the local network, as a phone would reach it."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -323,17 +533,103 @@ def local_address() -> str:
         sock.close()
 
 
+# ------------------------------------------------------------------- HTTPS
+# Optional: phones only offer Share (and some other features) on encrypted
+# pages. The certificate is self-signed, so the phone warns once; it is kept
+# in the config folder, so the phone's exception lasts, and made again only
+# when the computer's address changes.
+
+class CertificateError(RuntimeError):
+    """No way to make a certificate on this computer."""
+
+
+def ensure_certificate(directory: str, address: str) -> Tuple[str, str]:
+    """(certificate, key) files for HTTPS at `address`, made if needed with the
+    cryptography package or the openssl command."""
+    os.makedirs(directory, exist_ok=True)
+    cert, key, stamp = (os.path.join(directory, n) for n in ("phone-cert.pem", "phone-key.pem", "phone-cert.ip"))
+    try:
+        with open(stamp) as f:
+            if f.read().strip() == address and os.path.exists(cert) and os.path.exists(key):
+                return cert, key
+    except OSError:
+        pass
+    try:
+        _certificate_with_cryptography(cert, key, address)
+    except ImportError:
+        _certificate_with_openssl(cert, key, address)
+    os.chmod(key, 0o600)
+    with open(stamp, "w") as f:
+        f.write(address)
+    return cert, key
+
+
+def _certificate_with_cryptography(cert: str, key: str, address: str):
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    private = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Vinyl-Morph")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(private.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=3650))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(address))]),
+                       critical=False)
+        .sign(private, hashes.SHA256())
+    )
+    with open(key, "wb") as f:
+        f.write(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                      serialization.NoEncryption()))
+    with open(cert, "wb") as f:
+        f.write(certificate.public_bytes(serialization.Encoding.PEM))
+
+
+def _certificate_with_openssl(cert: str, key: str, address: str):
+    import subprocess
+
+    command = ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+               "-nodes", "-days", "3650", "-subj", "/CN=Vinyl-Morph", "-addext",
+               f"subjectAltName=IP:{address}", "-keyout", key, "-out", cert]
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CertificateError("HTTPS needs the openssl command (package openssl) "
+                               "or the Python cryptography package") from exc
+
+
 class PhoneServer:
-    """The web server: the page, a PIN login and the job API."""
+    """The web server: the page, a PIN login and the job API. With `tls`
+    (certificate and key files), it serves HTTPS."""
 
     def __init__(self, service: MorphService, host: str = "0.0.0.0", port: int = DEFAULT_PORT,
-                 pin: Optional[str] = None):
+                 pin: Optional[str] = None,
+                 base_params: Callable[[], MorphParams] = MorphParams,
+                 tls: Optional[Tuple[str, str]] = None):
         self.service = service
+        self.base_params = base_params  # the computer's look settings, asked per request
         self.pin = pin or f"{secrets.randbelow(10**6):06d}"
         self.sessions = set()
         self.failures: Dict[str, Tuple[int, float]] = {}  # address -> (wrong PINs, when locked)
-        self.httpd = http.server.ThreadingHTTPServer((host, port), self._handler())
+        self.httpd = _QuietServer((host, port), self._handler())
         self.httpd.daemon_threads = True
+        self.https = tls is not None
+        if tls is not None:
+            import ssl
+
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(*tls)
+            # The handshake runs in each request's thread, so a slow client
+            # can't hold up the others.
+            self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True,
+                                                    do_handshake_on_connect=False)
         self.thread: Optional[threading.Thread] = None
 
     @property
@@ -341,7 +637,7 @@ class PhoneServer:
         return self.httpd.server_address[1]
 
     def url(self) -> str:
-        return f"http://{local_address()}:{self.port}"
+        return f"{'https' if self.https else 'http'}://{local_address()}:{self.port}"
 
     def start(self):
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="phone-web", daemon=True)
@@ -442,7 +738,7 @@ class PhoneServer:
                 if not self._session():
                     return self._json(401, {"error": "enter the PIN shown on the computer"})
                 if path == "/api/options":
-                    return self._json(200, options())
+                    return self._json(200, options(server.base_params()))
                 if path == "/api/jobs":
                     return self._json(200, server.service.recent())
                 parts = path.strip("/").split("/")
@@ -479,13 +775,14 @@ class PhoneServer:
                     if session is None:
                         return self._json(403, {"error": "That PIN is wrong."})
                     return self._json(200, {"ok": True}, {
-                        "Set-Cookie": f"vm_session={session}; Path=/; HttpOnly; SameSite=Strict"})
+                        "Set-Cookie": f"vm_session={session}; Path=/; HttpOnly; SameSite=Strict"
+                                      + ("; Secure" if server.https else "")})
                 if not self._session():
                     return self._json(401, {"error": "enter the PIN shown on the computer"})
                 if path == "/api/morph":
                     query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                     try:
-                        params, count = params_from_options(query)
+                        params, count = params_from_options(query, server.base_params())
                     except OptionError as exc:
                         return self._json(400, {"error": str(exc)})
                     body = self._body(MAX_UPLOAD)
@@ -622,6 +919,7 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
       <label for="background">Background</label>
       <select id="background"></select>
 
+      <p id="look-hint" class="hint">Gloss, seams and the other look settings come from Vinyl-Morph on the computer.</p>
       <p id="form-error" class="error" hidden></p>
       <p><button id="morph" class="primary" disabled>Morph!</button></p>
     </section>
@@ -687,6 +985,8 @@ async function start() {
     b.onclick = () => { subjectType = key; store.set("subject_type", key); markSegments(); };
     seg.appendChild(b);
   }
+  if (opts.lora) $("look-hint").textContent = "Gloss, seams and the other look settings come from " +
+    "Vinyl-Morph on the computer, with its pooltoy LoRA " + opts.lora + ".";
   markSegments(); syncTint(); loadRecent();
 }
 
@@ -830,11 +1130,20 @@ start().catch((e) => showError("login-error", e.message));
 
 
 def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
-          print_fn: Callable[[str], None] = lambda text: print(text, flush=True)) -> None:
-    """Runs phone access from the command line until Ctrl+C."""
-    server = PhoneServer(MorphService(engine), host=host, port=port)
-    print_fn(f"Phone access is on. On a phone on the same network, open\n\n    {server.url()}\n\n"
-             f"and enter the PIN {server.pin}. Press Ctrl+C to stop.")
+          print_fn: Callable[[str], None] = lambda text: print(text, flush=True),
+          base: Optional[MorphParams] = None, cert_dir: Optional[str] = None) -> None:
+    """Runs phone access from the command line until Ctrl+C. `base`: the look
+    options given on the command line (gloss, LoRA...). `cert_dir`: serve
+    HTTPS with a certificate kept there."""
+    base = base or MorphParams()
+    tls = ensure_certificate(cert_dir, local_address()) if cert_dir else None
+    server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base, tls=tls)
+    note = ("\nThe phone warns about the certificate the first time: it is this computer's own. "
+            "Choose to continue (Advanced → Proceed, or Show Details → visit this website)."
+            if tls else "")
+    print_fn(f"Phone access is on. On a phone on the same network, scan this code or open\n\n"
+             f"    {server.url()}\n\n{qr_text(server.url())}\n\n"
+             f"and enter the PIN {server.pin}. Press Ctrl+C to stop.{note}")
     try:
         server.httpd.serve_forever()
     except KeyboardInterrupt:

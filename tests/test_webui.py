@@ -99,6 +99,23 @@ def test_params_from_options_rejects_bad_values(opts):
         webui.params_from_options(opts)
 
 
+def test_params_keep_the_computers_look_but_not_its_photo():
+    from core import MorphParams
+
+    base = MorphParams(gloss=0.3, seam_prominence=0.2, shape_guide=0.9, lora_path="/loras/toy.safetensors",
+                       inflation=0.4, vinyl_strength=0.6, manual_valve=True, subject_mask=object(),
+                       subject="the computer's photo", valve_style="tube", detail_pass=True)
+    params, _ = webui.params_from_options({"finish": "metallic"}, base)
+    assert (params.gloss, params.seam_prominence, params.shape_guide) == (0.3, 0.2, 0.9)
+    assert params.lora_path == "/loras/toy.safetensors" and params.valve_style == "tube"
+    assert (params.inflation, params.vinyl_strength) == (0.4, 0.6)  # "Other" keeps the sliders
+    assert not params.manual_valve and params.subject_mask is None and params.subject == ""
+    assert params.vinyl_style == "metallic"
+    pet, _ = webui.params_from_options({"subject_type": "pet"}, base)
+    assert (pet.inflation, pet.vinyl_strength) == webui.SUBJECT_TYPES["pet"]
+    assert webui.options(base)["lora"] == "toy.safetensors" and webui.options()["lora"] is None
+
+
 def test_options_match_what_params_accept():
     opts = webui.options()
     for key, items in (("finish", opts["finishes"]), ("quality", opts["qualities"]),
@@ -331,6 +348,143 @@ def test_morph_rejects_bad_requests(server):
     assert resp.status == 404
     resp, _ = request(server, "POST", "/api/jobs/nope/cancel", b"", cookie=cookie)
     assert resp.status == 409
+
+
+def test_morphs_use_the_base_params_of_the_moment():
+    from core import MorphParams
+
+    look = {"params": MorphParams(gloss=0.2)}
+    srv = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0, pin="123456",
+                            base_params=lambda: look["params"])
+    srv.start()
+    try:
+        _, cookie = login(srv)
+        resp, body = request(srv, "POST", "/api/morph", photo_bytes(), cookie=cookie)
+        wait_for(srv.service, json.loads(body)["id"])
+        look["params"] = MorphParams(gloss=0.9, lora_path="/x/toy.safetensors")
+        resp, body = request(srv, "GET", "/api/options", cookie=cookie)
+        assert json.loads(body)["lora"] == "toy.safetensors"
+        resp, body = request(srv, "POST", "/api/morph", photo_bytes(), cookie=cookie)
+        wait_for(srv.service, json.loads(body)["id"])
+        assert [p.gloss for _, p in srv.service.engine.calls] == [0.2, 0.9]
+    finally:
+        srv.stop()
+
+
+def test_qr_matrix_structure():
+    m = webui.qr_matrix("http://192.168.50.175:8765")
+    assert len(m) == 25 and all(len(row) == 25 for row in m)  # version 2
+    finder = [True] * 7
+    for x0, y0 in ((0, 0), (18, 0), (0, 18)):  # the three finder patterns' outer rings
+        assert [m[y0][x] for x in range(x0, x0 + 7)] == finder
+        assert [m[y][x0] for y in range(y0, y0 + 7)] == finder
+        assert m[y0 + 1][x0 + 1] is False and m[y0 + 3][x0 + 3] is True
+    assert [m[6][x] for x in range(8, 17)] == [x % 2 == 0 for x in range(8, 17)]  # timing
+    assert m[25 - 8][8] is True  # the dark module
+    assert len(webui.qr_matrix("h" * 106)) == 41  # version 6
+    with pytest.raises(ValueError):
+        webui.qr_matrix("h" * 107)
+    lines = webui.qr_text("x").splitlines()
+    assert len(lines) == (21 + 4 + 1) // 2 and all(len(line) == 25 for line in lines)
+
+
+@pytest.mark.parametrize("text", ["http://192.168.50.175:8765", "http://10.0.0.5:8765", "x",
+                                  "http://example.local:8765/" + "p" * 40, "h" * 106, "héllo"])
+def test_qr_codes_decode(text):
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    m = webui.qr_matrix(text)
+    img = np.full(((len(m) + 8) * 8,) * 2, 255, np.uint8)
+    for y, row in enumerate(m):
+        for x, dark in enumerate(row):
+            if dark:
+                img[(y + 4) * 8:(y + 5) * 8, (x + 4) * 8:(x + 5) * 8] = 0
+    assert cv2.QRCodeDetector().detectAndDecode(img)[0] == text
+
+
+def _no_cryptography(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("cryptography"):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+
+@pytest.mark.parametrize("maker", ["cryptography", "openssl"])
+def test_certificate_is_made_once_per_address(tmp_path, monkeypatch, maker):
+    import shutil
+    import ssl
+
+    if maker == "cryptography":
+        pytest.importorskip("cryptography")
+    else:
+        if not shutil.which("openssl"):
+            pytest.skip("no openssl command")
+        _no_cryptography(monkeypatch)
+    cert, key = webui.ensure_certificate(str(tmp_path), "127.0.0.1")
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)  # a usable pair
+    assert oct(os.stat(key).st_mode & 0o777) == "0o600"
+    first = open(cert).read()
+    assert webui.ensure_certificate(str(tmp_path), "127.0.0.1") == (cert, key)
+    assert open(cert).read() == first  # kept, so the phone's exception lasts
+    webui.ensure_certificate(str(tmp_path), "127.0.0.2")
+    assert open(cert).read() != first  # a new address gets a new certificate
+
+
+def test_certificate_without_any_tool(tmp_path, monkeypatch):
+    import subprocess
+
+    _no_cryptography(monkeypatch)
+
+    def no_openssl(*_a, **_kw):
+        raise FileNotFoundError("openssl")
+
+    monkeypatch.setattr(subprocess, "run", no_openssl)
+    with pytest.raises(webui.CertificateError, match="openssl"):
+        webui.ensure_certificate(str(tmp_path), "127.0.0.1")
+
+
+def test_https_server(tmp_path):
+    import shutil
+    import ssl
+
+    if not shutil.which("openssl"):
+        pytest.importorskip("cryptography")
+    tls = webui.ensure_certificate(str(tmp_path), "127.0.0.1")
+    srv = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0, pin="123456",
+                            tls=tls)
+    srv.start()
+    try:
+        assert srv.url().startswith("https://")
+        # A plain-HTTP visit to the HTTPS port fails quietly...
+        try:
+            request(srv, "GET", "/")
+        except (http.client.HTTPException, OSError):
+            pass
+        # ...and encrypted ones work.
+        context = ssl.create_default_context(cafile=tls[0])
+        context.check_hostname = False  # the certificate names this computer's LAN address
+
+        def secure(method, path, body=None, headers=None):
+            conn = http.client.HTTPSConnection("127.0.0.1", srv.port, timeout=5, context=context)
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            conn.close()
+            return resp, data
+
+        resp, body = secure("GET", "/")
+        assert resp.status == 200 and b"Vinyl-Morph" in body
+        resp, _ = secure("POST", "/api/login", json.dumps({"pin": "123456"}),
+                         {"Content-Type": "application/json"})
+        assert resp.status == 200 and "; Secure" in resp.getheader("Set-Cookie")
+    finally:
+        srv.stop()
 
 
 def test_local_address_is_an_ipv4_address():

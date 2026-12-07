@@ -95,6 +95,7 @@ SEED_MAX = 2**32 - 1
 LORA_SCALE_MAX = 1.5
 BUSY_MESSAGE = "Wait for the current morph to finish, or cancel it."
 PHONE_BUSY_MESSAGE = "A photo from your phone is being morphed. Try again when it's done."
+PHONE_QR_SIZE = 220  # pixels: a phone camera reads it from about half a metre
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 THUMB_SIZE = 72
 HISTORY_MAX = 24
@@ -600,6 +601,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.device_choice = DEVICE_AUTO
         self.low_memory = False
         self.cutout = CUTOUT_AUTO       # photo cut-out: automatic, best or fast
+        self.phone_https = False        # Phone Access over HTTPS, with a self-signed certificate
         self.output_size = OUTPUT_SIZE_ORIGINAL
         self.edge_softness = 1.0
         self.check_updates = True       # once a day, ask GitHub whether a newer version is out
@@ -1339,6 +1341,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "device": self.device_choice,
             "low_memory": self.low_memory,
             "cutout": self.cutout,
+            "phone_https": self.phone_https,
             "output_size": self.output_size,
             "edge_softness": self.edge_softness,
             "check_updates": self.check_updates,
@@ -1356,6 +1359,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.low_memory = bool(prefs.get("low_memory", False))
         self.cutout = prefs.get("cutout") if prefs.get("cutout") in CUTOUT_CHOICES else CUTOUT_AUTO
         self.engine.cutout = self.cutout
+        self.phone_https = bool(prefs.get("phone_https", False))
         if prefs.get("output_size") in OUTPUT_SIZE_KEYS:
             self.output_size = prefs["output_size"]
         try:
@@ -3010,13 +3014,39 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.engine, can_start=lambda: not (self.mask_loading or self.device_probing),
             on_change=changed, engine_lock=self.engine_lock)
         try:
-            self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT)
+            tls = webui.ensure_certificate(CONFIG_DIR, webui.local_address()) if self.phone_https else None
+            self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT,
+                                                  base_params=self._phone_base_params, tls=tls)
+        except webui.CertificateError as exc:
+            service.stop()
+            return f"{exc}. Turn off Encrypt the connection, or install it."
         except OSError as exc:
             service.stop()
             return (f"Port {webui.DEFAULT_PORT} is in use by another program "
                     f"({exc.strerror or exc}). Close it, or use vinyl-morph --cli --serve --port N.")
         self.phone_server.start()
         return None
+
+    def _phone_base_params(self) -> MorphParams:
+        """The window's look settings for a phone's morph (gloss, seams, LoRA...).
+        Called from the web server's threads: the widgets are read on the main
+        thread."""
+        box: Dict[str, MorphParams] = {}
+        done = threading.Event()
+
+        def grab():
+            try:
+                box["params"] = dataclasses.replace(self._collect_params(seed=-1), subject_mask=None)
+            finally:
+                done.set()
+            return False
+
+        if threading.current_thread() is threading.main_thread():
+            grab()
+        else:
+            GLib.idle_add(grab)
+            done.wait(5)
+        return box.get("params") or MorphParams()
 
     def _stop_phone_access(self):
         if self.phone_server is not None:
@@ -3038,6 +3068,29 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._sync_phone_rows()
         return False
 
+    def _draw_phone_qr(self, _area, cr, width: int, height: int):
+        """Black modules on white with a 4-module quiet zone, whatever the theme:
+        phone cameras read dark-on-light codes."""
+        if self.phone_server is None:
+            return
+        try:
+            matrix = webui.qr_matrix(self.phone_server.url())
+        except ValueError:
+            return
+        modules = len(matrix) + 8
+        scale = max(1, min(width, height) // modules)
+        side = scale * modules
+        x0, y0 = (width - side) // 2, (height - side) // 2
+        cr.set_source_rgb(1, 1, 1)
+        cr.rectangle(x0, y0, side, side)
+        cr.fill()
+        cr.set_source_rgb(0, 0, 0)
+        for y, row in enumerate(matrix):
+            for x, dark in enumerate(row):
+                if dark:
+                    cr.rectangle(x0 + (x + 4) * scale, y0 + (y + 4) * scale, scale, scale)
+        cr.fill()
+
     def _sync_phone_rows(self):
         if self._phone_rows is None:
             return
@@ -3047,6 +3100,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             switch.set_active(on)
         for row in (address_row, pin_row):
             row.set_visible(on)
+        self._phone_qr_group.set_visible(on)
+        self._phone_qr.queue_draw()
         state_row.set_visible(on or bool(self._phone_problem))
         if not on and self._phone_problem:
             state_row.set_subtitle(self._phone_problem)
@@ -3081,10 +3136,43 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         pin_row = Adw.ActionRow(title="PIN")
         pin_row.set_subtitle_selectable(True)
         state_row = Adw.ActionRow(title="Status")
-        for row in (switch_row, address_row, pin_row, state_row):
+        https_row, https_switch = make_switch_row(
+            "Encrypt the connection (HTTPS)",
+            "Lets the phone share results. Its browser warns about this computer's own "
+            "certificate the first time: choose to continue.",
+            self.phone_https)
+        for row in (switch_row, address_row, pin_row, state_row, https_row):
             group.add(row)
         page.add(group)
         self._phone_rows = (switch, address_row, pin_row, state_row)
+        self._phone_https_switch = https_switch
+
+        def https_toggled(*_args):
+            if https_switch.get_active() == self.phone_https:
+                return
+            self.phone_https = https_switch.get_active()
+            self._save_settings()
+            if self.phone_server is not None:  # restart with the new scheme (and a new PIN)
+                self._stop_phone_access()
+                self.phone_morphing = False
+                self._phone_problem = self._start_phone_access()
+                if self._phone_problem:
+                    self.status_label.set_label(self._phone_problem)
+                self._sync_work_state()
+            self._sync_phone_rows()
+
+        https_switch.connect("notify::active", https_toggled)
+
+        # The address as a QR code: the phone's camera opens the page.
+        qr_group = Adw.PreferencesGroup(description="Or scan this with the phone's camera:")
+        self._phone_qr = Gtk.DrawingArea(content_width=PHONE_QR_SIZE, content_height=PHONE_QR_SIZE,
+                                         halign=Gtk.Align.CENTER)
+        self._phone_qr.set_draw_func(self._draw_phone_qr)
+        self._phone_qr.update_property([Gtk.AccessibleProperty.LABEL],
+                                       ["QR code of the phone access address"])
+        qr_group.add(self._phone_qr)
+        page.add(qr_group)
+        self._phone_qr_group = qr_group
 
         def toggled(*_args):
             want = switch.get_active()

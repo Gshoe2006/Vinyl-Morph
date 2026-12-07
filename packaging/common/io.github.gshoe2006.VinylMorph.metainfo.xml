@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.5.1" date="2026-12-07">
+      <description>
+        <p>Phone Access shows a QR code, uses the computer's look settings and can encrypt the connection; the automatic pick passes over animals whose colours changed.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-05">
       <description>
         <p>Phone Access: send a photo from your phone's browser over your Wi-Fi and get the toy back, with this computer doing the morphing.</p>

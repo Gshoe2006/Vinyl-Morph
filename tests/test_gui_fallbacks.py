@@ -232,6 +232,16 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         assert address_row.get_visible() and address_row.get_subtitle().startswith("http://")
         assert pin_row.get_subtitle() == win.phone_server.pin
         assert win.phone_server.service.engine is win.engine
+        # The QR code shows the address.
+        assert win._phone_qr_group.get_visible()
+        import cairo
+        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, vm.PHONE_QR_SIZE, vm.PHONE_QR_SIZE)
+        win._draw_phone_qr(None, cairo.Context(surface), vm.PHONE_QR_SIZE, vm.PHONE_QR_SIZE)
+        cv2 = pytest.importorskip("cv2")
+        import numpy as np
+        pixels = np.frombuffer(surface.get_data(), np.uint8).reshape(
+            vm.PHONE_QR_SIZE, surface.get_stride() // 4, 4)[:, :vm.PHONE_QR_SIZE, 0].copy()
+        assert cv2.QRCodeDetector().detectAndDecode(pixels)[0] == win.phone_server.url()
         # Phone morphs take the window's look settings.
         win.gloss_scale.set_value(0.25)
         assert win.phone_server.base_params().gloss == 0.25
@@ -251,5 +261,6 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         win.engine_lock.release()
         switch.set_active(False)
         assert win.phone_server is None and not address_row.get_visible()
+        assert not win._phone_qr_group.get_visible()
 
     run_in_app(monkeypatch, tmp_path, check)

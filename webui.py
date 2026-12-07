@@ -317,6 +317,205 @@ class MorphService:
         job.state, job.message = DONE, "Done."
 
 
+# ----------------------------------------------------------------- QR code
+# A QR code of the address, so a phone's camera opens the page without typing.
+# Byte mode, error correction level M, versions 1-6 (up to 106 bytes): enough
+# for any address. No version information is needed below version 7.
+
+# version -> (EC codewords per block, data codewords of each block)
+_QR_BLOCKS = {1: (10, [16]), 2: (16, [28]), 3: (26, [44]), 4: (18, [32, 32]),
+              5: (24, [43, 43]), 6: (16, [27, 27, 27, 27])}
+_QR_ALIGN = {1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34]}
+_GF_EXP = [0] * 512
+_GF_LOG = [0] * 256
+_x = 1
+for _i in range(255):
+    _GF_EXP[_i] = _x
+    _GF_LOG[_x] = _i
+    _x <<= 1
+    if _x & 0x100:
+        _x ^= 0x11D
+for _i in range(255, 512):
+    _GF_EXP[_i] = _GF_EXP[_i - 255]
+
+
+def _rs_remainder(data: List[int], n: int) -> List[int]:
+    """Reed-Solomon error correction codewords: data(x) * x^n mod g(x)."""
+    gen = [1]
+    for i in range(n):  # g(x) = (x - a^0)(x - a^1)...(x - a^(n-1))
+        nxt = [0] * (len(gen) + 1)
+        for j, c in enumerate(gen):
+            nxt[j] ^= c
+            if c:
+                nxt[j + 1] ^= _GF_EXP[_GF_LOG[c] + i]
+        gen = nxt
+    rem = list(data) + [0] * n
+    for i in range(len(data)):
+        coef = rem[i]
+        if coef:
+            for j in range(1, len(gen)):
+                if gen[j]:
+                    rem[i + j] ^= _GF_EXP[_GF_LOG[gen[j]] + _GF_LOG[coef]]
+    return rem[len(data):]
+
+
+def qr_matrix(text: str) -> List[List[bool]]:
+    """The QR code for `text` as rows of dark (True) and light modules, without
+    the quiet zone. Raises ValueError if it is longer than 106 bytes."""
+    data = text.encode("utf-8")
+    version = next((v for v, (_, blocks) in _QR_BLOCKS.items() if len(data) + 2 <= sum(blocks)), None)
+    if version is None:
+        raise ValueError("too long for a QR code here")
+    ec_len, blocks = _QR_BLOCKS[version]
+    capacity = sum(blocks)
+
+    # Data bits: byte mode, length, the bytes, terminator, padding.
+    bits = [0, 1, 0, 0] + [(len(data) >> i) & 1 for i in range(7, -1, -1)]
+    for byte in data:
+        bits += [(byte >> i) & 1 for i in range(7, -1, -1)]
+    bits += [0] * min(4, capacity * 8 - len(bits))
+    bits += [0] * (-len(bits) % 8)
+    codewords = [int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8)]
+    pad = [0xEC, 0x11]
+    while len(codewords) < capacity:
+        codewords.append(pad[(len(codewords) - len(bits) // 8) % 2])
+
+    # Split into blocks, add error correction, interleave.
+    split, start = [], 0
+    for size in blocks:
+        split.append(codewords[start:start + size])
+        start += size
+    ecs = [_rs_remainder(b, ec_len) for b in split]
+    final = [b[i] for i in range(max(blocks)) for b in split if i < len(b)]
+    final += [e[i] for i in range(ec_len) for e in ecs]
+
+    size = version * 4 + 17
+    grid = [[False] * size for _ in range(size)]
+    fixed = [[False] * size for _ in range(size)]  # function modules: not data, not masked
+
+    def put(x, y, dark):
+        grid[y][x] = dark
+        fixed[y][x] = True
+
+    for cx, cy in ((3, 3), (size - 4, 3), (3, size - 4)):  # finder patterns and separators
+        for dy in range(-4, 5):
+            for dx in range(-4, 5):
+                x, y = cx + dx, cy + dy
+                if 0 <= x < size and 0 <= y < size:
+                    ring = max(abs(dx), abs(dy))
+                    put(x, y, ring not in (2, 4))
+    for i in range(size):  # timing patterns
+        if not fixed[6][i]:
+            put(i, 6, i % 2 == 0)
+        if not fixed[i][6]:
+            put(6, i, i % 2 == 0)
+    centers = _QR_ALIGN[version]
+    for cy in centers:
+        for cx in centers:
+            if fixed[cy][cx]:
+                continue  # overlaps a finder pattern
+            for dy in range(-2, 3):
+                for dx in range(-2, 3):
+                    put(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+    for i in range(9):  # reserve the format areas (written below)
+        for x, y in ((8, i), (i, 8)):
+            if not fixed[y][x]:
+                put(x, y, False)
+    for i in range(8):
+        put(size - 1 - i, 8, False)
+        put(8, size - 1 - i, False)
+    put(8, size - 8, True)  # the dark module
+
+    # Data, in two-column zigzags from the bottom right, skipping the timing column.
+    data_bits = [(cw >> (7 - i)) & 1 for cw in final for i in range(8)]
+    k = 0
+    right = size - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(size):
+            for j in range(2):
+                x = right - j
+                upward = ((right + 1) & 2) == 0
+                y = size - 1 - vert if upward else vert
+                if not fixed[y][x] and k < len(data_bits):
+                    grid[y][x] = data_bits[k] == 1
+                    k += 1
+        right -= 2
+
+    masks = [lambda x, y: (x + y) % 2 == 0, lambda x, y: y % 2 == 0, lambda x, y: x % 3 == 0,
+             lambda x, y: (x + y) % 3 == 0, lambda x, y: (x // 3 + y // 2) % 2 == 0,
+             lambda x, y: x * y % 2 + x * y % 3 == 0, lambda x, y: (x * y % 2 + x * y % 3) % 2 == 0,
+             lambda x, y: ((x + y) % 2 + x * y % 3) % 2 == 0]
+
+    def with_mask(m):
+        out = [row[:] for row in grid]
+        for y in range(size):
+            for x in range(size):
+                if not fixed[y][x] and masks[m](x, y):
+                    out[y][x] = not out[y][x]
+        fmt = (0 << 3) | m  # level M is 00
+        rem = fmt
+        for _ in range(10):
+            rem = (rem << 1) ^ ((rem >> 9) * 0x537)
+        fbits = ((fmt << 10) | rem) ^ 0x5412
+        bit = [(fbits >> i) & 1 == 1 for i in range(15)]
+        for i in range(6):
+            out[i][8] = bit[i]
+        out[7][8], out[8][8], out[8][7] = bit[6], bit[7], bit[8]
+        for i in range(9, 15):
+            out[8][14 - i] = bit[i]
+        for i in range(8):
+            out[8][size - 1 - i] = bit[i]
+        for i in range(8, 15):
+            out[size - 15 + i][8] = bit[i]
+        return out
+
+    def penalty(m):
+        score = 0
+        lines = m + [list(col) for col in zip(*m)]
+        for line in lines:  # runs of 5 or more of one colour
+            run = 1
+            for a, b in zip(line, line[1:]):
+                run = run + 1 if a == b else 1
+                if run == 5:
+                    score += 3
+                elif run > 5:
+                    score += 1
+        for y in range(size - 1):  # 2x2 blocks of one colour
+            for x in range(size - 1):
+                if m[y][x] == m[y][x + 1] == m[y + 1][x] == m[y + 1][x + 1]:
+                    score += 3
+        finder = [True, False, True, True, True, False, True]
+        for line in lines:  # finder-like patterns
+            for i in range(size - 6):
+                if line[i:i + 7] == finder:
+                    before = line[max(0, i - 4):i]
+                    after = line[i + 7:i + 11]
+                    if (len(before) == 4 and not any(before)) or (len(after) == 4 and not any(after)):
+                        score += 40
+        dark = sum(map(sum, m))
+        score += abs(dark * 20 - size * size * 10) // (size * size) * 10
+        return score
+
+    return min((with_mask(m) for m in range(8)), key=penalty)
+
+
+def qr_text(text: str) -> str:
+    """The QR code drawn with block characters, two rows per line, for a
+    terminal with a dark background (light modules are drawn)."""
+    m = qr_matrix(text)
+    size = len(m) + 4
+    light = [[True] * size for _ in range(size)]  # with a 2-module quiet zone
+    for y, row in enumerate(m):
+        for x, dark in enumerate(row):
+            light[y + 2][x + 2] = not dark
+    light.append([False] * size)
+    chars = {(True, True): "█", (True, False): "▀", (False, True): "▄", (False, False): " "}
+    return "\n".join("".join(chars[light[y][x], light[y + 1][x]] for x in range(size))
+                     for y in range(0, size, 2))
+
+
 def local_address() -> str:
     """This computer's address on the local network, as a phone would reach it."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -847,7 +1046,8 @@ def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
     options given on the command line (gloss, LoRA...)."""
     base = base or MorphParams()
     server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base)
-    print_fn(f"Phone access is on. On a phone on the same network, open\n\n    {server.url()}\n\n"
+    print_fn(f"Phone access is on. On a phone on the same network, scan this code or open\n\n"
+             f"    {server.url()}\n\n{qr_text(server.url())}\n\n"
              f"and enter the PIN {server.pin}. Press Ctrl+C to stop.")
     try:
         server.httpd.serve_forever()

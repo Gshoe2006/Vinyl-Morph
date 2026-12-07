@@ -371,6 +371,37 @@ def test_morphs_use_the_base_params_of_the_moment():
         srv.stop()
 
 
+def test_qr_matrix_structure():
+    m = webui.qr_matrix("http://192.168.50.175:8765")
+    assert len(m) == 25 and all(len(row) == 25 for row in m)  # version 2
+    finder = [True] * 7
+    for x0, y0 in ((0, 0), (18, 0), (0, 18)):  # the three finder patterns' outer rings
+        assert [m[y0][x] for x in range(x0, x0 + 7)] == finder
+        assert [m[y][x0] for y in range(y0, y0 + 7)] == finder
+        assert m[y0 + 1][x0 + 1] is False and m[y0 + 3][x0 + 3] is True
+    assert [m[6][x] for x in range(8, 17)] == [x % 2 == 0 for x in range(8, 17)]  # timing
+    assert m[25 - 8][8] is True  # the dark module
+    assert len(webui.qr_matrix("h" * 106)) == 41  # version 6
+    with pytest.raises(ValueError):
+        webui.qr_matrix("h" * 107)
+    lines = webui.qr_text("x").splitlines()
+    assert len(lines) == (21 + 4 + 1) // 2 and all(len(line) == 25 for line in lines)
+
+
+@pytest.mark.parametrize("text", ["http://192.168.50.175:8765", "http://10.0.0.5:8765", "x",
+                                  "http://example.local:8765/" + "p" * 40, "h" * 106, "héllo"])
+def test_qr_codes_decode(text):
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    m = webui.qr_matrix(text)
+    img = np.full(((len(m) + 8) * 8,) * 2, 255, np.uint8)
+    for y, row in enumerate(m):
+        for x, dark in enumerate(row):
+            if dark:
+                img[(y + 4) * 8:(y + 5) * 8, (x + 4) * 8:(x + 5) * 8] = 0
+    assert cv2.QRCodeDetector().detectAndDecode(img)[0] == text
+
+
 def test_local_address_is_an_ipv4_address():
     parts = webui.local_address().split(".")
     assert len(parts) == 4 and all(p.isdigit() for p in parts)

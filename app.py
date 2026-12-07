@@ -95,6 +95,7 @@ SEED_MAX = 2**32 - 1
 LORA_SCALE_MAX = 1.5
 BUSY_MESSAGE = "Wait for the current morph to finish, or cancel it."
 PHONE_BUSY_MESSAGE = "A photo from your phone is being morphed. Try again when it's done."
+PHONE_QR_SIZE = 220  # pixels: a phone camera reads it from about half a metre
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 THUMB_SIZE = 72
 HISTORY_MAX = 24
@@ -3060,6 +3061,29 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._sync_phone_rows()
         return False
 
+    def _draw_phone_qr(self, _area, cr, width: int, height: int):
+        """Black modules on white with a 4-module quiet zone, whatever the theme:
+        phone cameras read dark-on-light codes."""
+        if self.phone_server is None:
+            return
+        try:
+            matrix = webui.qr_matrix(self.phone_server.url())
+        except ValueError:
+            return
+        modules = len(matrix) + 8
+        scale = max(1, min(width, height) // modules)
+        side = scale * modules
+        x0, y0 = (width - side) // 2, (height - side) // 2
+        cr.set_source_rgb(1, 1, 1)
+        cr.rectangle(x0, y0, side, side)
+        cr.fill()
+        cr.set_source_rgb(0, 0, 0)
+        for y, row in enumerate(matrix):
+            for x, dark in enumerate(row):
+                if dark:
+                    cr.rectangle(x0 + (x + 4) * scale, y0 + (y + 4) * scale, scale, scale)
+        cr.fill()
+
     def _sync_phone_rows(self):
         if self._phone_rows is None:
             return
@@ -3069,6 +3093,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             switch.set_active(on)
         for row in (address_row, pin_row):
             row.set_visible(on)
+        self._phone_qr_group.set_visible(on)
+        self._phone_qr.queue_draw()
         state_row.set_visible(on or bool(self._phone_problem))
         if not on and self._phone_problem:
             state_row.set_subtitle(self._phone_problem)
@@ -3107,6 +3133,17 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             group.add(row)
         page.add(group)
         self._phone_rows = (switch, address_row, pin_row, state_row)
+
+        # The address as a QR code: the phone's camera opens the page.
+        qr_group = Adw.PreferencesGroup(description="Or scan this with the phone's camera:")
+        self._phone_qr = Gtk.DrawingArea(content_width=PHONE_QR_SIZE, content_height=PHONE_QR_SIZE,
+                                         halign=Gtk.Align.CENTER)
+        self._phone_qr.set_draw_func(self._draw_phone_qr)
+        self._phone_qr.update_property([Gtk.AccessibleProperty.LABEL],
+                                       ["QR code of the phone access address"])
+        qr_group.add(self._phone_qr)
+        page.add(qr_group)
+        self._phone_qr_group = qr_group
 
         def toggled(*_args):
             want = switch.get_active()

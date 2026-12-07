@@ -108,6 +108,16 @@ FUR_EDGE_SIGMA = 3.0
 NEW_COLOUR_MARGIN = 0.2    # chroma (0-1) above the photo's own for that hue
 NEW_COLOUR_FREE = 0.003    # this much of the toy is ignored (glints, the valve)
 NEW_COLOUR_WEIGHT = 4.0    # score lost per whole toy of new colour
+# Colours that changed hue from the photo at the same spot. A corgi rendered
+# yellow with red patches changed hue on 4.9% of its body; six faithful seeds
+# of it 0-0.5%, three of a macaw 0.2-1.9% (one with greener wing patches) and
+# three of a tabby 0.4-0.7%. Picking had scored the yellow corgi highest.
+HUE_CHANGE_CELL = 4        # compared on 4x4-pixel cells: the toy is puffier than the photo
+HUE_CHANGE_CHROMA = 0.15   # only where both are coloured (0-1)
+HUE_CHANGE_DEGREES = 20    # a turn of more than this is a change
+HUE_CHANGE_REACH = 4       # cells around each spot whose photo hue also counts (a macaw's band edges move)
+HUE_CHANGE_FREE = 0.025    # this much of the subject is ignored
+HUE_CHANGE_WEIGHT = 4.0    # score lost per whole subject changed
 
 
 @dataclass
@@ -437,6 +447,10 @@ class InflatoEngine:
             new = self.new_colour_fractions(images, source, subject_mask)
             scores = [s - NEW_COLOUR_WEIGHT * max(0.0, f - NEW_COLOUR_FREE)
                       for s, f in zip(scores, new)]
+            if not keep_hair:  # tuned on animals; people have the skin tone check
+                turned = self.hue_change_fractions(images, source, subject_mask)
+                scores = [s - HUE_CHANGE_WEIGHT * max(0.0, f - HUE_CHANGE_FREE)
+                          for s, f in zip(scores, turned)]
         return scores
 
     def skin_tone_changes(self, images: List[Image.Image], source: Image.Image) -> List[float]:
@@ -495,6 +509,51 @@ class InflatoEngine:
             b, c = self._hue_chroma(im)
             new = toy & (c > ceiling[b] + NEW_COLOUR_MARGIN) & (c > 0.3)
             fractions.append(float(new.sum()) / max(1, int(toy.sum())))
+        return fractions
+
+    def hue_change_fractions(
+        self, images: List[Image.Image], source: Image.Image,
+        subject_mask: Optional[Image.Image] = None,
+    ) -> List[float]:
+        """For each result, the share of the subject whose colour changed hue
+        from the photo at the same spot (the toy keeps the photo's layout).
+        new_colour_fractions misses a corgi turned yellow with dull red patches:
+        no colour there is more vivid than its orange fur, only different. Both
+        images are compared coarsely, as the toy is puffier than the photo, and
+        only where both are coloured: white fur turning cream isn't a change."""
+        size = (max(1, images[0].width // HUE_CHANGE_CELL), max(1, images[0].height // HUE_CHANGE_CELL))
+        full = source.convert("RGB").resize(images[0].size, Image.Resampling.LANCZOS)
+        if subject_mask is not None:
+            mask = subject_mask.convert("L").resize(size, Image.Resampling.BILINEAR)
+        else:
+            mask = self.photo_subject_mask(full).resize(size, Image.Resampling.BILINEAR)
+        inside = np.asarray(mask) > 200  # well inside the subject: its edges move when puffed
+        if not inside.any():
+            return [0.0] * len(images)
+
+        def hue_chroma(im: Image.Image) -> Tuple[np.ndarray, np.ndarray]:
+            rgb = np.asarray(im.convert("RGB").resize(size, Image.Resampling.BOX), dtype=np.float32) / 255
+            hue = np.asarray(im.convert("RGB").resize(size, Image.Resampling.BOX).convert("HSV"))[..., 0]
+            return hue.astype(np.float32) * (360.0 / 256), rgb.max(axis=2) - rgb.min(axis=2)
+
+        photo_hue, photo_chroma = hue_chroma(full)
+        coloured = photo_chroma > HUE_CHANGE_CHROMA
+        # A colour counts as changed only if no coloured photo cell nearby had
+        # that hue: puffing moves the edges between a macaw's colour bands.
+        r = HUE_CHANGE_REACH
+        h, w = photo_hue.shape
+        pad_hue = np.pad(np.where(coloured, photo_hue, np.nan), r, constant_values=np.nan)
+        fractions = []
+        for im in images:
+            hue, chroma = hue_chroma(im)
+            nearest = np.full((h, w), 180.0, dtype=np.float32)
+            for dy in range(2 * r + 1):
+                for dx in range(2 * r + 1):
+                    near = pad_hue[dy:dy + h, dx:dx + w]
+                    turn = np.abs((hue - near + 180) % 360 - 180)
+                    nearest = np.fmin(nearest, np.where(np.isnan(turn), 180.0, turn))
+            changed = inside & coloured & (chroma > HUE_CHANGE_CHROMA) & (nearest > HUE_CHANGE_DEGREES)
+            fractions.append(float(changed.sum()) / float(inside.sum()))
         return fractions
 
     def _use_adapters(self, turbo: bool, lora_scale: float):

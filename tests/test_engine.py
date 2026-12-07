@@ -432,6 +432,34 @@ def test_picking_marks_down_a_new_vivid_colour(monkeypatch):
     assert engine.toy_scores([plain, patched], source=photo) == [0.0, 0.0]
 
 
+def test_picking_marks_down_a_changed_hue(monkeypatch):
+    # The corgi turned yellow: no colour more vivid than its orange fur, only different.
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    photo = Image.new("RGB", (128, 128), (200, 110, 50))   # an orange dog, all subject
+    photo.paste((240, 240, 235), (0, 64, 128, 128))        # with a white chest
+    same = Image.new("RGB", (128, 128), (215, 120, 55))    # glossier, same orange
+    same.paste((250, 245, 230), (0, 64, 128, 128))         # the white chest goes cream: no change
+    yellow = Image.new("RGB", (128, 128), (205, 175, 40))  # a yellow toy
+    yellow.paste((250, 245, 230), (0, 64, 128, 128))
+    turned = engine.hue_change_fractions([same, yellow], photo)
+    assert turned[0] == 0.0 and turned[1] == pytest.approx(0.5, abs=0.05)
+    engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))
+    scores = engine.toy_scores([same, yellow], source=photo, check_colours=True)
+    assert scores[0] > scores[1]
+    # Edges that moved a little as the toy puffed up don't count.
+    shifted = Image.new("RGB", (128, 128), (215, 120, 55))
+    shifted.paste((250, 245, 230), (0, 56, 128, 128))
+    blue = Image.new("RGB", (128, 128), (30, 90, 200))     # a macaw: blue above, orange below
+    blue.paste((230, 140, 30), (0, 64, 128, 128))
+    moved = Image.new("RGB", (128, 128), (35, 95, 210))
+    moved.paste((235, 140, 35), (0, 72, 128, 128))
+    assert engine.hue_change_fractions([moved], blue) == [0.0]
+    # People are left to the skin tone check.
+    engine.new_colour_fractions = lambda images, *_a: [0.0] * len(images)
+    assert engine.toy_scores([same, yellow], source=photo, check_colours=True, keep_hair=True)[1] == \
+        pytest.approx(engine.toy_scores([same, same], source=photo, check_colours=True, keep_hair=True)[1])
+
+
 def test_only_the_natural_finish_without_a_lora_checks_colours():
     import core
     P = backend.MorphParams

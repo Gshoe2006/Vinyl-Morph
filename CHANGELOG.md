@@ -13,6 +13,9 @@
 - Phone morphs use the window's look settings: gloss, seams, Shape Guide, the valve design,
   Detail pass and the pooltoy LoRA (and Puffiness and Vinyl Strength with subject type Other).
   With `--serve`, the look options given on the command line.
+- For animals, the automatic pick passes over results whose colours changed hue from the
+  photo: a corgi came out yellow with dull red patches on one seed, and the pick had scored it
+  highest of seven, as none of its colours were more vivid than its orange fur.
 
 ## [0.5.0] - 2026-12-05
 

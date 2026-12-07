@@ -99,6 +99,23 @@ def test_params_from_options_rejects_bad_values(opts):
         webui.params_from_options(opts)
 
 
+def test_params_keep_the_computers_look_but_not_its_photo():
+    from core import MorphParams
+
+    base = MorphParams(gloss=0.3, seam_prominence=0.2, shape_guide=0.9, lora_path="/loras/toy.safetensors",
+                       inflation=0.4, vinyl_strength=0.6, manual_valve=True, subject_mask=object(),
+                       subject="the computer's photo", valve_style="tube", detail_pass=True)
+    params, _ = webui.params_from_options({"finish": "metallic"}, base)
+    assert (params.gloss, params.seam_prominence, params.shape_guide) == (0.3, 0.2, 0.9)
+    assert params.lora_path == "/loras/toy.safetensors" and params.valve_style == "tube"
+    assert (params.inflation, params.vinyl_strength) == (0.4, 0.6)  # "Other" keeps the sliders
+    assert not params.manual_valve and params.subject_mask is None and params.subject == ""
+    assert params.vinyl_style == "metallic"
+    pet, _ = webui.params_from_options({"subject_type": "pet"}, base)
+    assert (pet.inflation, pet.vinyl_strength) == webui.SUBJECT_TYPES["pet"]
+    assert webui.options(base)["lora"] == "toy.safetensors" and webui.options()["lora"] is None
+
+
 def test_options_match_what_params_accept():
     opts = webui.options()
     for key, items in (("finish", opts["finishes"]), ("quality", opts["qualities"]),
@@ -331,6 +348,27 @@ def test_morph_rejects_bad_requests(server):
     assert resp.status == 404
     resp, _ = request(server, "POST", "/api/jobs/nope/cancel", b"", cookie=cookie)
     assert resp.status == 409
+
+
+def test_morphs_use_the_base_params_of_the_moment():
+    from core import MorphParams
+
+    look = {"params": MorphParams(gloss=0.2)}
+    srv = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0, pin="123456",
+                            base_params=lambda: look["params"])
+    srv.start()
+    try:
+        _, cookie = login(srv)
+        resp, body = request(srv, "POST", "/api/morph", photo_bytes(), cookie=cookie)
+        wait_for(srv.service, json.loads(body)["id"])
+        look["params"] = MorphParams(gloss=0.9, lora_path="/x/toy.safetensors")
+        resp, body = request(srv, "GET", "/api/options", cookie=cookie)
+        assert json.loads(body)["lora"] == "toy.safetensors"
+        resp, body = request(srv, "POST", "/api/morph", photo_bytes(), cookie=cookie)
+        wait_for(srv.service, json.loads(body)["id"])
+        assert [p.gloss for _, p in srv.service.engine.calls] == [0.2, 0.9]
+    finally:
+        srv.stop()
 
 
 def test_local_address_is_an_ipv4_address():

@@ -3010,13 +3010,35 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.engine, can_start=lambda: not (self.mask_loading or self.device_probing),
             on_change=changed, engine_lock=self.engine_lock)
         try:
-            self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT)
+            self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT,
+                                                  base_params=self._phone_base_params)
         except OSError as exc:
             service.stop()
             return (f"Port {webui.DEFAULT_PORT} is in use by another program "
                     f"({exc.strerror or exc}). Close it, or use vinyl-morph --cli --serve --port N.")
         self.phone_server.start()
         return None
+
+    def _phone_base_params(self) -> MorphParams:
+        """The window's look settings for a phone's morph (gloss, seams, LoRA...).
+        Called from the web server's threads: the widgets are read on the main
+        thread."""
+        box: Dict[str, MorphParams] = {}
+        done = threading.Event()
+
+        def grab():
+            try:
+                box["params"] = dataclasses.replace(self._collect_params(seed=-1), subject_mask=None)
+            finally:
+                done.set()
+            return False
+
+        if threading.current_thread() is threading.main_thread():
+            grab()
+        else:
+            GLib.idle_add(grab)
+            done.wait(5)
+        return box.get("params") or MorphParams()
 
     def _stop_phone_access(self):
         if self.phone_server is not None:

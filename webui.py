@@ -68,9 +68,12 @@ class OptionError(ValueError):
     """A morph request with a value the page never sends."""
 
 
-def options() -> dict:
-    """The choices the page offers, with labels."""
+def options(base: Optional[MorphParams] = None) -> dict:
+    """The choices the page offers, with labels, and what the computer's own
+    settings (`base`) add: the pooltoy LoRA's name, if one is loaded."""
+    lora = os.path.basename(base.lora_path) if base is not None and base.lora_path else None
     return {
+        "lora": lora,
         "subject_types": [["custom", "Other"]] + [[k, SUBJECT_TYPE_LABELS[k]] for k in SUBJECT_TYPES],
         "finishes": [list(f) for f in FINISHES],
         "tinted_finishes": list(TINTED_FINISHES),
@@ -81,11 +84,14 @@ def options() -> dict:
 
 
 def params_from_options(opts: Dict[str, str], base: Optional[MorphParams] = None) -> Tuple[MorphParams, int]:
-    """MorphParams and a variation count from the page's request. Raises
-    OptionError for anything the page wouldn't send."""
+    """MorphParams and a variation count from the page's request, on top of
+    `base`: the computer's own look settings (gloss, seams, shape guide,
+    valve design, LoRA, Puffiness and Vinyl Strength for "Other"). What
+    belongs to the computer's photo (painted mask, valves placed by hand) is
+    dropped. Raises OptionError for anything the page wouldn't send."""
     params = base or MorphParams()
     changes = {"output_size": OUTPUT_SIZE_GENERATION, "manual_valve": False, "subject_mask": None,
-               "lora_path": None, "preview": False}
+               "preview": False}
 
     def pick(key, allowed, default):
         value = opts.get(key, default)
@@ -327,8 +333,10 @@ class PhoneServer:
     """The web server: the page, a PIN login and the job API."""
 
     def __init__(self, service: MorphService, host: str = "0.0.0.0", port: int = DEFAULT_PORT,
-                 pin: Optional[str] = None):
+                 pin: Optional[str] = None,
+                 base_params: Callable[[], MorphParams] = MorphParams):
         self.service = service
+        self.base_params = base_params  # the computer's look settings, asked per request
         self.pin = pin or f"{secrets.randbelow(10**6):06d}"
         self.sessions = set()
         self.failures: Dict[str, Tuple[int, float]] = {}  # address -> (wrong PINs, when locked)
@@ -442,7 +450,7 @@ class PhoneServer:
                 if not self._session():
                     return self._json(401, {"error": "enter the PIN shown on the computer"})
                 if path == "/api/options":
-                    return self._json(200, options())
+                    return self._json(200, options(server.base_params()))
                 if path == "/api/jobs":
                     return self._json(200, server.service.recent())
                 parts = path.strip("/").split("/")
@@ -485,7 +493,7 @@ class PhoneServer:
                 if path == "/api/morph":
                     query = {k: v[-1] for k, v in parse_qs(url.query).items()}
                     try:
-                        params, count = params_from_options(query)
+                        params, count = params_from_options(query, server.base_params())
                     except OptionError as exc:
                         return self._json(400, {"error": str(exc)})
                     body = self._body(MAX_UPLOAD)
@@ -622,6 +630,7 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
       <label for="background">Background</label>
       <select id="background"></select>
 
+      <p id="look-hint" class="hint">Gloss, seams and the other look settings come from Vinyl-Morph on the computer.</p>
       <p id="form-error" class="error" hidden></p>
       <p><button id="morph" class="primary" disabled>Morph!</button></p>
     </section>
@@ -687,6 +696,8 @@ async function start() {
     b.onclick = () => { subjectType = key; store.set("subject_type", key); markSegments(); };
     seg.appendChild(b);
   }
+  if (opts.lora) $("look-hint").textContent = "Gloss, seams and the other look settings come from " +
+    "Vinyl-Morph on the computer, with its pooltoy LoRA " + opts.lora + ".";
   markSegments(); syncTint(); loadRecent();
 }
 
@@ -830,9 +841,12 @@ start().catch((e) => showError("login-error", e.message));
 
 
 def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
-          print_fn: Callable[[str], None] = lambda text: print(text, flush=True)) -> None:
-    """Runs phone access from the command line until Ctrl+C."""
-    server = PhoneServer(MorphService(engine), host=host, port=port)
+          print_fn: Callable[[str], None] = lambda text: print(text, flush=True),
+          base: Optional[MorphParams] = None) -> None:
+    """Runs phone access from the command line until Ctrl+C. `base`: the look
+    options given on the command line (gloss, LoRA...)."""
+    base = base or MorphParams()
+    server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base)
     print_fn(f"Phone access is on. On a phone on the same network, open\n\n    {server.url()}\n\n"
              f"and enter the PIN {server.pin}. Press Ctrl+C to stop.")
     try:

@@ -37,6 +37,8 @@ def run_in_app(monkeypatch, tmp_path, check):
     # Automatic would probe this machine's real GPUs, which takes seconds.
     monkeypatch.setattr(vm, "resolve_device", lambda d: "cpu" if d == "auto" else d)
     application = vm.InflatoMorphApp()
+    # Its own instance, even while Vinyl-Morph is open on this desktop.
+    application.set_flags(application.get_flags() | vm.Gio.ApplicationFlags.NON_UNIQUE)
     result = {}
 
     def go():
@@ -230,6 +232,9 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         assert address_row.get_visible() and address_row.get_subtitle().startswith("http://")
         assert pin_row.get_subtitle() == win.phone_server.pin
         assert win.phone_server.service.engine is win.engine
+        # Phone morphs take the window's look settings.
+        win.gloss_scale.set_value(0.25)
+        assert win.phone_server.base_params().gloss == 0.25
         # A phone morph holds the engine: the window's jobs are refused.
         assert win.engine_lock.acquire(blocking=False)
         win._on_phone_job_changed(True)

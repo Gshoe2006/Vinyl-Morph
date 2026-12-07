@@ -251,11 +251,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"{key:10} {label}")
         return 0
     if args.serve:
+        # The look options given here (--gloss, --lora, --from-png...) apply to
+        # every phone's morph; the phone picks the finish, quality and so on.
+        base_settings = read_png_settings(args.from_png) if args.from_png else None
+        if args.from_png and base_settings is None:
+            parser.error(f"{args.from_png} has no saved Vinyl-Morph settings")
+        try:
+            base = params_from_args(args, base_settings)
+        except (TypeError, ValueError) as exc:
+            parser.error(f"bad settings: {exc}")
         engine = make_engine(parser, args)
         import webui
 
         try:
-            webui.serve(engine, port=args.port)
+            webui.serve(engine, port=args.port, base=base)
         except OSError as exc:
             parser.error(f"can't use port {args.port} ({exc.strerror or exc}); try --port")
         return 0

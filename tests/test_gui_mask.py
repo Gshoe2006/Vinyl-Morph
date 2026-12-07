@@ -27,6 +27,8 @@ def test_keyboard_painting(monkeypatch, tmp_path):
     photo = tmp_path / "photo.png"
     Image.new("RGB", (200, 300), (90, 120, 150)).save(photo)
     application = vm.InflatoMorphApp()
+    # Its own instance, even while Vinyl-Morph is open on this desktop.
+    application.set_flags(application.get_flags() | vm.Gio.ApplicationFlags.NON_UNIQUE)
     result = {}
 
     def check():

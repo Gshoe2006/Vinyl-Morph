@@ -735,6 +735,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         export_menu = Gio.Menu()
         export_menu.append("Export Before/After…", "win.export-before-after")
         export_menu.append("Make Inflation GIF…", "win.export-gif")
+        export_menu.append("3D Model…", "win.export-3d")
         self.save_btn = Adw.SplitButton(label="Export PNG")
         self.save_btn.set_menu_model(export_menu)
         self.save_btn.set_tooltip_text("Save the result (Ctrl+E)")
@@ -1563,6 +1564,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         add("export", self._on_export_shortcut)
         add("export-before-after", self._on_export_before_after)
         add("export-gif", self._on_export_gif)
+        add("export-3d", self._on_export_3d)
         add("morph", self._on_morph_shortcut)
         add("cancel", lambda: self._cancel_morph() if self.is_busy and self._cancellable else None)
         add("paste", self._on_paste_shortcut)
@@ -1960,15 +1962,22 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         info.add_text(PNG_SETTINGS_KEY, json.dumps(made_with))
         return info
 
-    def _ask_save_path(self, title: str, name: str, on_path, needs_result: bool = True):
+    def _can_export(self, needs_result: bool = True) -> bool:
+        """True if nothing is running and (when needed) a full-quality result is shown;
+        else says why not."""
         if self._working:
             self._say_busy()
-            return
+            return False
         if needs_result and not self.result_image:
             self.status_label.set_label("Morph a photo first.")
-            return
+            return False
         if needs_result and self._showing_preview():
             self.status_label.set_label("Click Morph! to render this draft at full quality first.")
+            return False
+        return True
+
+    def _ask_save_path(self, title: str, name: str, on_path, needs_result: bool = True):
+        if not self._can_export(needs_result):
             return
         dialog = Gtk.FileDialog(title=title, initial_name=name)
 
@@ -2083,6 +2092,35 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             GLib.idle_add(self._on_export_done, msg, err)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_export_3d(self):
+        """Builds a 3D model of the result (the first time, a few seconds) and
+        opens the 3D Model window."""
+        if not self._can_export():
+            return
+        if not self._enter_busy(cancellable=False, label="Building 3D..."):
+            return
+
+        def work():
+            try:
+                mesh = self.engine.toy_model(
+                    status_cb=lambda m: GLib.idle_add(self.status_label.set_label, m))
+                GLib.idle_add(self._show_model, mesh, None)
+            except Exception as exc:
+                GLib.idle_add(self._show_model, None, str(exc))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _show_model(self, mesh, err: Optional[str]):
+        self._leave_busy()
+        if mesh is None:
+            self.status_label.set_label(f"Couldn't build the 3D model: {err or 'no result'}")
+            return False
+        import viewer3d
+
+        self.status_label.set_label("3D model ready: turn it with the sliders, then save.")
+        viewer3d.ModelViewer(self, mesh, self.status_label.set_label).present()
+        return False
 
     # ---------------------------------------------------------- busy state
 

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- **3D Model** (*Export ▸ 3D Model…*): a puffy 3D model of the result, built from its depth.
+  Turn and tilt it in its window, then save a photo of it (PNG, transparent background), a
+  looping turntable video (MP4 or WebM with ffmpeg, or WebP or GIF; a full turn or a sway), or
+  the model: `.glb` with its colours for viewers and Blender, or `.stl` for 3D printing. The
+  front follows the picture; the back is a rounded guess.
+- Command line: `--model glb|stl`, `--turntable mp4|webm|gif|webp` (with `--motion spin|sway`)
+  and `--snapshot` (with `--angle`) save these next to each result.
+
 ## [0.5.1] - 2026-12-07
 
 ### Added

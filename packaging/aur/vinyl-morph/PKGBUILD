@@ -68,6 +68,11 @@ package() {
   if [ -f webui.py ]; then  # from 0.5.0 on
     install -Dm644 webui.py "$pkgdir/usr/share/$pkgname/webui.py"
   fi
+  for module in model3d.py viewer3d.py; do  # from 0.6.0 on
+    if [ -f "$module" ]; then
+      install -Dm644 "$module" "$pkgdir/usr/share/$pkgname/$module"
+    fi
+  done
   install -Dm644 packaging/cachyos/requirements-pip.txt "$pkgdir/usr/share/$pkgname/requirements-pip.txt"
 
   install -Dm755 packaging/cachyos/vinyl-morph.sh     "$pkgdir/usr/bin/$pkgname"

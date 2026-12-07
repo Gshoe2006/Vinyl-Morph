@@ -119,6 +119,21 @@ def build_parser() -> argparse.ArgumentParser:
     out.add_argument("--output-size", choices=[OUTPUT_SIZE_ORIGINAL, OUTPUT_SIZE_GENERATION])
     out.add_argument("--edge-softness", type=float, help="cut-out edge blur in pixels (default 1)")
 
+    three = p.add_argument_group(
+        "3D", "a puffy 3D model of each result, built from its depth (the back is guessed); "
+              "files are saved next to the result PNG")
+    three.add_argument("--model", choices=["glb", "stl"],
+                       help="save a 3D model: glb (textured, for viewers and Blender) "
+                            "or stl (for 3D printing)")
+    three.add_argument("--turntable", choices=["mp4", "webm", "gif", "webp"],
+                       help="save a looping video of the model turning (mp4 and webm need ffmpeg)")
+    three.add_argument("--motion", choices=["spin", "sway"], default="spin",
+                       help="turntable motion: a full turn, or rocking side to side (default spin)")
+    three.add_argument("--snapshot", action="store_true",
+                       help="save a still PNG of the model, turned by --angle")
+    three.add_argument("--angle", type=float, default=30.0,
+                       help="degrees the --snapshot is turned (default 30)")
+
     dev = p.add_argument_group("device")
     dev.add_argument("--device", default="auto", help='"auto", "cpu", or "cuda:0", "cuda:1"...')
     dev.add_argument("--low-memory", action="store_true",
@@ -227,6 +242,34 @@ def output_path(photo: str, output: Optional[str], many: bool) -> str:
     return os.path.join(os.path.dirname(photo) or ".", f"{stem}_pooltoy.png")
 
 
+def save_3d(engine, out: str, args) -> List[str]:
+    """Writes the 3D files asked for next to the result PNG `out`; their paths."""
+    if not (args.model or args.turntable or args.snapshot):
+        return []
+    import model3d
+
+    mesh = engine.toy_model(status_cb=lambda m: print(f"  {m}", flush=True))
+    stem = os.path.splitext(out)[0]
+    saved = []
+    if args.model:
+        path = f"{stem}_3d.{args.model}"
+        model3d.save_model(mesh, path)
+        saved.append(path)
+    renderer = model3d.TurntableRenderer(mesh) if (args.turntable or args.snapshot) else None
+    if args.snapshot:
+        path = f"{stem}_3d.png"
+        renderer.render(args.angle, size=1024).save(path)
+        saved.append(path)
+    if args.turntable:
+        path = f"{stem}_turntable.{args.turntable}"
+        model3d.write_turntable(
+            renderer, path, motion=args.motion,
+            progress=lambda k, n: print(f"  turntable frame {k}/{n}", end="\r", flush=True))
+        print(flush=True)
+        saved.append(path)
+    return saved
+
+
 def make_engine(parser: argparse.ArgumentParser, args):
     """The engine for args.device, or a parser error if it can't run morphs."""
     from backend import InflatoEngine, check_device, list_devices
@@ -312,7 +355,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"{os.path.basename(photo)}:", flush=True)
         try:
             img = Image.open(photo).convert("RGB")
-            results = []
+            results, caches = [], []
             for k, seed in enumerate(variation_seeds(params.seed, max(1, args.best_of))):
                 if args.best_of > 1:
                     print(f"  result {k + 1}/{args.best_of} (seed {seed})", flush=True)
@@ -323,6 +366,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     step_cb=lambda s, n: print(f"  step {s}/{n}", end="\r", flush=True),
                 )
                 results.append((result, run_params))
+                caches.append(engine.get_cache())
             if len(results) > 1:
                 try:
                     scores = engine.toy_scores([r for r, _ in results], source=img,
@@ -335,6 +379,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"\n  kept result {best + 1} (seed {results[best][1].seed}), the most toy-like",
                       flush=True)
                 result, run_params = results[best]
+                engine.set_cache(caches[best])  # the 3D model is of the kept result
         except MorphCancelled:
             return 130
         except Exception as exc:  # keep going with the rest of a folder
@@ -343,7 +388,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         out = output_path(photo, args.output, many)
         save_png_with_settings(result, out, run_params, photo)
-        print(f"\n  saved {out} in {time.time() - start:.0f}s", flush=True)
+        print(f"\n  saved {out}", flush=True)
+        try:
+            for path in save_3d(engine, out, args):
+                print(f"  saved {path}", flush=True)
+        except Exception as exc:  # the PNG is saved; report and carry on
+            failed += 1
+            print(f"  3D export failed: {exc}", file=sys.stderr, flush=True)
+        print(f"  done in {time.time() - start:.0f}s", flush=True)
     return 1 if failed else 0
 
 

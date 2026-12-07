@@ -1,0 +1,227 @@
+"""Checks of the 3D relief models: their shape, the GLB and STL files, renders
+and turntable videos. numpy and PIL only; no models are loaded."""
+import json
+import struct
+
+import pytest
+
+np = pytest.importorskip("numpy")
+Image = pytest.importorskip("PIL.Image")
+ImageDraw = pytest.importorskip("PIL.ImageDraw")
+
+import model3d  # noqa: E402
+
+
+def disk_toy(size=128, depth=True):
+    """An orange disk with dark eyes on the studio background, its cut-out, and a
+    depth estimate bulging in the middle."""
+    rgb = Image.new("RGB", (size, size), model3d.VIDEO_BACKGROUND)
+    alpha = Image.new("L", (size, size), 0)
+    box = (size // 8, size // 8, size * 7 // 8, size * 7 // 8)
+    ImageDraw.Draw(rgb).ellipse(box, fill=(230, 120, 40))
+    ImageDraw.Draw(alpha).ellipse(box, fill=255)
+    for cx in (0.4, 0.6):
+        r = max(2, size // 50)  # eyes about as big as on a real toy picture
+        x, y = int(size * cx), int(size * 0.4)
+        ImageDraw.Draw(rgb).ellipse((x - r, y - r, x + r, y + r), fill=(20, 20, 20))
+    if not depth:
+        return rgb, alpha, None
+    yy, xx = np.mgrid[0:size, 0:size]
+    d = np.exp(-((xx - size / 2) ** 2 + (yy - size / 2) ** 2) / (2 * (size / 5) ** 2))
+    return rgb, alpha, d.astype(np.float32)
+
+
+@pytest.fixture(scope="module")
+def mesh():
+    return model3d.relief_mesh(model3d.build_relief(*disk_toy(), max_side=64))
+
+
+def welded_edges(mesh):
+    key = np.round(mesh.positions.astype(np.float64) * 1e6).astype(np.int64)
+    _, weld = np.unique(key, axis=0, return_inverse=True)
+    tri = weld.ravel()[mesh.triangles.astype(np.int64)]
+    edges = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
+    return np.unique(edges, axis=0, return_counts=True)[1]
+
+
+def test_relief_is_puffy_in_front_and_behind():
+    relief = model3d.build_relief(*disk_toy(), max_side=64)
+    m = relief.mask
+    assert m.any() and not m[0].any() and not m[:, 0].any()  # the margin is empty
+    assert (relief.front[m] >= 0).all() and (relief.back[m] >= 0).all()
+    assert (relief.front[~m] == 0).all() and (relief.back[~m] == 0).all()
+    h, w = m.shape
+    centre, edge = relief.front[h // 2, w // 2], relief.front[m].min()
+    assert centre > 4 * max(edge, 0.1)  # rises from the seam to a dome
+    assert relief.back[h // 2, w // 2] > 0.3 * centre
+    # The atlas holds the front colours, then a softened copy for the back.
+    aw = relief.atlas.width // 2
+    assert relief.atlas.width == 2 * aw
+
+
+def test_back_hides_the_face():
+    relief = model3d.build_relief(*disk_toy(), max_side=64)
+    brightness = np.asarray(relief.atlas, dtype=np.float32).mean(axis=2)
+    aw = brightness.shape[1] // 2
+    front, back = brightness[:, :aw], brightness[:, aw:]
+    body = (230 + 120 + 40) / 3
+    assert front.min() < 0.5 * body   # the eyes are on the front
+    assert back.min() > 0.8 * body    # but blurred away on the back
+
+
+def test_without_depth_or_scipy_still_builds(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def no_scipy(name, *args, **kw):
+        if name.startswith("scipy"):
+            raise ImportError(name)
+        return real_import(name, *args, **kw)
+
+    monkeypatch.setattr(builtins, "__import__", no_scipy)
+    relief = model3d.build_relief(*disk_toy(depth=False), max_side=48)
+    h, w = relief.mask.shape
+    assert relief.front[h // 2, w // 2] > 0
+    model3d.relief_mesh(relief)
+
+
+def test_mesh_is_closed_and_faces_outwards(mesh):
+    counts = welded_edges(mesh)
+    assert (counts == 2).all()  # every edge joins exactly two triangles: watertight
+    p = mesh.positions.astype(np.float64)
+    t = mesh.triangles.astype(np.int64)
+    volume = np.einsum("ij,ij->i", p[t[:, 0]], np.cross(p[t[:, 1]], p[t[:, 2]])).sum() / 6
+    assert volume > 0  # counter-clockwise from outside
+    assert mesh.positions[:, 2].max() > 0 > mesh.positions[:, 2].min()
+    assert np.isclose(np.ptp(mesh.positions[:, 1]), 1.0, atol=0.15)  # about 1 unit tall
+    assert ((mesh.uvs >= 0) & (mesh.uvs <= 1)).all()
+
+
+def test_empty_cut_out_is_refused():
+    rgb = Image.new("RGB", (32, 32))
+    with pytest.raises(ValueError):
+        model3d.build_relief(rgb, Image.new("L", (32, 32), 0), None)
+
+
+def test_glb_file_is_valid(mesh, tmp_path):
+    path = tmp_path / "toy.glb"
+    model3d.save_model(mesh, str(path))
+    data = path.read_bytes()
+    magic, version, total = struct.unpack("<III", data[:12])
+    assert magic == 0x46546C67 and version == 2 and total == len(data)
+    js_len, js_type = struct.unpack("<II", data[12:20])
+    assert js_type == 0x4E4F534A and js_len % 4 == 0
+    doc = json.loads(data[20:20 + js_len])
+    bin_len, bin_type = struct.unpack("<II", data[20 + js_len:28 + js_len])
+    assert bin_type == 0x004E4942 and bin_len == doc["buffers"][0]["byteLength"]
+    binary = data[28 + js_len:]
+    assert len(binary) == bin_len
+
+    acc = doc["accessors"]
+    count = len(mesh.positions)
+    assert [a["count"] for a in acc[:3]] == [count] * 3
+    assert acc[3]["count"] == mesh.triangles.size
+    for view in doc["bufferViews"]:
+        assert view["byteOffset"] % 4 == 0 and view["byteOffset"] + view["byteLength"] <= bin_len
+    pos_view = doc["bufferViews"][0]
+    pos = np.frombuffer(binary, np.float32, count * 3, pos_view["byteOffset"]).reshape(-1, 3)
+    assert np.allclose(pos.min(axis=0), acc[0]["min"]) and np.allclose(pos.max(axis=0), acc[0]["max"])
+    assert pos[:, 1].min() == pytest.approx(0, abs=1e-6)  # standing on the ground
+    assert pos[:, 1].max() == pytest.approx(model3d.GLB_HEIGHT_M, rel=0.15)
+    idx_view = doc["bufferViews"][3]
+    idx = np.frombuffer(binary, np.uint32, acc[3]["count"], idx_view["byteOffset"])
+    assert idx.max() < count
+
+    import io
+
+    img_view = doc["bufferViews"][doc["images"][0]["bufferView"]]
+    png = binary[img_view["byteOffset"]:img_view["byteOffset"] + img_view["byteLength"]]
+    assert Image.open(io.BytesIO(png)).size == mesh.atlas.size
+
+
+def test_stl_file_is_valid(mesh, tmp_path):
+    path = tmp_path / "toy.stl"
+    model3d.save_model(mesh, str(path))
+    data = path.read_bytes()
+    count = struct.unpack("<I", data[80:84])[0]
+    assert count == len(mesh.triangles) and len(data) == 84 + 50 * count
+    verts = np.frombuffer(data[84:], dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)),
+                                                     ("a", "<u2")]))["v"].reshape(-1, 3)
+    assert verts[:, 2].min() == pytest.approx(0, abs=1e-3)  # lying on the print bed
+    assert np.ptp(verts[:, 1]) == pytest.approx(model3d.STL_HEIGHT_MM, rel=0.15)
+
+
+def test_renders_from_any_angle(mesh):
+    renderer = model3d.TurntableRenderer(mesh)
+    front = renderer.render(0, size=96)
+    assert front.size == (96, 96) and front.mode == "RGBA"
+    a = np.asarray(front)
+    assert a[48, 48, 3] == 255 and a[0, 0, 3] == 0  # the toy in the middle, clear around it
+    assert a[48, 48, 0] > a[48, 48, 2]               # orange
+    side = np.asarray(renderer.render(90, size=96))[:, :, 3]
+    covered_front, covered_side = (a[:, :, 3] > 128).sum(), (side > 128).sum()
+    assert 0 < covered_side < covered_front          # thinner seen from the side
+    holes = (side[20:76, 46:50] < 128).sum()
+    assert holes == 0                                # no gaps in the middle of the body
+    behind = np.asarray(renderer.render(180, size=96))
+    assert behind[48, 48, 3] == 255
+
+
+def test_turntable_angles():
+    spin = model3d.turntable_angles(model3d.MOTION_SPIN, 8)
+    assert spin[0] == 0 and spin[4] == 180 and len(spin) == 8
+    sway = model3d.turntable_angles(model3d.MOTION_SWAY, 8)
+    assert max(sway) == pytest.approx(model3d.SWAY_DEGREES) and min(sway) > -model3d.SWAY_DEGREES - 1e-6
+
+
+@pytest.mark.parametrize("ext", [".gif", ".webp"])
+def test_turntable_without_ffmpeg(mesh, tmp_path, ext):
+    path = tmp_path / f"spin{ext}"
+    seen = []
+    frames = model3d.write_turntable(model3d.TurntableRenderer(mesh), str(path), size=64,
+                                     seconds=0.5, fps=8, progress=lambda k, n: seen.append(k))
+    assert frames == 4 and seen == [1, 2, 3, 4]
+    with Image.open(path) as video:
+        assert video.n_frames == 4 and video.size == (64, 64)
+
+
+def test_mp4_turntable(mesh, tmp_path):
+    if model3d.ffmpeg_path() is None:
+        pytest.skip("no ffmpeg")
+    path = tmp_path / "spin.mp4"
+    assert model3d.write_turntable(model3d.TurntableRenderer(mesh), str(path), size=65,
+                                   seconds=0.5, fps=8) == 4
+    assert path.read_bytes()[4:8] == b"ftyp"
+
+
+def test_mp4_without_ffmpeg_says_what_to_do(mesh, tmp_path, monkeypatch):
+    monkeypatch.setattr(model3d, "ffmpeg_path", lambda: None)
+    with pytest.raises(model3d.VideoError, match="webp"):
+        model3d.write_turntable(model3d.TurntableRenderer(mesh), str(tmp_path / "a.mp4"),
+                                size=32, seconds=0.25, fps=8)
+
+
+def test_unknown_video_type_and_cancelling(mesh, tmp_path):
+    renderer = model3d.TurntableRenderer(mesh)
+    with pytest.raises(model3d.VideoError):
+        model3d.write_turntable(renderer, str(tmp_path / "a.avi"))
+    for ext in (".webp",) + ((".mp4",) if model3d.ffmpeg_path() else ()):
+        path = tmp_path / f"stop{ext}"
+        assert model3d.write_turntable(renderer, str(path), size=32, seconds=1, fps=8,
+                                       cancelled=lambda: True) == 0
+        assert not path.exists()  # nothing half-written is left behind
+
+
+def test_viewer_helpers(monkeypatch):
+    pytest.importorskip("gi")
+    try:
+        import viewer3d
+    except (ImportError, ValueError):
+        pytest.skip("GTK 4 / libadwaita not available")
+    assert viewer3d.model_path("/x/toy") == "/x/toy.glb"
+    assert viewer3d.model_path("/x/toy.stl") == "/x/toy.stl"
+    monkeypatch.setattr(model3d, "ffmpeg_path", lambda: None)
+    assert viewer3d.video_name().endswith(".webp")
+    monkeypatch.setattr(model3d, "ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    assert viewer3d.video_name().endswith(".mp4")

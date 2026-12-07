@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+- Phone Access shows a **QR code** of its address: point the phone's camera at it instead of
+  typing. `--serve` prints it in the terminal.
+- **Encrypt the connection (HTTPS)** in Phone Access, or `--serve --https`: the page is served
+  with this computer's own certificate, and the phone offers a Share button. The phone warns
+  about the certificate the first time.
+
+### Changed
+- Phone morphs use the window's look settings: gloss, seams, Shape Guide, the valve design,
+  Detail pass and the pooltoy LoRA (and Puffiness and Vinyl Strength with subject type Other).
+  With `--serve`, the look options given on the command line.
+
 ## [0.5.0] - 2026-12-05
 
 ### Added

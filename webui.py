@@ -516,6 +516,11 @@ def qr_text(text: str) -> str:
                      for y in range(0, size, 2))
 
 
+class _QuietServer(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass  # a dropped connection or a plain-HTTP visit to the HTTPS port: no traceback
+
+
 def local_address() -> str:
     """This computer's address on the local network, as a phone would reach it."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -528,19 +533,103 @@ def local_address() -> str:
         sock.close()
 
 
+# ------------------------------------------------------------------- HTTPS
+# Optional: phones only offer Share (and some other features) on encrypted
+# pages. The certificate is self-signed, so the phone warns once; it is kept
+# in the config folder, so the phone's exception lasts, and made again only
+# when the computer's address changes.
+
+class CertificateError(RuntimeError):
+    """No way to make a certificate on this computer."""
+
+
+def ensure_certificate(directory: str, address: str) -> Tuple[str, str]:
+    """(certificate, key) files for HTTPS at `address`, made if needed with the
+    cryptography package or the openssl command."""
+    os.makedirs(directory, exist_ok=True)
+    cert, key, stamp = (os.path.join(directory, n) for n in ("phone-cert.pem", "phone-key.pem", "phone-cert.ip"))
+    try:
+        with open(stamp) as f:
+            if f.read().strip() == address and os.path.exists(cert) and os.path.exists(key):
+                return cert, key
+    except OSError:
+        pass
+    try:
+        _certificate_with_cryptography(cert, key, address)
+    except ImportError:
+        _certificate_with_openssl(cert, key, address)
+    os.chmod(key, 0o600)
+    with open(stamp, "w") as f:
+        f.write(address)
+    return cert, key
+
+
+def _certificate_with_cryptography(cert: str, key: str, address: str):
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    private = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Vinyl-Morph")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name)
+        .public_key(private.public_key()).serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=3650))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(address))]),
+                       critical=False)
+        .sign(private, hashes.SHA256())
+    )
+    with open(key, "wb") as f:
+        f.write(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                      serialization.NoEncryption()))
+    with open(cert, "wb") as f:
+        f.write(certificate.public_bytes(serialization.Encoding.PEM))
+
+
+def _certificate_with_openssl(cert: str, key: str, address: str):
+    import subprocess
+
+    command = ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+               "-nodes", "-days", "3650", "-subj", "/CN=Vinyl-Morph", "-addext",
+               f"subjectAltName=IP:{address}", "-keyout", key, "-out", cert]
+    try:
+        subprocess.run(command, check=True, capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CertificateError("HTTPS needs the openssl command (package openssl) "
+                               "or the Python cryptography package") from exc
+
+
 class PhoneServer:
-    """The web server: the page, a PIN login and the job API."""
+    """The web server: the page, a PIN login and the job API. With `tls`
+    (certificate and key files), it serves HTTPS."""
 
     def __init__(self, service: MorphService, host: str = "0.0.0.0", port: int = DEFAULT_PORT,
                  pin: Optional[str] = None,
-                 base_params: Callable[[], MorphParams] = MorphParams):
+                 base_params: Callable[[], MorphParams] = MorphParams,
+                 tls: Optional[Tuple[str, str]] = None):
         self.service = service
         self.base_params = base_params  # the computer's look settings, asked per request
         self.pin = pin or f"{secrets.randbelow(10**6):06d}"
         self.sessions = set()
         self.failures: Dict[str, Tuple[int, float]] = {}  # address -> (wrong PINs, when locked)
-        self.httpd = http.server.ThreadingHTTPServer((host, port), self._handler())
+        self.httpd = _QuietServer((host, port), self._handler())
         self.httpd.daemon_threads = True
+        self.https = tls is not None
+        if tls is not None:
+            import ssl
+
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(*tls)
+            # The handshake runs in each request's thread, so a slow client
+            # can't hold up the others.
+            self.httpd.socket = context.wrap_socket(self.httpd.socket, server_side=True,
+                                                    do_handshake_on_connect=False)
         self.thread: Optional[threading.Thread] = None
 
     @property
@@ -548,7 +637,7 @@ class PhoneServer:
         return self.httpd.server_address[1]
 
     def url(self) -> str:
-        return f"http://{local_address()}:{self.port}"
+        return f"{'https' if self.https else 'http'}://{local_address()}:{self.port}"
 
     def start(self):
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="phone-web", daemon=True)
@@ -686,7 +775,8 @@ class PhoneServer:
                     if session is None:
                         return self._json(403, {"error": "That PIN is wrong."})
                     return self._json(200, {"ok": True}, {
-                        "Set-Cookie": f"vm_session={session}; Path=/; HttpOnly; SameSite=Strict"})
+                        "Set-Cookie": f"vm_session={session}; Path=/; HttpOnly; SameSite=Strict"
+                                      + ("; Secure" if server.https else "")})
                 if not self._session():
                     return self._json(401, {"error": "enter the PIN shown on the computer"})
                 if path == "/api/morph":
@@ -1041,14 +1131,19 @@ start().catch((e) => showError("login-error", e.message));
 
 def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
           print_fn: Callable[[str], None] = lambda text: print(text, flush=True),
-          base: Optional[MorphParams] = None) -> None:
+          base: Optional[MorphParams] = None, cert_dir: Optional[str] = None) -> None:
     """Runs phone access from the command line until Ctrl+C. `base`: the look
-    options given on the command line (gloss, LoRA...)."""
+    options given on the command line (gloss, LoRA...). `cert_dir`: serve
+    HTTPS with a certificate kept there."""
     base = base or MorphParams()
-    server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base)
+    tls = ensure_certificate(cert_dir, local_address()) if cert_dir else None
+    server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base, tls=tls)
+    note = ("\nThe phone warns about the certificate the first time: it is this computer's own. "
+            "Choose to continue (Advanced → Proceed, or Show Details → visit this website)."
+            if tls else "")
     print_fn(f"Phone access is on. On a phone on the same network, scan this code or open\n\n"
              f"    {server.url()}\n\n{qr_text(server.url())}\n\n"
-             f"and enter the PIN {server.pin}. Press Ctrl+C to stop.")
+             f"and enter the PIN {server.pin}. Press Ctrl+C to stop.{note}")
     try:
         server.httpd.serve_forever()
     except KeyboardInterrupt:

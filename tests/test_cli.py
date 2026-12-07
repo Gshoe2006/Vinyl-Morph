@@ -218,14 +218,14 @@ def test_serve_starts_phone_access_without_a_photo(monkeypatch, capsys):
     fake.InflatoEngine = FakeEngine
     monkeypatch.setitem(sys.modules, "backend", fake)
     served = []
-    monkeypatch.setattr(webui, "serve", lambda engine, port, base: served.append((engine, port, base)))
+    monkeypatch.setattr(webui, "serve", lambda engine, port, base, cert_dir: served.append((engine, port, base)))
     assert cli.main(["--serve", "--port", "9000", "--cutout", "fast", "--gloss", "0.3",
                      "--lora", "toy.safetensors"]) == 0
     engine, port, base = served[0]
     assert port == 9000 and engine.cutout == "fast"
     assert base.gloss == 0.3 and base.lora_path == "toy.safetensors"  # look options reach the phone
 
-    def busy(engine, port, base):
+    def busy(engine, port, base, cert_dir):
         raise OSError(98, "Address already in use")
 
     monkeypatch.setattr(webui, "serve", busy)

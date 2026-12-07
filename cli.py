@@ -69,6 +69,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="phone access: morph photos sent from a phone's browser on the same "
                         "network (prints the address and a PIN; Ctrl+C stops)")
     p.add_argument("--port", type=int, default=8765, help="port for --serve (default 8765)")
+    p.add_argument("--https", action="store_true",
+                   help="with --serve: encrypt the connection with a self-signed certificate "
+                        "(the phone warns once; enables its Share button)")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     p.add_argument("--from-png", metavar="RESULT.png",
                    help="start from the settings saved in an earlier Vinyl-Morph result")
@@ -263,8 +266,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         engine = make_engine(parser, args)
         import webui
 
+        cert_dir = None
+        if args.https:
+            cert_dir = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                                    "vinyl-morph")
         try:
-            webui.serve(engine, port=args.port, base=base)
+            webui.serve(engine, port=args.port, base=base, cert_dir=cert_dir)
+        except webui.CertificateError as exc:
+            parser.error(str(exc))
         except OSError as exc:
             parser.error(f"can't use port {args.port} ({exc.strerror or exc}); try --port")
         return 0

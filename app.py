@@ -601,6 +601,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.device_choice = DEVICE_AUTO
         self.low_memory = False
         self.cutout = CUTOUT_AUTO       # photo cut-out: automatic, best or fast
+        self.phone_https = False        # Phone Access over HTTPS, with a self-signed certificate
         self.output_size = OUTPUT_SIZE_ORIGINAL
         self.edge_softness = 1.0
         self.check_updates = True       # once a day, ask GitHub whether a newer version is out
@@ -1340,6 +1341,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "device": self.device_choice,
             "low_memory": self.low_memory,
             "cutout": self.cutout,
+            "phone_https": self.phone_https,
             "output_size": self.output_size,
             "edge_softness": self.edge_softness,
             "check_updates": self.check_updates,
@@ -1357,6 +1359,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.low_memory = bool(prefs.get("low_memory", False))
         self.cutout = prefs.get("cutout") if prefs.get("cutout") in CUTOUT_CHOICES else CUTOUT_AUTO
         self.engine.cutout = self.cutout
+        self.phone_https = bool(prefs.get("phone_https", False))
         if prefs.get("output_size") in OUTPUT_SIZE_KEYS:
             self.output_size = prefs["output_size"]
         try:
@@ -3011,8 +3014,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.engine, can_start=lambda: not (self.mask_loading or self.device_probing),
             on_change=changed, engine_lock=self.engine_lock)
         try:
+            tls = webui.ensure_certificate(CONFIG_DIR, webui.local_address()) if self.phone_https else None
             self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT,
-                                                  base_params=self._phone_base_params)
+                                                  base_params=self._phone_base_params, tls=tls)
+        except webui.CertificateError as exc:
+            service.stop()
+            return f"{exc}. Turn off Encrypt the connection, or install it."
         except OSError as exc:
             service.stop()
             return (f"Port {webui.DEFAULT_PORT} is in use by another program "
@@ -3129,10 +3136,32 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         pin_row = Adw.ActionRow(title="PIN")
         pin_row.set_subtitle_selectable(True)
         state_row = Adw.ActionRow(title="Status")
-        for row in (switch_row, address_row, pin_row, state_row):
+        https_row, https_switch = make_switch_row(
+            "Encrypt the connection (HTTPS)",
+            "Lets the phone share results. Its browser warns about this computer's own "
+            "certificate the first time: choose to continue.",
+            self.phone_https)
+        for row in (switch_row, address_row, pin_row, state_row, https_row):
             group.add(row)
         page.add(group)
         self._phone_rows = (switch, address_row, pin_row, state_row)
+        self._phone_https_switch = https_switch
+
+        def https_toggled(*_args):
+            if https_switch.get_active() == self.phone_https:
+                return
+            self.phone_https = https_switch.get_active()
+            self._save_settings()
+            if self.phone_server is not None:  # restart with the new scheme (and a new PIN)
+                self._stop_phone_access()
+                self.phone_morphing = False
+                self._phone_problem = self._start_phone_access()
+                if self._phone_problem:
+                    self.status_label.set_label(self._phone_problem)
+                self._sync_work_state()
+            self._sync_phone_rows()
+
+        https_switch.connect("notify::active", https_toggled)
 
         # The address as a QR code: the phone's camera opens the page.
         qr_group = Adw.PreferencesGroup(description="Or scan this with the phone's camera:")

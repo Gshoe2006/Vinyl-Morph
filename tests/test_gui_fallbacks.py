@@ -259,6 +259,13 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         win._leave_busy()
         assert win.engine_lock.acquire(blocking=False)
         win.engine_lock.release()
+        # Encrypting restarts the server on HTTPS, and is remembered.
+        win._phone_https_switch.set_active(True)
+        assert win.phone_server is not None and win.phone_server.url().startswith("https://")
+        assert address_row.get_subtitle().startswith("https://")
+        assert win._preferences_dict()["phone_https"] is True
+        win._phone_https_switch.set_active(False)
+        assert win.phone_server.url().startswith("http://")
         switch.set_active(False)
         assert win.phone_server is None and not address_row.get_visible()
         assert not win._phone_qr_group.get_visible()

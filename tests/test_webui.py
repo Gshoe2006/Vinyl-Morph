@@ -402,6 +402,91 @@ def test_qr_codes_decode(text):
     assert cv2.QRCodeDetector().detectAndDecode(img)[0] == text
 
 
+def _no_cryptography(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("cryptography"):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+
+@pytest.mark.parametrize("maker", ["cryptography", "openssl"])
+def test_certificate_is_made_once_per_address(tmp_path, monkeypatch, maker):
+    import shutil
+    import ssl
+
+    if maker == "cryptography":
+        pytest.importorskip("cryptography")
+    else:
+        if not shutil.which("openssl"):
+            pytest.skip("no openssl command")
+        _no_cryptography(monkeypatch)
+    cert, key = webui.ensure_certificate(str(tmp_path), "127.0.0.1")
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)  # a usable pair
+    assert oct(os.stat(key).st_mode & 0o777) == "0o600"
+    first = open(cert).read()
+    assert webui.ensure_certificate(str(tmp_path), "127.0.0.1") == (cert, key)
+    assert open(cert).read() == first  # kept, so the phone's exception lasts
+    webui.ensure_certificate(str(tmp_path), "127.0.0.2")
+    assert open(cert).read() != first  # a new address gets a new certificate
+
+
+def test_certificate_without_any_tool(tmp_path, monkeypatch):
+    import subprocess
+
+    _no_cryptography(monkeypatch)
+
+    def no_openssl(*_a, **_kw):
+        raise FileNotFoundError("openssl")
+
+    monkeypatch.setattr(subprocess, "run", no_openssl)
+    with pytest.raises(webui.CertificateError, match="openssl"):
+        webui.ensure_certificate(str(tmp_path), "127.0.0.1")
+
+
+def test_https_server(tmp_path):
+    import shutil
+    import ssl
+
+    if not shutil.which("openssl"):
+        pytest.importorskip("cryptography")
+    tls = webui.ensure_certificate(str(tmp_path), "127.0.0.1")
+    srv = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0, pin="123456",
+                            tls=tls)
+    srv.start()
+    try:
+        assert srv.url().startswith("https://")
+        # A plain-HTTP visit to the HTTPS port fails quietly...
+        try:
+            request(srv, "GET", "/")
+        except (http.client.HTTPException, OSError):
+            pass
+        # ...and encrypted ones work.
+        context = ssl.create_default_context(cafile=tls[0])
+        context.check_hostname = False  # the certificate names this computer's LAN address
+
+        def secure(method, path, body=None, headers=None):
+            conn = http.client.HTTPSConnection("127.0.0.1", srv.port, timeout=5, context=context)
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            conn.close()
+            return resp, data
+
+        resp, body = secure("GET", "/")
+        assert resp.status == 200 and b"Vinyl-Morph" in body
+        resp, _ = secure("POST", "/api/login", json.dumps({"pin": "123456"}),
+                         {"Content-Type": "application/json"})
+        assert resp.status == 200 and "; Secure" in resp.getheader("Set-Cookie")
+    finally:
+        srv.stop()
+
+
 def test_local_address_is_an_ipv4_address():
     parts = webui.local_address().split(".")
     assert len(parts) == 4 and all(p.isdigit() for p in parts)

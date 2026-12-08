@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
 ### Added
 - **3D from the phone:** under a phone result, *Make 3D model* builds the toy's 3D model on the
   computer and shows it turning. Save the video (MP4) or the model (`.glb`); on an iPhone or

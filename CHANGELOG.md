@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-08
+
 ### Added
 - **3D Model** (*Export ▸ 3D Model…*): a puffy 3D model of the result, built from its depth.
   Turn and tilt it in its window, then save a photo of it (PNG, transparent background), a

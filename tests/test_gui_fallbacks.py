@@ -17,7 +17,7 @@ from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 import app as vm  # noqa: E402
 
-NEW_WIDGETS = ("PreferencesDialog", "AboutDialog", "SwitchRow")
+NEW_WIDGETS = ("PreferencesDialog", "AboutDialog", "Dialog", "SwitchRow")
 
 
 class OldAdw:
@@ -271,3 +271,51 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         assert not win._phone_qr_group.get_visible()
 
     run_in_app(monkeypatch, tmp_path, check)
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_3d_model_window_opens_from_the_export_menu(monkeypatch, tmp_path, old):
+    from PIL import Image, ImageDraw
+
+    import model3d
+    import viewer3d
+
+    if old:  # libadwaita before 1.5: a window instead of an AdwDialog
+        monkeypatch.setattr(viewer3d, "Adw", OldAdw())
+    rgb = Image.new("RGB", (64, 64), (200, 80, 40))
+    alpha = Image.new("L", (64, 64), 0)
+    ImageDraw.Draw(alpha).ellipse((8, 8, 56, 56), fill=255)
+    mesh = model3d.relief_mesh(model3d.build_relief(rgb, alpha, None, max_side=32))
+    opened = []
+    real_viewer = viewer3d.ModelViewer
+
+    def spy(*args, **kw):
+        viewer = real_viewer(*args, **kw)
+        opened.append(viewer)
+        return viewer
+
+    monkeypatch.setattr(viewer3d, "ModelViewer", spy)
+
+    def check(win, result):
+        win.lookup_action("export-3d").activate(None)
+        result["no_result"] = win.status_label.get_label()
+        win.result_image = rgb
+        win.engine.toy_model = lambda status_cb=None: mesh
+        win.lookup_action("export-3d").activate(None)
+        context = GLib.MainContext.default()
+        for _ in range(400):  # the model is built on a worker thread
+            if opened and not win.is_busy:
+                break
+            context.iteration(False)
+            GLib.usleep(5000)
+        result["status"] = win.status_label.get_label()
+        result["window"] = type(opened[0].window).__name__ if opened else None
+        result["unlocked"] = not win.engine_lock.locked()
+        if opened:
+            opened[0].window.close()
+
+    result = run_in_app(monkeypatch, tmp_path, check)
+    assert result["no_result"] == "Morph a photo first."
+    assert result["window"] == ("Window" if old else "Dialog")
+    assert result["status"].startswith("3D model ready")
+    assert result["unlocked"]

@@ -26,7 +26,7 @@ modules:
   - name: vinyl-morph
     buildsystem: simple
     build-commands:
-      - for f in app.py backend.py core.py upscale.py cli.py rocm_prune.py updater.py webui.py requirements.txt vinyl-morph.svg; do
+      - for f in app.py backend.py core.py upscale.py cli.py rocm_prune.py updater.py webui.py model3d.py viewer3d.py requirements.txt vinyl-morph.svg; do
           install -Dm644 "$f" "/app/share/vinyl-morph/$f"; done
       - install -Dm755 packaging/common/vinyl-morph /app/libexec/vinyl-morph-launcher
       - install -Dm755 packaging/flatpak/vinyl-morph-flatpak /app/bin/vinyl-morph

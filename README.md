@@ -40,6 +40,7 @@ Photos: Wikimedia Commons, CC0 ([tabby](https://commons.wikimedia.org/wiki/File:
 - **Presets & History:** Save named groups of settings; step back to any result from the current session.
 - **Exports that remember:** Every exported PNG stores the settings and seed it was made with. Open or drop one back onto the app to restore them, along with its original photo when that file still exists.
 - **Before/After and Inflation GIF:** Export a side-by-side comparison, or an animation of the toy inflating and deflating (same seed, five inflation levels).
+- **3D Model:** *Export ▸ 3D Model…* builds a puffy 3D model of the result from its depth. Turn and tilt it in the window, then save a **photo** (PNG with a transparent background), a looping **turntable video** (MP4 or WebM with ffmpeg installed, or WebP or GIF; a full turn, or a sway that keeps the back out of view), or the **model** itself: `.glb` with its colours, for 3D viewers, Blender and the web, or `.stl` for 3D printing (10 cm tall, lying face up). Only the front comes from the picture: the back is a rounded, softly coloured guess.
 - **Shortcuts:** Ctrl+O open, Ctrl+V paste a photo, Ctrl+Enter morph, Esc cancel, Ctrl+E export, Ctrl+, preferences.
 - **Puffiness and Vinyl Strength:** two sliders instead of one Inflation slider. Puffiness sets how rounded the toy is (lower keeps beaks, eyes and thin legs); Vinyl Strength sets how much of the photo is repainted as glossy vinyl. The defaults give the same result as the old slider.
 - **Subject Type:** *Small animal*, *Pet* and *Person* set both sliders in one step, with values tuned from test runs on a robin, a corgi puppy and a standing man. People remain the hardest subject without a pooltoy LoRA.
@@ -126,6 +127,7 @@ The tests cover LoRA and checkpoint detection, prompt building (every combinatio
 ./run.sh --cli photos/ --quality fast --background transparent -o results/
 ./run.sh --cli cat.jpg --from-png earlier_result.png   # reuse a result's settings
 ./run.sh --cli --list-devices
+./run.sh --cli dog.jpg --model glb --turntable mp4 --snapshot   # also a 3D model, video and still
 ```
 
 With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
@@ -166,6 +168,7 @@ Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, yo
 - **People with big objects** (a guitar, a bike) stay photo-like, and the automatic valve can land on the object: turn on **Manual Valve** and click where it should go.
 - **Curly hair** sometimes turns cap-like; Quick Preview's automatic pick helps find a seed that keeps it.
 - Results depend a lot on the seed: Quick Preview renders four drafts to choose from.
+- **3D models** are reliefs: the front follows the picture, but the back, the sides of thin parts and anything hidden in the picture are guessed, so the model looks best from the front and up to about 60° to each side.
 
 ## License
 

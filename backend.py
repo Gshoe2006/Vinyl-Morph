@@ -131,6 +131,8 @@ class CachedMorphLayers:
     morphed_upscaled: Optional[Image.Image] = None  # filled by export_image(upscale=True)
     output_size: str = OUTPUT_SIZE_ORIGINAL
     edge_softness: float = 1.0  # final_alpha is kept sharp; this blur is applied when compositing
+    depth: Optional[np.ndarray] = None   # depth of morphed_studio, made for 3D models
+    model: Optional[Any] = None          # the model3d.ReliefMesh built from it
 
 
 def list_devices() -> List[Tuple[str, str]]:
@@ -323,13 +325,7 @@ class InflatoEngine:
 
         self._ensure_rembg(notify)
 
-        if self.depth_model is None:
-            notify("Loading MiDaS depth estimator...")
-            self.depth_processor = DPTImageProcessor.from_pretrained("Intel/dpt-hybrid-midas")
-            self.depth_model = DPTForDepthEstimation.from_pretrained(
-                "Intel/dpt-hybrid-midas",
-                torch_dtype=self.dtype,
-            ).to(self.device)
+        self._ensure_depth_model(notify)
 
         wanted_base = sd15_base if family == FAMILY_SD15 else None
         if self.pipe is not None and self.family == family and self._sd15_base_loaded == wanted_base:
@@ -351,6 +347,48 @@ class InflatoEngine:
             self._load_sdxl(notify)
         self.family = family
         self._sd15_base_loaded = wanted_base
+
+    def _ensure_depth_model(self, notify: Callable[[str], None]):
+        if self.depth_model is None:
+            notify("Loading MiDaS depth estimator...")
+            self.depth_processor = DPTImageProcessor.from_pretrained("Intel/dpt-hybrid-midas")
+            self.depth_model = DPTForDepthEstimation.from_pretrained(
+                "Intel/dpt-hybrid-midas",
+                torch_dtype=self.dtype,
+            ).to(self.device)
+
+    def _raw_depth(self, image: Image.Image) -> torch.Tensor:
+        """MiDaS depth (larger is nearer) at the image's size, on the device."""
+        inputs = self.depth_processor(images=image, return_tensors="pt").to(
+            self.device, dtype=self.dtype
+        )
+        with torch.no_grad():
+            depth = self.depth_model(**inputs).predicted_depth
+        return torch.nn.functional.interpolate(
+            depth.unsqueeze(1).float(),
+            size=(image.height, image.width),
+            mode="bicubic",
+            align_corners=False,
+        ).squeeze()
+
+    def toy_model(self, status_cb: Optional[Callable[[str], None]] = None):
+        """A 3D relief model (model3d.ReliefMesh) of the selected result, built
+        from its depth and cut-out. Kept with the result. None without one."""
+        import model3d
+
+        c = self._cache
+        if c is None:
+            return None
+        if c.model is None:
+            notify = status_cb or (lambda _m: None)
+            if c.depth is None:
+                self._ensure_depth_model(notify)
+                notify("Measuring the toy's depth...")
+                c.depth = self._raw_depth(c.morphed_studio.convert("RGB")).cpu().numpy()
+            notify("Building the 3D model...")
+            relief = model3d.build_relief(c.morphed_studio, c.final_alpha, c.depth)
+            c.model = model3d.relief_mesh(relief)
+        return c.model
 
     def _ensure_rembg(self, notify: Callable[[str], None]):
         if self.rembg_session is None:
@@ -952,18 +990,7 @@ class InflatoEngine:
         valve_points: List[Tuple[int, int]],
         valve_style: str = "classic",
     ) -> Image.Image:
-        inputs = self.depth_processor(images=subject_on_studio, return_tensors="pt").to(
-            self.device, dtype=self.dtype
-        )
-        with torch.no_grad():
-            depth = self.depth_model(**inputs).predicted_depth
-
-        depth = torch.nn.functional.interpolate(
-            depth.unsqueeze(1).float(),
-            size=(subject_on_studio.height, subject_on_studio.width),
-            mode="bicubic",
-            align_corners=False,
-        ).squeeze()
+        depth = self._raw_depth(subject_on_studio)
 
         d_min, d_max = depth.min(), depth.max()
         depth_norm = (

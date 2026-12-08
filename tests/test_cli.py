@@ -163,7 +163,8 @@ def test_best_of_keeps_the_most_toy_like(monkeypatch, tmp_path, capsys):
     Image = pytest.importorskip("PIL.Image")
     photo = tmp_path / "cat.png"
     Image.new("RGB", (8, 8)).save(photo)
-    rendered = []
+    rendered, selected = [], []
+    mesh = None
 
     class FakeEngine:
         def __init__(self, **kw):
@@ -174,10 +175,21 @@ def test_best_of_keeps_the_most_toy_like(monkeypatch, tmp_path, capsys):
 
         def morph(self, img, params, **kw):
             rendered.append(params.seed)
+            self.cache = f"cache {params.seed}"
             return Image.new("RGB", (8, 8), (params.seed % 256, 0, 0))
+
+        def get_cache(self):
+            return self.cache
+
+        def set_cache(self, cache):
+            self.cache = cache
 
         def toy_scores(self, images, source=None, keep_hair=False, check_colours=False, **_kw):
             return [0.1, 0.9, 0.3]  # the second result is the most toy-like
+
+        def toy_model(self, status_cb=None):
+            selected.append(self.cache)
+            return mesh
 
     fake = types.ModuleType("backend")
     fake.list_devices = lambda: [("auto", "Automatic")]
@@ -189,6 +201,35 @@ def test_best_of_keeps_the_most_toy_like(monkeypatch, tmp_path, capsys):
     assert rendered == [10, 11, 12]
     assert "kept result 2 (seed 11)" in capsys.readouterr().out
     assert Image.open(out).getpixel((0, 0))[0] == 11
+
+    # A 3D model asked for is of the kept result, saved next to its PNG.
+    model3d = pytest.importorskip("model3d")
+    mesh = _disk_mesh(model3d, Image)
+    rendered.clear()
+    assert cli.main([str(photo), "-o", str(out), "--seed", "10", "--best-of", "3",
+                     "--model", "stl", "--snapshot"]) == 0
+    assert selected == ["cache 11"]
+    assert (tmp_path / "toy_3d.stl").stat().st_size > 84
+    assert Image.open(tmp_path / "toy_3d.png").mode == "RGBA"
+
+
+def _disk_mesh(model3d, Image):
+    from PIL import ImageDraw
+
+    rgb = Image.new("RGB", (64, 64), (200, 80, 40))
+    alpha = Image.new("L", (64, 64), 0)
+    ImageDraw.Draw(alpha).ellipse((8, 8, 56, 56), fill=255)
+    return model3d.relief_mesh(model3d.build_relief(rgb, alpha, None, max_side=32))
+
+
+def test_3d_options():
+    args = parse("x.jpg", "--model", "glb", "--turntable", "webp", "--motion", "sway",
+                 "--snapshot", "--angle", "-15")
+    assert (args.model, args.turntable, args.motion, args.snapshot, args.angle) == \
+        ("glb", "webp", "sway", True, -15.0)
+    plain = parse("x.jpg")
+    assert not (plain.model or plain.turntable or plain.snapshot)
+    assert cli.save_3d(object(), "toy.png", plain) == []  # nothing asked: no model built
 
 
 def test_cutout_choices_match_the_engine():

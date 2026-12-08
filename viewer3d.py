@@ -9,7 +9,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GdkPixbuf, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
 import model3d  # noqa: E402
 
@@ -19,6 +19,21 @@ VIDEO_SIZE = 640
 DEFAULT_ANGLE = 30.0
 DEFAULT_TILT = 10.0
 MOTION_CHOICES = [(model3d.MOTION_SPIN, "Full turn"), (model3d.MOTION_SWAY, "Sway")]
+# Model formats: (extension, label, what it's for), in the Save Model drop-down.
+MODEL_CHOICES = [(".glb", "GLB", "for 3D viewers, Blender and the web"),
+                 (".stl", "STL", "for 3D printing"),
+                 (".usdz", "USDZ", "for AR on iPhone and iPad")]
+PHOTO_FILTERS = [("PNG image", ["*.png"])]
+VIDEO_FILTERS = [("Videos and animations", ["*.mp4", "*.webm", "*.webp", "*.gif"])]
+
+
+def file_size(n: int) -> str:
+    return f"{n / 1e6:.1f} MB" if n >= 1e5 else f"{max(1, round(n / 1e3))} KB"
+
+
+def model_label(index: int, size: int = 0) -> str:
+    _ext, name, _use = MODEL_CHOICES[index]
+    return f"{name} ({file_size(size)})" if size else name
 
 
 def _texture(image) -> Gdk.Texture:
@@ -35,9 +50,9 @@ def video_name() -> str:
     return "pooltoy_turntable.mp4" if model3d.ffmpeg_path() else "pooltoy_turntable.webp"
 
 
-def model_path(path: str) -> str:
-    """Adds .glb to a model file name without an extension."""
-    return path if os.path.splitext(path)[1] else path + ".glb"
+def model_path(path: str, ext: str = ".glb") -> str:
+    """Adds the chosen format's extension to a model file name without one."""
+    return path if os.path.splitext(path)[1] else path + ext
 
 
 class ModelViewer:
@@ -87,7 +102,7 @@ class ModelViewer:
         self.photo_btn = Gtk.Button(label="Save Photo…")
         self.photo_btn.set_tooltip_text("Save this view as a PNG with a transparent background")
         self.photo_btn.connect("clicked", lambda _b: self._ask(
-            "Save 3D Photo", "pooltoy_3d.png", self._save_photo))
+            "Save 3D Photo", "pooltoy_3d.png", self._save_photo, PHOTO_FILTERS))
         buttons.append(self.photo_btn)
 
         video = Gtk.Box()
@@ -100,21 +115,28 @@ class ModelViewer:
             "Save a looping turntable video: MP4, WebM (both need ffmpeg), WebP or GIF, "
             "chosen by the file name's ending")
         self.video_btn.connect("clicked", lambda _b: self._ask(
-            "Save Turntable Video", video_name(), self._save_video))
+            "Save Turntable Video", video_name(), self._save_video, VIDEO_FILTERS))
         video.append(self.motion_dropdown)
         video.append(self.video_btn)
         buttons.append(video)
 
         spacer = Gtk.Box(hexpand=True)
         buttons.append(spacer)
+        model = Gtk.Box()
+        model.add_css_class("linked")
+        self.model_labels = Gtk.StringList.new([model_label(i) for i in range(len(MODEL_CHOICES))])
+        self.model_dropdown = Gtk.DropDown(model=self.model_labels)
+        self.model_dropdown.set_tooltip_text("  ·  ".join(
+            f"{name}: {use}" for _ext, name, use in MODEL_CHOICES))
         self.model_btn = Gtk.Button(label="Save Model…")
         self.model_btn.add_css_class("suggested-action")
-        self.model_btn.set_tooltip_text(
-            "Save the 3D model: .glb (textured, for viewers and Blender), .stl (for 3D printing) "
-            "or .usdz (for AR on iPhone and iPad)")
-        self.model_btn.connect("clicked", lambda _b: self._ask(
-            "Save 3D Model", "pooltoy_3d.glb", self._save_model))
-        buttons.append(self.model_btn)
+        self.model_btn.set_tooltip_text("Save the 3D model in the chosen format")
+        self.model_btn.connect("clicked", lambda _b: self._ask_model())
+        model.append(self.model_dropdown)
+        model.append(self.model_btn)
+        buttons.append(model)
+        self._model_bytes = {}  # each format's file, made in the background for its size
+        self._measure_models()
         content.append(buttons)
 
         header = Adw.HeaderBar()
@@ -199,10 +221,52 @@ class ModelViewer:
 
     # ------------------------------------------------------------ saving
 
-    def _ask(self, title: str, name: str, on_path: Callable[[str], None]):
+    def _measure_models(self):
+        """Makes each model file in the background, to show its size in the
+        drop-down; saving then writes the file already made."""
+        mesh = self.mesh
+
+        def work():
+            for i, (ext, _name, _use) in enumerate(MODEL_CHOICES):
+                if self._closed.is_set():
+                    return
+                try:
+                    data = model3d.MODEL_FORMATS[ext](mesh)
+                except Exception as exc:  # shown when saving, which tries again
+                    print(f"couldn't make the {ext} model ({exc})")
+                    continue
+                GLib.idle_add(self._measured, i, ext, data)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _measured(self, index: int, ext: str, data: bytes):
+        self._model_bytes[ext] = data
+        selected = self.model_dropdown.get_selected()
+        self.model_labels.splice(index, 1, [model_label(index, len(data))])
+        self.model_dropdown.set_selected(selected)
+        return False
+
+    def _ask_model(self):
+        ext, name, use = MODEL_CHOICES[self.model_dropdown.get_selected()]
+        self._ask("Save 3D Model", "pooltoy_3d" + ext, self._save_model,
+                  [(f"{name} model ({use})", ["*" + ext])])
+
+    def _ask(self, title: str, name: str, on_path: Callable[[str], None], filters=()):
         if self._saving:
             return
         dialog = Gtk.FileDialog(title=title, initial_name=name)
+        if filters:
+            store = Gio.ListStore.new(Gtk.FileFilter)
+            for label, patterns in filters:
+                f = Gtk.FileFilter(name=label)
+                for pattern in patterns:
+                    f.add_pattern(pattern)
+                store.append(f)
+            everything = Gtk.FileFilter(name="All files")
+            everything.add_pattern("*")
+            store.append(everything)
+            dialog.set_filters(store)
+            dialog.set_default_filter(store.get_item(0))
 
         def done(d, result):
             try:
@@ -216,9 +280,9 @@ class ModelViewer:
 
     def _set_saving(self, saving: bool):
         self._saving = saving
-        for button in (self.photo_btn, self.video_btn, self.model_btn):
-            button.set_sensitive(not saving)
-        self.motion_dropdown.set_sensitive(not saving)
+        for widget in (self.photo_btn, self.video_btn, self.model_btn, self.model_dropdown,
+                       self.motion_dropdown):
+            widget.set_sensitive(not saving)
         self.progress.set_visible(saving)
         self.progress.set_fraction(0.0)
 
@@ -253,10 +317,15 @@ class ModelViewer:
         self._run(job, "Saving 3D photo...")
 
     def _save_model(self, path: str):
-        path = model_path(path)
+        path = model_path(path, MODEL_CHOICES[self.model_dropdown.get_selected()][0])
+        ready = self._model_bytes.get(os.path.splitext(path)[1].lower())
 
         def job():
-            model3d.save_model(self.mesh, path)
+            if ready is not None:
+                with open(path, "wb") as f:
+                    f.write(ready)
+            else:
+                model3d.save_model(self.mesh, path)
             return f"Saved 3D model to {path}"
 
         self._run(job, "Saving 3D model...")

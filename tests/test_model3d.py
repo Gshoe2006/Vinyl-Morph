@@ -79,6 +79,48 @@ def test_back_follows_the_body_but_not_small_features():
     assert abs(nose_back) < 0.25 * nose_front    # but not behind
 
 
+def test_a_toy_cut_off_by_the_picture_edge_closes_round():
+    # A disk whose bottom third is outside the picture, like a close-up's shoulders.
+    size = 128
+    rgb = Image.new("RGB", (size, size), model3d.VIDEO_BACKGROUND)
+    alpha = Image.new("L", (size, size), 0)
+    box = (16, 40, 112, 168)
+    ImageDraw.Draw(rgb).ellipse(box, fill=(230, 120, 40))
+    ImageDraw.Draw(alpha).ellipse(box, fill=255)
+    relief = model3d.build_relief(rgb, alpha, None, max_side=64)
+    m = relief.mask
+    assert not m[-1].any()                      # a clear row below the cut
+    rows = np.nonzero(m.any(axis=1))[0]
+    cut, peak = relief.front[rows[-1]][m[rows[-1]]].max(), relief.front[m].max()
+    assert cut < 0.35 * peak                    # it tapers to the seam, not a wall
+    mesh = model3d.relief_mesh(relief)
+    edges = welded_edges(mesh)
+    assert (edges == 2).all()                   # still closed
+
+
+def test_back_takes_the_body_colour_from_the_sides():
+    # An orange toy with a big white chest: the chest is too big to be painted
+    # over as a small feature, but it's in the middle, so the back is orange.
+    size = 128
+    rgb = Image.new("RGB", (size, size), model3d.VIDEO_BACKGROUND)
+    alpha = Image.new("L", (size, size), 0)
+    box = (16, 16, 112, 112)
+    ImageDraw.Draw(rgb).ellipse(box, fill=(230, 120, 40))
+    ImageDraw.Draw(rgb).ellipse((40, 40, 88, 88), fill=(245, 245, 240))
+    ImageDraw.Draw(alpha).ellipse(box, fill=255)
+    relief = model3d.build_relief(rgb, alpha, None, max_side=64)
+    atlas = np.asarray(relief.atlas, dtype=np.float32)
+    aw = atlas.shape[1] // 2
+    h = atlas.shape[0]
+    front_mid = atlas[h // 2, aw // 2]
+    back_mid = atlas[h // 2, aw + aw // 2]
+    assert front_mid[2] > 200                         # white in front
+    assert abs(back_mid - (230, 120, 40)).max() < 30  # orange behind
+    # Without the outline it can only keep the main colour areas.
+    flat = np.asarray(model3d.back_colours(rgb), dtype=np.float32)
+    assert flat[64, 64, 2] > 200
+
+
 def test_back_hides_the_face():
     relief = model3d.build_relief(*disk_toy(), max_side=64)
     brightness = np.asarray(relief.atlas, dtype=np.float32).mean(axis=2)
@@ -302,6 +344,9 @@ def test_viewer_helpers(monkeypatch):
         pytest.skip("GTK 4 / libadwaita not available")
     assert viewer3d.model_path("/x/toy") == "/x/toy.glb"
     assert viewer3d.model_path("/x/toy.stl") == "/x/toy.stl"
+    assert viewer3d.model_path("/x/toy", ".usdz") == "/x/toy.usdz"
+    assert viewer3d.file_size(4_200_000) == "4.2 MB" and viewer3d.file_size(52_000) == "52 KB"
+    assert viewer3d.model_label(1, 3_000_000) == "STL (3.0 MB)" and viewer3d.model_label(2) == "USDZ"
     monkeypatch.setattr(model3d, "ffmpeg_path", lambda: None)
     assert viewer3d.video_name().endswith(".webp")
     monkeypatch.setattr(model3d, "ffmpeg_path", lambda: "/usr/bin/ffmpeg")

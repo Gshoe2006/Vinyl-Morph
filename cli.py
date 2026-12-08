@@ -242,6 +242,26 @@ def output_path(photo: str, output: Optional[str], many: bool) -> str:
     return os.path.join(os.path.dirname(photo) or ".", f"{stem}_pooltoy.png")
 
 
+class StatusPrinter:
+    """Prints morph status lines; the download progress, which comes twice a
+    second, rewrites one line instead of filling the terminal."""
+
+    def __init__(self, out=None):
+        self.out = out or sys.stdout
+        self.rewriting = False
+
+    def __call__(self, message: str):
+        if message.startswith("Downloading the AI models"):
+            self.out.write(f"\r  {message}\033[K")
+            self.rewriting = True
+        else:
+            if self.rewriting:
+                self.out.write("\n")
+                self.rewriting = False
+            self.out.write(f"  {message}\n")
+        self.out.flush()
+
+
 def save_3d(engine, out: str, args) -> List[str]:
     """Writes the 3D files asked for next to the result PNG `out`; their paths."""
     if not (args.model or args.turntable or args.snapshot):
@@ -347,6 +367,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     from backend import MorphCancelled
 
     engine = make_engine(parser, args)
+    status = StatusPrinter()
     failed = 0
     from core import best_index, checks_colours, is_person, studio_images
 
@@ -362,7 +383,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 run_params = dataclasses.replace(params, seed=seed)
                 result = engine.morph(
                     img, run_params,
-                    status_cb=lambda m: print(f"  {m}", flush=True),
+                    status_cb=status,
                     step_cb=lambda s, n: print(f"  step {s}/{n}", end="\r", flush=True),
                 )
                 results.append((result, run_params))

@@ -26,6 +26,7 @@ from diffusers import (
 from diffusers.models import MultiControlNetModel
 
 from upscale import Upscaler
+import downloads
 
 # Pure logic lives in core.py (testable without GPU libraries); re-exported
 # here so app.py and scripts can keep importing it from backend.
@@ -312,8 +313,10 @@ class InflatoEngine:
         status_cb: Optional[Callable[[str], None]] = None,
         family: str = FAMILY_SDXL,
         sd15_base: Optional[str] = None,
+        cancel_event: Optional[threading.Event] = None,
     ):
-        """Loads the shared models and the pipeline for `family`.
+        """Loads the shared models and the pipeline for `family`, downloading
+        the ones not on this computer yet first (with progress in status_cb).
 
         Only one diffusion pipeline is kept: switching family (or SD 1.5 base
         checkpoint) frees the current one first, since both together would not
@@ -323,6 +326,7 @@ class InflatoEngine:
             if status_cb:
                 status_cb(msg)
 
+        self.download_models(family, sd15_base, notify, cancel_event)
         self._ensure_rembg(notify)
 
         self._ensure_depth_model(notify)
@@ -347,6 +351,41 @@ class InflatoEngine:
             self._load_sdxl(notify)
         self.family = family
         self._sd15_base_loaded = wanted_base
+
+    def missing_downloads(self, family: str = FAMILY_SDXL,
+                          sd15_base: Optional[str] = None) -> List[downloads.ModelFile]:
+        """The model files a morph on this device would still have to download
+        (looks only at this computer's caches)."""
+        if downloads.offline():
+            return []
+        return downloads.missing_files(downloads.needed_files(
+            family, self.is_gpu, sd15_base, [RESULT_CUTOUT_MODEL, self.photo_cutout_model()]))
+
+    def download_models(self, family: str = FAMILY_SDXL, sd15_base: Optional[str] = None,
+                        notify: Callable[[str], None] = lambda _m: None,
+                        cancel_event: Optional[threading.Event] = None) -> None:
+        """Downloads the missing model files, reporting progress through notify.
+        Without a connection it leaves them to the loaders, which say what failed."""
+        missing = self.missing_downloads(family, sd15_base)
+        if not missing:
+            return
+        notify("Getting ready to download the AI models (first time only)...")
+        try:
+            files = downloads.fill_sizes(missing)
+        except Exception as exc:  # no connection: the loaders will report it
+            print(f"couldn't look up the model downloads ({exc})")
+            return
+        rate = downloads.Rate()
+
+        def progress(done: int, total: int, _label: str):
+            rate.add(done)
+            notify(f"Downloading the AI models (first time only): "
+                   f"{downloads.describe(done, total, rate.per_second())}")
+
+        try:
+            downloads.download(files, progress, cancel_event)
+        except downloads.DownloadCancelled:
+            raise MorphCancelled()
 
     def _ensure_depth_model(self, notify: Callable[[str], None]):
         if self.depth_model is None:
@@ -1241,7 +1280,8 @@ class InflatoEngine:
             raise ValueError(lora_info.problem)
         family = lora_info.family if lora_info else FAMILY_SDXL
 
-        self.load_models(status_cb=status_cb, family=family, sd15_base=params.sd15_base)
+        self.load_models(status_cb=status_cb, family=family, sd15_base=params.sd15_base,
+                         cancel_event=cancel_event)
         check_cancel()
 
         # Quick Preview drafts always render with Turbo.

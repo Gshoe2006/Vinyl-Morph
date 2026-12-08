@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.6.2" date="2026-12-08">
+      <description>
+        <p>A first-time setup window downloads the AI models with a progress bar. The back of a 3D model takes the colours of the toy's sides, toys cut off by the picture's edge close round, and Save Model shows each format's file size.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-08">
       <description>
         <p>Make 3D models from the phone page, and see them in your room on iPhone and iPad (USDZ). The back of a model follows the body, MP4 works in the Flatpak, and the automatic pick spots new colour patches whatever the background.</p>

@@ -13,7 +13,7 @@
 
 pkgname=vinyl-morph
 _appid=io.github.gshoe2006.VinylMorph
-pkgver=0.6.1
+pkgver=0.6.2
 pkgrel=1
 pkgdesc="GTK4/Libadwaita app that morphs photos into glossy PVC pooltoys with local SDXL"
 arch=('any')
@@ -68,7 +68,7 @@ package() {
   if [ -f webui.py ]; then  # from 0.5.0 on
     install -Dm644 webui.py "$pkgdir/usr/share/$pkgname/webui.py"
   fi
-  for module in model3d.py viewer3d.py; do  # from 0.6.0 on
+  for module in model3d.py viewer3d.py downloads.py; do  # from 0.6.0 on (downloads.py from 0.6.2)
     if [ -f "$module" ]; then
       install -Dm644 "$module" "$pkgdir/usr/share/$pkgname/$module"
     fi

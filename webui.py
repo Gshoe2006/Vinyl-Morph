@@ -13,12 +13,13 @@ import io
 import json
 import os
 import random
+import re
 import secrets
 import socket
 import threading
 import time
 from collections import OrderedDict
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from PIL import Image, ImageOps
@@ -34,6 +35,7 @@ from core import (
     MorphCancelled,
     MorphParams,
     best_index,
+    studio_images,
     checks_colours,
     is_person,
 )
@@ -42,6 +44,11 @@ DEFAULT_PORT = 8765
 MAX_UPLOAD = 40 * 1024 * 1024    # bytes; a phone's full-size photo is 3-15 MB
 MAX_PHOTO_SIDE = 2048            # larger photos are scaled down first: results are generation-sized
 KEEP_JOBS = 12                   # finished results kept in memory for the page's list
+KEEP_3D = 4                      # latest results that can still be made 3D (their layers are big)
+PHONE_MESH_SIDE = 256            # a lighter 3D model for phones: about 2 MB as GLB, 5 MB as USDZ
+PHONE_VIDEO_SIZE = 480
+MODEL_TYPES = {".mp4": "video/mp4", ".webp": "image/webp", ".glb": "model/gltf-binary",
+               ".usdz": "model/vnd.usdz+zip"}
 PIN_TRIES = 5                    # wrong PINs from one address before it is locked out
 LOCKOUT_SECONDS = 300
 SUBJECT_MAX = 80                 # characters of "what is it?"
@@ -156,6 +163,11 @@ class Job:
     png: Optional[bytes] = None
     thumb: Optional[bytes] = None
     cancel_event: threading.Event = dataclasses.field(default_factory=threading.Event)
+    cache: Optional[Any] = None    # the kept result's engine layers, for a 3D model
+    model_state: str = ""          # "" (not asked for), or queued/running/done/failed
+    model_message: str = ""
+    model_progress: float = 0.0
+    model_files: Dict[str, bytes] = dataclasses.field(default_factory=dict)
 
     def to_json(self, position: int = 0) -> dict:
         return {
@@ -163,6 +175,10 @@ class Job:
             "step": self.step, "steps": self.steps, "result": self.result_index,
             "count": self.count, "position": position, "seed": self.seed,
             "subject": self.params.subject, "created": self.created,
+            "model": {"state": self.model_state, "message": self.model_message,
+                      "progress": round(self.model_progress, 3),
+                      "files": sorted(self.model_files),
+                      "possible": self.cache is not None or bool(self.model_files)},
         }
 
 
@@ -231,6 +247,21 @@ class MorphService:
                 job.state, job.message = CANCELLED, "Cancelled."
             return True
 
+    def request_model(self, job_id: str) -> Optional[str]:
+        """Queues a 3D model of a finished result. None if queued (or already
+        made), else why not."""
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if job is None or job.state != DONE:
+                return "That result is gone."
+            if job.model_state in (QUEUED, RUNNING, DONE):
+                return None
+            if job.cache is None:
+                return "This result is too old to make 3D. Morph the photo again."
+            job.model_state, job.model_message, job.model_progress = QUEUED, "Waiting...", 0.0
+            self.wake.notify_all()
+            return None
+
     def stop(self):
         with self.lock:
             self.stopped = True
@@ -242,25 +273,45 @@ class MorphService:
         finished = [j for j in self.jobs.values() if j.state in (DONE, FAILED, CANCELLED)]
         for job in finished[:max(0, len(finished) - KEEP_JOBS)]:
             del self.jobs[job.id]
+        done = [j for j in self.jobs.values() if j.state == DONE]
+        for job in done[:max(0, len(done) - KEEP_3D)]:
+            if job.model_state not in (QUEUED, RUNNING):
+                job.cache = None
+                job.model_files = {}
+                if job.model_state == DONE:
+                    job.model_state = ""
 
-    def _next(self) -> Optional[Job]:
+    def _next(self) -> Optional[Tuple[Job, bool]]:
+        """The next morph or 3D model to make, oldest first, with the engine
+        lock held; (job, True) for a 3D model."""
+        busy = "Waiting: the computer is busy with a morph of its own..."
         with self.lock:
             while not self.stopped:
-                job = next((j for j in self.jobs.values() if j.state == QUEUED), None)
+                job = next((j for j in self.jobs.values()
+                            if j.state == QUEUED or j.model_state == QUEUED), None)
                 if job is not None and self.can_start() and self.engine_lock.acquire(blocking=False):
-                    job.state, job.message = RUNNING, "Starting..."
                     self.running = job
-                    return job
-                if job is not None:
-                    job.message = "Waiting: the computer is busy with a morph of its own..."
+                    if job.state == QUEUED:
+                        job.state, job.message = RUNNING, "Starting..."
+                        return job, False
+                    job.model_state, job.model_message = RUNNING, "Starting..."
+                    return job, True
+                if job is not None and job.state == QUEUED:
+                    job.message = busy
+                elif job is not None:
+                    job.model_message = busy
                 self.wake.wait(timeout=0.5)
         return None
 
     def _work(self):
         while True:
-            job = self._next()
-            if job is None:
+            item = self._next()
+            if item is None:
                 return
+            job, model = item
+            if model:
+                self._make_model(job)
+                continue
             self.on_change(job)
             # The app's result on screen is recomposited from the engine's cache
             # (background switches, export): keep it as it was.
@@ -283,7 +334,7 @@ class MorphService:
 
     def _render(self, job: Job):
         seeds = [random.randint(0, 2**32 - 1) for _ in range(job.count)]
-        results = []
+        results, caches = [], []
 
         def status(msg: str):
             job.message = msg if job.count == 1 else f"Result {job.result_index} of {job.count}: {msg}"
@@ -296,17 +347,20 @@ class MorphService:
             params = dataclasses.replace(job.params, seed=seed)
             results.append((self.engine.morph(job.photo, params, status_cb=status, step_cb=step,
                                               cancel_event=job.cancel_event), seed))
+            caches.append(self.engine.get_cache())
         best = 0
         if len(results) > 1:
             job.message = "Picking the most toy-like result..."
             try:
                 scores = self.engine.toy_scores(
                     [r for r, _ in results], source=job.photo, keep_hair=is_person(job.params),
-                    check_colours=checks_colours(job.params))
+                    check_colours=checks_colours(job.params),
+                    studio=studio_images(caches))
                 best = best_index(scores)
             except Exception:  # picking is a convenience; keep the first
                 best = 0
         image, job.seed = results[best]
+        job.cache = caches[best]
         out = io.BytesIO()
         image.save(out, format="PNG")
         thumb = image.convert("RGB")
@@ -315,6 +369,65 @@ class MorphService:
         thumb.save(small, format="JPEG", quality=85)
         job.png, job.thumb = out.getvalue(), small.getvalue()
         job.state, job.message = DONE, "Done."
+
+
+    def _make_model(self, job: Job):
+        """Builds a 3D model of a finished result, then its turntable video, GLB
+        and USDZ. The engine is needed (and locked) only to measure depth."""
+        self.on_change(job)
+
+        def status(msg: str):
+            job.model_message = msg
+
+        saved_cache = self.engine.get_cache()
+        mesh, error = None, None
+        try:
+            self.engine.set_cache(job.cache)
+            mesh = self.engine.toy_model(status_cb=status, max_side=PHONE_MESH_SIDE)
+            if mesh is None:
+                error = "The result's layers are gone."
+        except Exception as exc:
+            error = f"Couldn't build the 3D model: {exc}"
+        finally:
+            self.engine.set_cache(saved_cache)
+            self.engine_lock.release()
+            self.on_change(None)  # the computer can morph again while the video renders
+        if error is None:
+            try:
+                job.model_files = self._model_files(job, mesh)
+            except Exception as exc:
+                error = f"Couldn't make the 3D files: {exc}"
+        with self.lock:
+            if error is None:
+                job.model_state, job.model_message = DONE, "Done."
+            else:
+                job.model_state, job.model_message = FAILED, error
+            self.running = None
+            self.wake.notify_all()
+
+    def _model_files(self, job: Job, mesh) -> Dict[str, bytes]:
+        import tempfile
+
+        import model3d
+
+        files = {".glb": model3d.glb_bytes(mesh), ".usdz": model3d.usdz_bytes(mesh)}
+        exe = model3d.ffmpeg_path()
+        ext = ".mp4" if exe and model3d.video_codec_args(
+            ".mp4", model3d.ffmpeg_encoders(exe)) else ".webp"
+
+        def progress(k: int, n: int):
+            job.model_progress = k / float(n)
+            job.model_message = f"Making the turntable video: frame {k} of {n}"
+
+        with tempfile.TemporaryDirectory(prefix="vinyl-morph-") as tmp:
+            path = os.path.join(tmp, "turntable" + ext)
+            if not model3d.write_turntable(model3d.TurntableRenderer(mesh), path,
+                                           size=PHONE_VIDEO_SIZE, progress=progress,
+                                           cancelled=lambda: self.stopped):
+                raise RuntimeError("stopped")
+            with open(path, "rb") as f:
+                files[ext] = f.read()
+        return files
 
 
 # ----------------------------------------------------------------- QR code
@@ -692,6 +805,24 @@ class PhoneServer:
                 if self.command != "HEAD":
                     self.wfile.write(body)
 
+            def _send_file(self, body: bytes, ctype: str, headers: dict):
+                """Sends `body`, or the byte range asked for: Safari on iPhones
+                only plays videos from servers that answer range requests."""
+                headers = dict(headers, **{"Accept-Ranges": "bytes"})
+                match = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+                if not match or not (match.group(1) or match.group(2)):
+                    return self._send(200, body, ctype, headers)
+                size = len(body)
+                if match.group(1):
+                    start = int(match.group(1))
+                    end = min(int(match.group(2)), size - 1) if match.group(2) else size - 1
+                else:  # the last N bytes
+                    start, end = max(0, size - int(match.group(2))), size - 1
+                if start >= size or start > end:
+                    return self._send(416, b"", ctype, {"Content-Range": f"bytes */{size}"})
+                headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+                return self._send(206, body[start:end + 1], ctype, headers)
+
             def _json(self, code: int, data, headers: Optional[dict] = None):
                 self._send(code, json.dumps(data).encode(), "application/json", headers)
 
@@ -755,6 +886,15 @@ class PhoneServer:
                         disposition = "attachment" if "download" in parse_qs(url.query) else "inline"
                         return self._send(200, job.png, "image/png",
                                           {"Content-Disposition": f'{disposition}; filename="{name}"'})
+                    if len(parts) == 4 and parts[3].startswith("model."):
+                        ext = "." + parts[3].split(".", 1)[1]
+                        data = job.model_files.get(ext)
+                        if data is None or ext not in MODEL_TYPES:
+                            return self._json(404, {"error": "make the 3D model first"})
+                        name = f"vinyl-morph-{job.seed}{ext}"
+                        disposition = "attachment" if "download" in parse_qs(url.query) else "inline"
+                        return self._send_file(data, MODEL_TYPES[ext], {
+                            "Content-Disposition": f'{disposition}; filename="{name}"'})
                 return self._json(404, {"error": "not found"})
 
             def do_POST(self):
@@ -795,6 +935,12 @@ class PhoneServer:
                     job = server.service.submit(photo, params, count)
                     return self._json(200, server.service.status(job.id))
                 parts = path.strip("/").split("/")
+                if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "model":
+                    self._body(1024)
+                    problem = server.service.request_model(parts[2])
+                    if problem:
+                        return self._json(409, {"error": problem})
+                    return self._json(200, server.service.status(parts[2]))
                 if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel":
                     self._body(1024)  # an empty body, if any
                     if server.service.cancel(parts[2]):
@@ -872,6 +1018,11 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
 .strip img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; cursor: pointer;
              border: 1px solid var(--line); }
+.model { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.model video, .model .turntable { width: 100%; border-radius: 10px; display: block; background: #222428; }
+.ar { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--accent);
+      text-decoration: none; font-weight: 600; }
+.ar img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -937,6 +1088,25 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
         <a id="save" class="button secondary" download>Save</a>
         <button id="share" class="secondary" hidden>Share</button>
         <button id="again" class="secondary">Morph again</button>
+      </div>
+      <div id="model-box" class="model">
+        <button id="make3d" class="secondary" style="width:100%">Make 3D model</button>
+        <p class="hint" id="model-hint">A model you can turn around, save, or 3D-print. The back is a guess.</p>
+        <p id="model-text" class="hint" hidden></p>
+        <progress id="model-bar" max="1" value="0" hidden></progress>
+        <p id="model-error" class="error" hidden></p>
+        <div id="model-ready" hidden>
+          <video id="turntable" autoplay loop muted playsinline hidden></video>
+          <img id="turntable-img" class="turntable" alt="The toy turning around" hidden>
+          <div id="ar-row" hidden>
+            <a id="ar" class="ar" rel="ar"><img id="ar-img" alt="View in your room"></a>
+            <p class="hint" style="margin-top:4px">Tap the picture to see the toy in your room (AR).</p>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <a id="save-video" class="button secondary" download>Save video</a>
+            <a id="save-glb" class="button secondary" download>Save 3D model</a>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -1091,8 +1261,62 @@ function showResult(s, beforeUrl) {
   $("result-card").hidden = false;
   $("share").hidden = !(navigator.canShare && window.File);
   $("result-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  shown = s;
+  showModel(s);
   loadRecent();
 }
+
+// ---- 3D model of the result shown
+let shown = null, modelTimer = null;
+const canAR = (() => { const a = document.createElement("a"); return a.relList && a.relList.supports && a.relList.supports("ar"); })();
+
+function showModel(s) {
+  clearTimeout(modelTimer);
+  const m = s.model || { state: "", files: [], possible: false };
+  const base = "/api/jobs/" + s.id + "/model";
+  const working = m.state === "queued" || m.state === "running";
+  $("make3d").hidden = m.state === "done" || working;
+  $("make3d").disabled = !m.possible;
+  $("model-hint").textContent = m.possible ? "A model you can turn around, save, or 3D-print. The back is a guess."
+                                           : "Only the latest results can be made 3D. Morph the photo again.";
+  $("model-hint").hidden = m.state === "done" || working;
+  $("model-text").hidden = !working; $("model-bar").hidden = !working;
+  $("model-error").hidden = m.state !== "failed";
+  if (m.state === "failed") $("model-error").textContent = m.message;
+  if (working) {
+    $("model-text").textContent = m.message;
+    if (m.progress > 0) $("model-bar").value = m.progress; else $("model-bar").removeAttribute("value");
+    modelTimer = setTimeout(pollModel, 1000);
+  }
+  $("model-ready").hidden = m.state !== "done";
+  if (m.state === "done") {
+    const video = m.files.includes(".mp4") ? ".mp4" : ".webp";
+    const v = $("turntable"), im = $("turntable-img");
+    v.hidden = video !== ".mp4"; im.hidden = video === ".mp4";
+    if (video === ".mp4") { if (v.dataset.src !== base + ".mp4") { v.dataset.src = base + ".mp4"; v.src = base + ".mp4"; } }
+    else im.src = base + ".webp";
+    $("save-video").href = base + video + "?download=1";
+    $("save-video").setAttribute("download", "vinyl-morph-" + s.seed + "-turntable" + video);
+    $("save-glb").href = base + ".glb?download=1";
+    $("save-glb").setAttribute("download", "vinyl-morph-" + s.seed + ".glb");
+    $("ar-row").hidden = !(canAR && m.files.includes(".usdz"));
+    $("ar").href = base + ".usdz"; $("ar-img").src = "/api/jobs/" + s.id + "/thumb";
+  }
+}
+
+async function pollModel() {
+  if (!shown) return;
+  try { shown = await api("/api/jobs/" + shown.id); } catch (e) { return; }
+  showModel(shown);
+}
+
+$("make3d").onclick = async () => {
+  if (!shown) return;
+  $("make3d").disabled = true; $("model-error").hidden = true;
+  try { shown = await api("/api/jobs/" + shown.id + "/model", { method: "POST" }); }
+  catch (e) { $("make3d").disabled = false; showError("model-error", e.message); return; }
+  showModel(shown);
+};
 
 const img = $("result");
 const showBefore = () => { if (img.dataset.before) img.src = img.dataset.before; };

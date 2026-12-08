@@ -10,7 +10,7 @@ import struct
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 APP_ID = "io.github.gshoe2006.VinylMorph"
 APP_WEBSITE = "https://github.com/Gshoe2006/Vinyl-Morph"
 
@@ -195,6 +195,13 @@ def checks_colours(params: "MorphParams") -> bool:
     """Whether picking should mark down colours the photo doesn't have: not
     with a finish that adds colour on purpose, or a LoRA that may recolour."""
     return params.vinyl_style == "natural" and not params.lora_path
+
+
+def studio_images(caches) -> Optional[list]:
+    """Each result on the studio grey, from its cached layers, for picking's
+    colour checks; None unless every result has them."""
+    studio = [getattr(c, "morphed_studio", None) for c in caches]
+    return studio if studio and all(s is not None for s in studio) else None
 
 
 def best_index(scores: List[float]) -> int:

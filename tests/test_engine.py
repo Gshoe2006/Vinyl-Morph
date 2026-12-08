@@ -432,6 +432,32 @@ def test_picking_marks_down_a_new_vivid_colour(monkeypatch):
     assert engine.toy_scores([plain, patched], source=photo) == [0.0, 0.0]
 
 
+def test_the_colour_check_uses_the_toy_on_the_studio_grey(monkeypatch):
+    # Results come on the chosen background; on the photo, the grass would be
+    # counted as toy and dilute a red belly to nothing.
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    photo = Image.new("RGB", (128, 128), (60, 120, 50))     # grass
+    photo.paste((200, 140, 90), (32, 32, 96, 96))           # a tan dog in the middle
+    dog = Image.new("L", (128, 128), 0)
+    dog.paste(255, (32, 32, 96, 96))
+    engine.photo_subject_mask = lambda _photo: dog
+
+    def toy(belly, background):
+        im = background.copy()
+        im.paste((210, 150, 95), (32, 32, 96, 96))
+        if belly:
+            im.paste((235, 20, 30), (32, 80, 96, 96))
+        return im
+
+    grey = Image.new("RGB", (128, 128), backend.STUDIO_BG)
+    on_photo = [toy(False, photo), toy(True, photo)]
+    on_grey = [toy(False, grey), toy(True, grey)]
+    assert engine.new_colour_fractions(on_grey, photo) == pytest.approx([0.0, 0.25])
+    engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))
+    scores = engine.toy_scores(on_photo, source=photo, check_colours=True, studio=on_grey)
+    assert scores[1] < scores[0] - 0.5 * backend.NEW_COLOUR_WEIGHT * 0.25
+
+
 def test_picking_marks_down_a_changed_hue(monkeypatch):
     # The corgi turned yellow: no colour more vivid than its orange fur, only different.
     engine, _made, _cuts = _fake_rembg(monkeypatch)

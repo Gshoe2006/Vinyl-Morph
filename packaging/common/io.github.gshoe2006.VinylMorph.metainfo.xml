@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.6.1" date="2026-12-08">
+      <description>
+        <p>Make 3D models from the phone page, and see them in your room on iPhone and iPad (USDZ). The back of a model follows the body, MP4 works in the Flatpak, and the automatic pick spots new colour patches whatever the background.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-08">
       <description>
         <p>A 3D model of the toy, built from its depth: turn it around, then save a photo, a turntable video, or the model as GLB or STL for 3D printing.</p>

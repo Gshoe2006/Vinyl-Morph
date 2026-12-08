@@ -49,6 +49,7 @@ from core import (
     VALVE_STYLES,
     __version__,
     best_index,
+    studio_images,
     checks_colours,
     is_person,
 )
@@ -2306,7 +2307,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self, src_img: Image.Image, params_list: List[MorphParams], cancel_event: threading.Event
     ):
         count = len(params_list)
-        images = []
+        images, caches = [], []
         for idx, params in enumerate(params_list):
             noun = "Draft" if params.preview else "Variation"
             prefix = f"{noun} {idx + 1}/{count}: " if count > 1 else ""
@@ -2340,6 +2341,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 return
             cache = self.engine.get_cache()
             images.append(out_img)
+            caches.append(cache)
             variation = Variation(out_img, cache, params.seed, preview=params.preview)
             GLib.idle_add(self._on_variation_done, variation, params, count)
         scores = None
@@ -2350,6 +2352,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     images, source=src_img, keep_hair=is_person(params_list[0]),
                     check_colours=checks_colours(params_list[0]),
                     subject_mask=params_list[0].subject_mask,
+                    studio=studio_images(caches),
                 )
             except Exception:
                 scores = None  # picking is a convenience; the results stand without it
@@ -2656,7 +2659,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     try:
                         scores = self.engine.toy_scores(
                             [r[0] for r in results], source=photo, keep_hair=is_person(base_params),
-                            check_colours=checks_colours(base_params))
+                            check_colours=checks_colours(base_params),
+                            studio=studio_images([r[1] for r in results]))
                         out_img, cache, params = results[best_index(scores)]
                     except Exception:
                         out_img, cache, params = results[0]  # picking is a convenience

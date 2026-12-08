@@ -13,6 +13,7 @@ import os
 import shutil
 import struct
 import subprocess
+import zlib
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -24,6 +25,8 @@ TEXTURE_MAX_SIDE = 1024     # height of each half of the texture atlas
 GLB_HEIGHT_M = 0.3          # a 30 cm tall toy in Blender and viewers
 STL_HEIGHT_MM = 100.0       # a 10 cm tall print
 BACK_DEPTH = 0.85           # the back bulges a little less than the front
+BACK_SHAPE = 0.6           # how much of the front's broad shape the back mirrors
+                            # (a pooltoy is about as round behind as in front; faces don't show)
 PUFF_REACH = 0.8            # how far in from the outline the balloon keeps rising
 SEAM_SLOPE = 2.0            # steepest rise from the seam, in cells per cell (about 63 degrees)
 
@@ -213,8 +216,15 @@ def build_relief(
         fade = fade * fade * (3 - 2 * fade)
         front = pillow + detail * 0.45 * reach * shape * fade
         front = np.maximum(front, 0.25 * pillow)
+        # The back mirrors the front's body shape (a belly, a rounder head,
+        # limbs standing out) but not its small features (eyes, a snout).
+        rounded = 0.4 * (broad - 0.5) + 1.0 * (_blur(d, reach * 0.25) - broad)
+        back = pillow + BACK_SHAPE * detail * 0.45 * reach * rounded * fade
+        back = np.maximum(back, 0.5 * pillow)
+    else:
+        back = pillow
     front = front * mask
-    back = BACK_DEPTH * pillow
+    back = BACK_DEPTH * back * mask
 
     # Texture atlas: the front colours, and a softened copy for the guessed back.
     filled = fill_outside(rgb.crop(box), alpha_crop)
@@ -400,9 +410,124 @@ def stl_bytes(mesh: ReliefMesh, height_mm: float = STL_HEIGHT_MM) -> bytes:
     return header + struct.pack("<I", len(tri)) + data.tobytes()
 
 
+def _usd_tuples(rows: np.ndarray) -> str:
+    return ", ".join("(" + ", ".join(f"{v:.6g}" for v in row) + ")" for row in rows.tolist())
+
+
+def usdz_bytes(mesh: ReliefMesh, height_m: float = GLB_HEIGHT_M) -> bytes:
+    """A USDZ file (what iPhones and iPads open in AR Quick Look): the mesh
+    standing on the ground, textured, as a text USD layer and a PNG."""
+    pos = mesh.positions.astype(np.float64) * height_m
+    pos[:, 1] -= pos[:, 1].min()
+    normals = vertex_normals(mesh.positions, mesh.triangles)
+    st = np.stack([mesh.uvs[:, 0], 1.0 - mesh.uvs[:, 1]], axis=1)  # USD's origin is bottom-left
+    tri = mesh.triangles
+    lo, hi = pos.min(axis=0), pos.max(axis=0)
+    png = io.BytesIO()
+    mesh.atlas.save(png, format="PNG", optimize=True)
+    material = "/Root/Materials/Vinyl"
+    usda = f"""#usda 1.0
+(
+    customLayerData = {{
+        string creator = "Vinyl-Morph"
+    }}
+    defaultPrim = "Root"
+    metersPerUnit = 1
+    upAxis = "Y"
+)
+
+def Xform "Root" (
+    kind = "component"
+)
+{{
+    def Mesh "Pooltoy" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {{
+        float3[] extent = [{_usd_tuples(np.stack([lo, hi]))}]
+        int[] faceVertexCounts = [{", ".join(["3"] * len(tri))}]
+        int[] faceVertexIndices = [{", ".join(map(str, tri.ravel().tolist()))}]
+        rel material:binding = <{material}>
+        normal3f[] normals = [{_usd_tuples(normals)}] (
+            interpolation = "vertex"
+        )
+        point3f[] points = [{_usd_tuples(pos)}]
+        texCoord2f[] primvars:st = [{_usd_tuples(st)}] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+    }}
+
+    def Scope "Materials"
+    {{
+        def Material "Vinyl"
+        {{
+            token outputs:surface.connect = <{material}/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {{
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor.connect = <{material}/Texture.outputs:rgb>
+                float inputs:metallic = 0
+                float inputs:roughness = 0.25
+                token outputs:surface
+            }}
+
+            def Shader "St"
+            {{
+                uniform token info:id = "UsdPrimvarReader_float2"
+                string inputs:varname = "st"
+                float2 outputs:result
+            }}
+
+            def Shader "Texture"
+            {{
+                uniform token info:id = "UsdUVTexture"
+                asset inputs:file = @textures/vinyl.png@
+                float2 inputs:st.connect = <{material}/St.outputs:result>
+                token inputs:wrapS = "clamp"
+                token inputs:wrapT = "clamp"
+                token inputs:sourceColorSpace = "sRGB"
+                float3 outputs:rgb
+            }}
+        }}
+    }}
+}}
+"""
+    return _aligned_zip([("model.usda", usda.encode("utf-8")),
+                         ("textures/vinyl.png", png.getvalue())])
+
+
+def _aligned_zip(files: List[Tuple[str, bytes]]) -> bytes:
+    """An uncompressed zip whose file contents start on 64-byte boundaries, as
+    USDZ requires (padding goes in each local header's extra field)."""
+    out, central = bytearray(), bytearray()
+    dos_date = (1 << 5) | 1  # 1980-01-01
+    for name, data in files:
+        raw = name.encode("utf-8")
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        offset = len(out)
+        pad = -(offset + 30 + len(raw) + 4) % 64
+        extra = struct.pack("<HH", 0x1986, pad) + b"\0" * pad
+        out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, dos_date, crc,
+                           len(data), len(data), len(raw), len(extra)) + raw + extra
+        out += data
+        central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, 0, 0, 0, dos_date,
+                               crc, len(data), len(data), len(raw), 0, 0, 0, 0, 0, offset) + raw
+    start = len(out)
+    out += central
+    out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(files), len(files), len(central),
+                       start, 0)
+    return bytes(out)
+
+
+MODEL_FORMATS = {".glb": glb_bytes, ".stl": stl_bytes, ".usdz": usdz_bytes}
+
+
 def save_model(mesh: ReliefMesh, path: str) -> None:
-    """Saves as STL when the name ends in .stl, else as GLB."""
-    data = stl_bytes(mesh) if path.lower().endswith(".stl") else glb_bytes(mesh)
+    """Saves as STL or USDZ by the name's ending, else as GLB."""
+    ext = os.path.splitext(path)[1].lower()
+    data = MODEL_FORMATS.get(ext, glb_bytes)(mesh)
     with open(path, "wb") as f:
         f.write(data)
 
@@ -623,14 +748,58 @@ def write_turntable(
     return total
 
 
+_ENCODERS: Dict[str, frozenset] = {}
+
+# Best first. H.264 isn't in every ffmpeg (the Flatpak runtime has it only with
+# its codecs-extra add-on); MPEG-4 part 2 is built into all of them.
+VIDEO_CODECS = {
+    ".mp4": [
+        ("libx264", ["-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium"]),
+        ("libopenh264", ["-pix_fmt", "yuv420p", "-b:v", "4M"]),
+        ("mpeg4", ["-pix_fmt", "yuv420p", "-q:v", "2"]),
+    ],
+    ".webm": [
+        ("libvpx-vp9", ["-pix_fmt", "yuv420p", "-crf", "30", "-b:v", "0"]),
+        ("libvpx", ["-pix_fmt", "yuv420p", "-crf", "8", "-b:v", "4M"]),
+    ],
+}
+
+
+def ffmpeg_encoders(exe: str) -> frozenset:
+    """The names of the video encoders this ffmpeg has (cached)."""
+    if exe not in _ENCODERS:
+        try:
+            out = subprocess.run([exe, "-hide_banner", "-encoders"], capture_output=True,
+                                 text=True, timeout=20).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        names = set()
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0].startswith("V") and len(parts[0]) == 6:
+                names.add(parts[1])
+        _ENCODERS[exe] = frozenset(names)
+    return _ENCODERS[exe]
+
+
+def video_codec_args(ext: str, encoders: frozenset) -> Optional[List[str]]:
+    """ffmpeg arguments for the best encoder available for `ext`, or None."""
+    for name, args in VIDEO_CODECS.get(ext, []):
+        if name in encoders:
+            extra = ["-movflags", "+faststart"] if ext == ".mp4" else []
+            return ["-c:v", name] + args + extra
+    return None
+
+
 def _encode_ffmpeg(frames, path: str, size: int, fps: int, total: int, ext: str) -> int:
     exe = ffmpeg_path()
     if exe is None:
         raise VideoError("MP4 and WebM videos need ffmpeg installed. "
                          "Save as .webp or .gif instead, or install ffmpeg.")
-    codec = (["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
-              "-movflags", "+faststart"] if ext == ".mp4"
-             else ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p", "-crf", "30", "-b:v", "0"])
+    codec = video_codec_args(ext, ffmpeg_encoders(exe))
+    if codec is None:
+        raise VideoError(f"This ffmpeg can't write {ext[1:].upper()} videos. "
+                         "Save as .webp or .gif instead.")
     cmd = [exe, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
            "-s", f"{size}x{size}", "-r", str(fps), "-i", "-"] + codec + [path]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)

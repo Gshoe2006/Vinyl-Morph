@@ -7,7 +7,7 @@ import subprocess
 import sys
 from collections import OrderedDict
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -132,7 +132,7 @@ class CachedMorphLayers:
     output_size: str = OUTPUT_SIZE_ORIGINAL
     edge_softness: float = 1.0  # final_alpha is kept sharp; this blur is applied when compositing
     depth: Optional[np.ndarray] = None   # depth of morphed_studio, made for 3D models
-    model: Optional[Any] = None          # the model3d.ReliefMesh built from it
+    models: Dict[int, Any] = field(default_factory=dict)  # model3d.ReliefMesh by grid size
 
 
 def list_devices() -> List[Tuple[str, str]]:
@@ -371,24 +371,28 @@ class InflatoEngine:
             align_corners=False,
         ).squeeze()
 
-    def toy_model(self, status_cb: Optional[Callable[[str], None]] = None):
+    def toy_model(self, status_cb: Optional[Callable[[str], None]] = None,
+                  max_side: Optional[int] = None):
         """A 3D relief model (model3d.ReliefMesh) of the selected result, built
-        from its depth and cut-out. Kept with the result. None without one."""
+        from its depth and cut-out, `max_side` cells along its longer side (a
+        smaller model for phones). Kept with the result. None without one."""
         import model3d
 
         c = self._cache
         if c is None:
             return None
-        if c.model is None:
+        max_side = max_side or model3d.MESH_MAX_SIDE
+        if max_side not in c.models:
             notify = status_cb or (lambda _m: None)
             if c.depth is None:
                 self._ensure_depth_model(notify)
                 notify("Measuring the toy's depth...")
                 c.depth = self._raw_depth(c.morphed_studio.convert("RGB")).cpu().numpy()
             notify("Building the 3D model...")
-            relief = model3d.build_relief(c.morphed_studio, c.final_alpha, c.depth)
-            c.model = model3d.relief_mesh(relief)
-        return c.model
+            relief = model3d.build_relief(c.morphed_studio, c.final_alpha, c.depth,
+                                          max_side=max_side)
+            c.models[max_side] = model3d.relief_mesh(relief)
+        return c.models[max_side]
 
     def _ensure_rembg(self, notify: Callable[[str], None]):
         if self.rembg_session is None:
@@ -460,13 +464,17 @@ class InflatoEngine:
         self, images: List[Image.Image], source: Optional[Image.Image] = None,
         keep_hair: bool = False, check_colours: bool = False,
         subject_mask: Optional[Image.Image] = None,
+        studio: Optional[List[Image.Image]] = None,
     ) -> List[float]:
         """How good each result is compared with the others (higher is better):
         how toy-like it looks; with keep_hair (for a person), whether they kept
         their hair if the photo shows it, and their skin tone if the photo shows
         their face large enough; with check_colours, whether it added a patch
         of colour the photo doesn't have (on the subject: subject_mask when the
-        user painted one). The values only mean something relative to each other."""
+        user painted one). studio holds each result on the studio grey
+        (CachedMorphLayers.morphed_studio): the colour checks need it, as a result
+        on the photo or a colour background would count that as toy. The values
+        only mean something relative to each other."""
         sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
         toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
         photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
@@ -482,11 +490,12 @@ class InflatoEngine:
             changed = self.skin_tone_changes(images, source)
             scores = [s - SKIN_WEIGHT * max(0.0, c - SKIN_FREE) for s, c in zip(scores, changed)]
         if check_colours and source is not None:
-            new = self.new_colour_fractions(images, source, subject_mask)
+            toys = studio if studio is not None else images
+            new = self.new_colour_fractions(toys, source, subject_mask)
             scores = [s - NEW_COLOUR_WEIGHT * max(0.0, f - NEW_COLOUR_FREE)
                       for s, f in zip(scores, new)]
             if not keep_hair:  # tuned on animals; people have the skin tone check
-                turned = self.hue_change_fractions(images, source, subject_mask)
+                turned = self.hue_change_fractions(toys, source, subject_mask)
                 scores = [s - HUE_CHANGE_WEIGHT * max(0.0, f - HUE_CHANGE_FREE)
                           for s, f in zip(scores, turned)]
         return scores

@@ -110,7 +110,8 @@ class ModelViewer:
         self.model_btn = Gtk.Button(label="Save Model…")
         self.model_btn.add_css_class("suggested-action")
         self.model_btn.set_tooltip_text(
-            "Save the 3D model: .glb (textured, for viewers and Blender) or .stl (for 3D printing)")
+            "Save the 3D model: .glb (textured, for viewers and Blender), .stl (for 3D printing) "
+            "or .usdz (for AR on iPhone and iPad)")
         self.model_btn.connect("clicked", lambda _b: self._ask(
             "Save 3D Model", "pooltoy_3d.glb", self._save_model))
         buttons.append(self.model_btn)

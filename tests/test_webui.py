@@ -47,7 +47,8 @@ class FakeEngine:
         shade = params.seed % 256
         return Image.new("RGB", (64, 64), (shade, 0, 0))
 
-    def toy_scores(self, images, source=None, keep_hair=False, check_colours=False, subject_mask=None):
+    def toy_scores(self, images, source=None, keep_hair=False, check_colours=False, subject_mask=None,
+                   studio=None):
         # The reddest result wins.
         return [float(im.getpixel((0, 0))[0]) for im in images]
 
@@ -490,3 +491,135 @@ def test_https_server(tmp_path):
 def test_local_address_is_an_ipv4_address():
     parts = webui.local_address().split(".")
     assert len(parts) == 4 and all(p.isdigit() for p in parts)
+
+
+# ------------------------------------------------------------- 3D models
+
+class ModelEngine(FakeEngine):
+    """Makes a small real 3D model, remembering which result it was asked for."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.model_calls = []
+        self.lock = None
+
+    def morph(self, img, params, **kw):
+        image = super().morph(img, params, **kw)
+        self.cache = f"layers {params.seed}"
+        return image
+
+    def toy_model(self, status_cb=None, max_side=None):
+        model3d = pytest.importorskip("model3d")
+        from PIL import ImageDraw
+
+        self.model_calls.append((self.cache, max_side, self.lock.locked() if self.lock else None))
+        rgb = Image.new("RGB", (64, 64), (200, 80, 40))
+        alpha = Image.new("L", (64, 64), 0)
+        ImageDraw.Draw(alpha).ellipse((8, 8, 56, 56), fill=255)
+        return model3d.relief_mesh(model3d.build_relief(rgb, alpha, None, max_side=24))
+
+
+def test_3d_model_over_http(monkeypatch):
+    pytest.importorskip("numpy")
+    monkeypatch.setattr(webui, "PHONE_VIDEO_SIZE", 64)
+    engine = ModelEngine()
+    service = webui.MorphService(engine)
+    engine.lock = service.engine_lock
+    srv = webui.PhoneServer(service, host="127.0.0.1", port=0, pin="123456")
+    srv.start()
+    try:
+        _, cookie = login(srv)
+        resp, body = request(srv, "POST", "/api/morph?variations=2", photo_bytes(), cookie=cookie)
+        job = json.loads(body)
+        status = wait_for(service, job["id"])
+        assert status["model"] == {"state": "", "message": "", "progress": 0.0, "files": [],
+                                   "possible": True}
+        resp, _ = request(srv, "GET", f"/api/jobs/{job['id']}/model.glb", cookie=cookie)
+        assert resp.status == 404  # not made yet
+        resp, _ = request(srv, "POST", "/api/jobs/nope/model", cookie=cookie)
+        assert resp.status == 409
+
+        resp, body = request(srv, "POST", f"/api/jobs/{job['id']}/model", cookie=cookie)
+        assert resp.status == 200 and json.loads(body)["model"]["state"] in ("queued", "running", "done")
+        end = time.time() + 30
+        while service.status(job["id"])["model"]["state"] not in ("done", "failed"):
+            assert time.time() < end, service.status(job["id"])
+            time.sleep(0.05)
+        model = service.status(job["id"])["model"]
+        assert model["state"] == "done", model
+        video = ".mp4" if ".mp4" in model["files"] else ".webp"
+        assert {".glb", ".usdz", video} == set(model["files"])
+        # Built from the kept (redder, second) result, while holding the engine,
+        # at the phone's size; the app's own result is put back afterwards.
+        kept_seed = status["seed"]
+        assert engine.model_calls == [(f"layers {kept_seed}", webui.PHONE_MESH_SIDE, True)]
+        assert engine.cache == "app-cache" and not service.engine_lock.locked()
+
+        resp, glb = request(srv, "GET", f"/api/jobs/{job['id']}/model.glb?download=1", cookie=cookie)
+        assert resp.getheader("Content-Type") == "model/gltf-binary" and glb[:4] == b"glTF"
+        assert resp.getheader("Content-Disposition").startswith("attachment;")
+        resp, usdz = request(srv, "GET", f"/api/jobs/{job['id']}/model.usdz", cookie=cookie)
+        assert resp.getheader("Content-Type") == "model/vnd.usdz+zip" and usdz[:2] == b"PK"
+        resp, whole = request(srv, "GET", f"/api/jobs/{job['id']}/model{video}", cookie=cookie)
+        assert resp.status == 200 and resp.getheader("Accept-Ranges") == "bytes"
+        # Range requests, which Safari needs to play a video.
+        resp, part = request(srv, "GET", f"/api/jobs/{job['id']}/model{video}",
+                             headers={"Range": "bytes=0-1"}, cookie=cookie)
+        assert resp.status == 206 and part == whole[:2]
+        assert resp.getheader("Content-Range") == f"bytes 0-1/{len(whole)}"
+        resp, part = request(srv, "GET", f"/api/jobs/{job['id']}/model{video}",
+                             headers={"Range": "bytes=-10"}, cookie=cookie)
+        assert resp.status == 206 and part == whole[-10:]
+        resp, _ = request(srv, "GET", f"/api/jobs/{job['id']}/model{video}",
+                          headers={"Range": f"bytes={len(whole)}-"}, cookie=cookie)
+        assert resp.status == 416
+        resp, _ = request(srv, "GET", f"/api/jobs/{job['id']}/model.stl", cookie=cookie)
+        assert resp.status == 404
+        # Asking again doesn't build it again.
+        assert service.request_model(job["id"]) is None
+        time.sleep(0.2)
+        assert len(engine.model_calls) == 1
+    finally:
+        srv.stop()
+
+
+def test_only_the_latest_results_can_be_made_3d():
+    service = webui.MorphService(ModelEngine())
+    params, _ = webui.params_from_options({})
+    ids = []
+    for _ in range(webui.KEEP_3D + 2):
+        ids.append(service.submit(Image.new("RGB", (10, 10)), params, 1).id)
+        wait_for(service, ids[-1])
+    assert not service.status(ids[0])["model"]["possible"]
+    assert service.status(ids[-1])["model"]["possible"]
+    assert "too old" in service.request_model(ids[0])
+    assert service.get(ids[0]).cache is None
+    service.stop()
+
+
+def test_a_failed_3d_model_is_reported_and_frees_the_engine():
+    class Broken(ModelEngine):
+        def toy_model(self, status_cb=None, max_side=None):
+            raise RuntimeError("no depth model")
+
+    engine = Broken()
+    service = webui.MorphService(engine)
+    params, _ = webui.params_from_options({})
+    job = service.submit(Image.new("RGB", (10, 10)), params, 1)
+    wait_for(service, job.id)
+    assert service.request_model(job.id) is None
+    end = time.time() + 5
+    while service.status(job.id)["model"]["state"] != "failed":
+        assert time.time() < end
+        time.sleep(0.02)
+    assert "no depth model" in service.status(job.id)["model"]["message"]
+    assert not service.engine_lock.locked() and engine.cache == "app-cache"
+    # It can be tried again.
+    assert service.request_model(job.id) is None
+    service.stop()
+
+
+def test_page_has_the_3d_controls(server):
+    _, body = request(server, "GET", "/")
+    for needle in (b'id="make3d"', b'rel="ar"', b'id="turntable"', b'id="save-glb"'):
+        assert needle in body

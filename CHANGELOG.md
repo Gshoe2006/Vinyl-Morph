@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-08
+
+### Added
+- **3D from the phone:** under a phone result, *Make 3D model* builds the toy's 3D model on the
+  computer and shows it turning. Save the video (MP4) or the model (`.glb`); on an iPhone or
+  iPad, tap the picture below it to see the toy in your room with AR Quick Look (`.usdz`). The latest
+  4 results can be made 3D.
+- `.usdz` models (for AR on iPhone and iPad) from *Save Model…* and `--model usdz`.
+
+### Changed
+- The back of a 3D model follows the toy's body (a fuller back behind a belly, a rounder
+  head) instead of being a plain cushion; small features like a snout still stay in front.
+- Turntable MP4s use whichever H.264 encoder ffmpeg has, or its built-in MPEG-4 encoder,
+  so MP4 works in the Flatpak and with ffmpeg builds without libx264.
+
+### Fixed
+- The automatic pick's colour checks looked at the result on its chosen background: on the
+  photo or a colour, the background counted as toy and hid a new colour patch. They now look
+  at the toy on the studio grey.
+
 ## [0.6.0] - 2026-12-08
 
 ### Added

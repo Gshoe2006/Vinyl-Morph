@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-08
+
 ### Added
 - **Free Memory** in the menu unloads the AI models, and **Free memory when idle** in
   Preferences does it after 5, 15 (the default) or 60 minutes without a morph, or never. The

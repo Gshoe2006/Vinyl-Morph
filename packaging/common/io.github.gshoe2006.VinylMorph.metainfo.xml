@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.6.4" date="2026-12-08">
+      <description>
+        <p>Much less memory: a morph on a 16 GB graphics card used 21 GB of RAM and now uses about 3 GB. Free Memory in the menu unloads the AI models, and Preferences can do it automatically when idle.</p>
+      </description>
+    </release>
     <release version="0.6.3" date="2026-12-08">
       <description>
         <p>The first-time download is smaller: the model that picks the best variation downloads when first needed. 3D models of people are dressed the same at the back, the phone page shows download progress, and the automatic pick catches plain areas turned vivid.</p>

@@ -197,6 +197,13 @@ def checks_colours(params: "MorphParams") -> bool:
     return params.vinyl_style == "natural" and not params.lora_path
 
 
+def studio_images(caches) -> Optional[list]:
+    """Each result on the studio grey, from its cached layers, for picking's
+    colour checks; None unless every result has them."""
+    studio = [getattr(c, "morphed_studio", None) for c in caches]
+    return studio if studio and all(s is not None for s in studio) else None
+
+
 def best_index(scores: List[float]) -> int:
     """Index of the highest score; the first one on a tie."""
     return max(range(len(scores)), key=lambda i: (scores[i], -i))

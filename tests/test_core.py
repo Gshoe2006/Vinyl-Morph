@@ -237,6 +237,14 @@ def test_turbo_quality_round_trips_and_is_its_own_choice():
     assert core.params_to_settings(core.MorphParams(steps=8))["quality"] == "fast"
 
 
+def test_studio_images_come_from_every_cache_or_none():
+    from types import SimpleNamespace
+    caches = [SimpleNamespace(morphed_studio="a"), SimpleNamespace(morphed_studio="b")]
+    assert core.studio_images(caches) == ["a", "b"]
+    assert core.studio_images(caches + [None]) is None
+    assert core.studio_images([]) is None
+
+
 def test_best_index_picks_the_highest_and_the_first_on_a_tie():
     assert core.best_index([0.2, 0.9, 0.4]) == 1
     assert core.best_index([0.5, 0.5]) == 0

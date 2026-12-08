@@ -1,5 +1,6 @@
 """Checks of the 3D relief models: their shape, the GLB and STL files, renders
 and turntable videos. numpy and PIL only; no models are loaded."""
+import io
 import json
 import struct
 
@@ -57,6 +58,25 @@ def test_relief_is_puffy_in_front_and_behind():
     # The atlas holds the front colours, then a softened copy for the back.
     aw = relief.atlas.width // 2
     assert relief.atlas.width == 2 * aw
+
+
+def test_back_follows_the_body_but_not_small_features():
+    size = 128
+    rgb, alpha, _ = disk_toy(size)
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    belly = np.exp(-((xx - 64) ** 2 + (yy - 80) ** 2) / (2 * 18.0 ** 2))   # a big bulge low down
+    nose = np.exp(-((xx - 64) ** 2 + (yy - 50) ** 2) / (2 * 2.0 ** 2))     # a small snout
+    plain = model3d.build_relief(rgb, alpha, None, max_side=64)
+    shaped = model3d.build_relief(rgb, alpha, belly + nose, max_side=64)
+    # Grid rows of the belly and the snout (the grid covers the disk plus a margin).
+    h, w = shaped.mask.shape
+    row = lambda y: int(round((y - 16 + 2) / (96 + 4) * h))  # noqa: E731
+    belly_gain = shaped.back[row(80), w // 2] / plain.back[row(80), w // 2]
+    nose_front = shaped.front[row(50), w // 2] - shaped.front[row(46), w // 2]
+    nose_back = shaped.back[row(50), w // 2] - shaped.back[row(46), w // 2]
+    assert belly_gain > 1.05                     # the back is fuller behind the belly
+    assert nose_front > 0.5                      # the snout stands out in front
+    assert abs(nose_back) < 0.25 * nose_front    # but not behind
 
 
 def test_back_hides_the_face():
@@ -152,6 +172,37 @@ def test_stl_file_is_valid(mesh, tmp_path):
     assert np.ptp(verts[:, 1]) == pytest.approx(model3d.STL_HEIGHT_MM, rel=0.15)
 
 
+def test_usdz_file_is_valid(mesh, tmp_path):
+    import re
+    import zipfile
+    path = tmp_path / "toy.usdz"
+    model3d.save_model(mesh, str(path))
+    data = path.read_bytes()
+    with zipfile.ZipFile(path) as z:
+        infos = z.infolist()
+        assert [i.filename for i in infos] == ["model.usda", "textures/vinyl.png"]
+        assert z.testzip() is None
+        for info in infos:
+            assert info.compress_type == zipfile.ZIP_STORED
+            name_len, extra_len = struct.unpack("<HH", data[info.header_offset + 26:
+                                                           info.header_offset + 30])
+            assert (info.header_offset + 30 + name_len + extra_len) % 64 == 0
+        usda = z.read("model.usda").decode()
+        png = z.read("textures/vinyl.png")
+    assert usda.startswith("#usda 1.0") and 'defaultPrim = "Root"' in usda
+    counts = re.search(r"faceVertexCounts = \[([^\]]*)\]", usda).group(1).split(", ")
+    assert counts == ["3"] * len(mesh.triangles)
+    indices = re.search(r"faceVertexIndices = \[([^\]]*)\]", usda).group(1).split(", ")
+    assert len(indices) == 3 * len(mesh.triangles)
+    assert max(map(int, indices)) == len(mesh.positions) - 1
+    points = re.search(r"point3f\[\] points = \[([^\]]*)\]", usda).group(1)
+    assert points.count("(") == len(mesh.positions)
+    ys = [float(p.split(", ")[1]) for p in re.findall(r"\(([^)]*)\)", points)]
+    assert min(ys) == pytest.approx(0, abs=1e-6)  # standing on the floor
+    assert max(ys) == pytest.approx(model3d.GLB_HEIGHT_M, rel=0.15)
+    assert Image.open(io.BytesIO(png)).size == mesh.atlas.size
+
+
 def test_renders_from_any_angle(mesh):
     renderer = model3d.TurntableRenderer(mesh)
     front = renderer.render(0, size=96)
@@ -193,6 +244,36 @@ def test_mp4_turntable(mesh, tmp_path):
     assert model3d.write_turntable(model3d.TurntableRenderer(mesh), str(path), size=65,
                                    seconds=0.5, fps=8) == 4
     assert path.read_bytes()[4:8] == b"ftyp"
+
+
+def test_video_codec_falls_back_to_what_ffmpeg_has():
+    full = frozenset({"libx264", "mpeg4", "libvpx-vp9", "libvpx"})
+    assert model3d.video_codec_args(".mp4", full)[:2] == ["-c:v", "libx264"]
+    assert "+faststart" in model3d.video_codec_args(".mp4", full)
+    # The Flatpak runtime without its codecs-extra add-on has no H.264 encoder.
+    assert model3d.video_codec_args(".mp4", frozenset({"mpeg4"}))[:2] == ["-c:v", "mpeg4"]
+    assert model3d.video_codec_args(".webm", frozenset({"libvpx"}))[:2] == ["-c:v", "libvpx"]
+    assert model3d.video_codec_args(".webm", frozenset({"mpeg4"})) is None
+
+
+def test_mp4_with_only_the_built_in_encoder(mesh, tmp_path, monkeypatch):
+    exe = model3d.ffmpeg_path()
+    if exe is None or "mpeg4" not in model3d.ffmpeg_encoders(exe):
+        pytest.skip("no ffmpeg")
+    monkeypatch.setattr(model3d, "ffmpeg_encoders", lambda _exe: frozenset({"mpeg4"}))
+    path = tmp_path / "spin.mp4"
+    assert model3d.write_turntable(model3d.TurntableRenderer(mesh), str(path), size=64,
+                                   seconds=0.5, fps=8) == 4
+    assert path.read_bytes()[4:8] == b"ftyp"
+
+
+def test_ffmpeg_without_a_usable_encoder_says_what_to_do(mesh, tmp_path, monkeypatch):
+    monkeypatch.setattr(model3d, "ffmpeg_path", lambda: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(model3d, "ffmpeg_encoders", lambda _exe: frozenset())
+    with pytest.raises(model3d.VideoError, match="webp"):
+        model3d.write_turntable(model3d.TurntableRenderer(mesh), str(tmp_path / "a.webm"),
+                                size=32, seconds=0.25, fps=8)
+    assert not (tmp_path / "a.webm").exists()
 
 
 def test_mp4_without_ffmpeg_says_what_to_do(mesh, tmp_path, monkeypatch):

@@ -122,9 +122,9 @@ def build_parser() -> argparse.ArgumentParser:
     three = p.add_argument_group(
         "3D", "a puffy 3D model of each result, built from its depth (the back is guessed); "
               "files are saved next to the result PNG")
-    three.add_argument("--model", choices=["glb", "stl"],
-                       help="save a 3D model: glb (textured, for viewers and Blender) "
-                            "or stl (for 3D printing)")
+    three.add_argument("--model", choices=["glb", "stl", "usdz"],
+                       help="save a 3D model: glb (textured, for viewers and Blender), "
+                            "stl (for 3D printing) or usdz (for AR on iPhone and iPad)")
     three.add_argument("--turntable", choices=["mp4", "webm", "gif", "webp"],
                        help="save a looping video of the model turning (mp4 and webm need ffmpeg)")
     three.add_argument("--motion", choices=["spin", "sway"], default="spin",
@@ -348,7 +348,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     engine = make_engine(parser, args)
     failed = 0
-    from core import best_index, checks_colours, is_person
+    from core import best_index, checks_colours, is_person, studio_images
 
     for photo in photos:
         start = time.time()
@@ -371,7 +371,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 try:
                     scores = engine.toy_scores([r for r, _ in results], source=img,
                                                keep_hair=is_person(params),
-                                               check_colours=checks_colours(params))
+                                               check_colours=checks_colours(params),
+                                               studio=studio_images(caches))
                     best = best_index(scores)
                 except Exception as exc:  # picking is a convenience; keep the first
                     print(f"\n  couldn't compare results ({exc})", file=sys.stderr, flush=True)

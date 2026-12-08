@@ -215,6 +215,48 @@ def test_the_photo_cut_out_choice_is_applied_and_saved(monkeypatch, tmp_path):
         assert json.load(f)["preferences"]["cutout"] == "fast"
 
 
+def test_free_memory_now_and_when_idle(monkeypatch, tmp_path):
+    import json
+    import time
+
+    def check(win, result):
+        freed = []
+        win.engine.free_memory = lambda: freed.append(True) or True
+        assert win._idle_timer is None and win.free_idle_minutes == vm.FREE_IDLE_DEFAULT
+        # The menu's Free Memory, while idle: unloads, and says so.
+        win.lookup_action("free-memory").activate(None)
+        deadline = time.time() + 5
+        while win.status_label.get_label() != vm.FREED_MESSAGE and time.time() < deadline:
+            GLib.MainContext.default().iteration(False)
+        result["menu"] = (len(freed), win.status_label.get_label(), win.engine_lock.locked())
+        # Not while a morph holds the engine.
+        assert win._enter_busy()
+        assert win._idle_timer is None
+        win.free_memory()
+        result["busy"] = (len(freed), win.status_label.get_label())
+        win._leave_busy()
+        result["armed"] = win._idle_timer is not None  # the countdown starts when the work is done
+        # When the countdown ends, it frees again; the choice is saved.
+        win._on_idle()
+        deadline = time.time() + 5
+        while len(freed) < 2 and time.time() < deadline:
+            GLib.MainContext.default().iteration(False)
+        result["idle"] = len(freed)
+        win.open_preferences()
+        GLib.MainContext.default().iteration(False)
+        group, _rows = win._processing_rows
+        find_row(group, "Free memory when idle").set_selected(0)  # Never
+        result["never"] = (win.free_idle_minutes, win._idle_timer)
+
+    result = run_in_app(monkeypatch, tmp_path, check)
+    assert result["menu"] == (1, vm.FREED_MESSAGE, False)
+    assert result["busy"][0] == 1 and "in use" in result["busy"][1]
+    assert result["armed"] and result["idle"] == 2
+    assert result["never"] == (0, None)
+    with open(tmp_path / "config" / "settings.json") as f:
+        assert json.load(f)["preferences"]["free_idle_minutes"] == 0
+
+
 @pytest.mark.parametrize("old", [False, True])
 def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, old):
     import webui

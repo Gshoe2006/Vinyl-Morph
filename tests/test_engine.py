@@ -548,6 +548,84 @@ def test_loading_downloads_missing_models_first_with_progress(monkeypatch):
         engine.download_models(notify=seen.append, cancel_event=cancel)
 
 
+def test_cut_out_sessions_run_without_the_memory_pool(monkeypatch):
+    # The pool kept 7.6 GB after one BiRefNet cut-out, and grew with each photo.
+    ort = pytest.importorskip("onnxruntime")
+    seen = []
+    monkeypatch.setattr(backend, "new_session",
+                        lambda name, sess_opts=None: seen.append((name, sess_opts)) or name)
+    assert backend._cutout_session("birefnet-general") == "birefnet-general"
+    assert isinstance(seen[0][1], ort.SessionOptions) and seen[0][1].enable_cpu_mem_arena is False
+    # An older rembg without sess_opts still gets a session.
+    monkeypatch.setattr(backend, "new_session", lambda name: name)
+    assert backend._cutout_session("isnet-general-use") == "isnet-general-use"
+
+
+def test_a_big_gpu_keeps_the_whole_pipeline(monkeypatch):
+    calls = []
+
+    class Pipe:
+        def to(self, device):
+            calls.append(("to", device))
+
+        def enable_model_cpu_offload(self, gpu_id):
+            calls.append(("offload", gpu_id))
+
+        def enable_sequential_cpu_offload(self, gpu_id):
+            calls.append(("sequential", gpu_id))
+
+    engine = backend.InflatoEngine.__new__(backend.InflatoEngine)
+    engine.device, engine.pipe = "cuda:0", Pipe()
+    for memory, low in ((16 * 1024 ** 3, False), (8 * 1024 ** 3, False), (16 * 1024 ** 3, True)):
+        engine.low_memory = low
+        monkeypatch.setattr(backend.InflatoEngine, "gpu_memory", lambda self, m=memory: m)
+        engine._place_pipeline()
+    assert calls == [("to", "cuda:0"), ("offload", 0), ("sequential", 0)]
+    monkeypatch.undo()  # the real gpu_memory: nothing on the CPU
+    engine.device = "cpu"
+    assert engine.gpu_memory() == 0
+
+
+def test_free_memory_unloads_every_model(monkeypatch):
+    engine = backend.InflatoEngine(device=backend.DEVICE_CPU)
+    assert engine.free_memory() is False  # nothing loaded yet
+    hooks = []
+
+    class Pipe:
+        def remove_all_hooks(self):
+            hooks.append(True)
+
+    engine.pipe, engine.depth_model = Pipe(), object()
+    engine.rembg_session, engine.photo_rembg_sessions = "isnet", {"birefnet-general": "birefnet"}
+    engine._toy_scorer = (object(), object())
+    engine._cache = "the result"
+    assert engine.free_memory() is True
+    assert hooks == [True]  # offloading's hooks would keep the weights alive
+    assert (engine.pipe, engine.depth_model, engine.rembg_session, engine._toy_scorer) == (None,) * 4
+    assert engine.photo_rembg_sessions == {} and engine._cache == "the result"  # kept for export and 3D
+
+
+def test_picking_unloads_its_model_afterwards(monkeypatch):
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    loads = []
+
+    def clip_sims(images, texts):
+        if engine._toy_scorer is None:
+            loads.append(True)
+            engine._toy_scorer = ("clip", "processor")
+        return torch.zeros(len(images), len(texts))
+
+    engine._toy_scorer = None
+    engine._clip_sims = clip_sims
+    engine.toy_scores([Image.new("RGB", (8, 8))] * 2)
+    assert engine._toy_scorer is None  # 1.6 GB given back
+    engine._clip_sims = lambda *_a: (_ for _ in ()).throw(RuntimeError("bad image"))
+    engine._toy_scorer = ("clip", "processor")
+    with pytest.raises(RuntimeError):
+        engine.toy_scores([Image.new("RGB", (8, 8))] * 2)
+    assert engine._toy_scorer is None  # also when picking fails
+
+
 def test_picking_downloads_its_model_the_first_time(monkeypatch):
     import downloads
     from core import TOY_SCORER

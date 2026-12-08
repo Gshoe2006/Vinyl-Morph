@@ -1,3 +1,4 @@
+import ctypes
 import gc
 import hashlib
 import math
@@ -94,6 +95,9 @@ FAST_CUTOUT_MAX_CPUS = 8  # Automatic uses the fast model on computers with this
 # The finished toy's cut-out runs on every result, against a plain grey backdrop.
 RESULT_CUTOUT_MODEL = "isnet-general-use"
 MASK_CACHE_SIZE = 4
+# A GPU with this much memory holds the whole pipeline (a morph peaked at 11.5 GB
+# on SDXL): no copy of it in RAM, which offloading builds up (about 6 GB).
+WHOLE_PIPELINE_GPU_BYTES = 14 * 1024 ** 3
 
 # The edge guide's blur for furry pets. At sigma 1 it traced every strand of a
 # shaggy coat, and an Old English sheepdog kept real-looking fur on all 4 test
@@ -136,6 +140,46 @@ class CachedMorphLayers:
     depth: Optional[np.ndarray] = None   # depth of morphed_studio, made for 3D models
     person: bool = False                 # a person: their 3D model's back is dressed like the front
     models: Dict[int, Any] = field(default_factory=dict)  # model3d.ReliefMesh by grid size
+
+
+def _cutout_session(model: str):
+    """A rembg session without ONNX Runtime's CPU memory pool: with it, BiRefNet
+    kept 7.6 GB after one photo and 14 GB after two; without it, 1.8 GB and no
+    slower."""
+    try:
+        import onnxruntime as ort
+        opts = ort.SessionOptions()
+        opts.enable_cpu_mem_arena = False
+    except Exception:  # an onnxruntime without SessionOptions: rembg's defaults
+        return new_session(model)
+    try:
+        return new_session(model, sess_opts=opts)
+    except TypeError:  # an older rembg without sess_opts
+        return new_session(model)
+
+
+def _fix_mmap_threshold() -> None:
+    """Big allocations (model weights, images) get their own mapping, given back
+    to the system when freed. By default glibc raises that threshold as big
+    blocks are freed and then keeps them in its heap: after Free Memory,
+    8 GB of an offloaded SDXL stayed with the process; with it fixed, 2.7 GB."""
+    try:
+        ctypes.CDLL("libc.so.6").mallopt(-3, 4 * 1024 * 1024)  # M_MMAP_THRESHOLD
+    except (OSError, AttributeError):  # not glibc
+        pass
+
+
+_fix_mmap_threshold()
+
+
+def return_memory() -> None:
+    """Hands freed memory back to the system: Python and the libraries free it
+    for reuse, but the C library keeps it reserved for the process."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # not glibc (musl, macOS): nothing to do
+        pass
 
 
 def list_devices() -> List[Tuple[str, str]]:
@@ -264,6 +308,15 @@ class InflatoEngine:
     def gpu_id(self) -> int:
         return int(self.device.split(":")[1]) if self.is_gpu else 0
 
+    def gpu_memory(self) -> int:
+        """The GPU's total memory in bytes (0 on the CPU, or if it can't tell)."""
+        if not self.is_gpu:
+            return 0
+        try:
+            return int(torch.cuda.get_device_properties(self.gpu_id).total_memory)
+        except Exception:
+            return 0
+
     def _pick_dtype(self) -> torch.dtype:
         if self.device.startswith("cuda"):
             return torch.float16
@@ -292,6 +345,11 @@ class InflatoEngine:
         was_gpu = self.is_gpu
         self.depth_processor = None
         self.depth_model = None
+        if self.pipe is not None and hasattr(self.pipe, "remove_all_hooks"):
+            try:  # offloading's hooks keep the models' weights alive otherwise
+                self.pipe.remove_all_hooks()
+            except Exception as exc:
+                print(f"couldn't remove the offload hooks ({exc})")
         self.pipe = None
         self.family = None
         self._sd15_base_loaded = None
@@ -304,6 +362,23 @@ class InflatoEngine:
         gc.collect()
         if was_gpu:
             torch.cuda.empty_cache()
+        return_memory()
+
+    def free_memory(self) -> bool:
+        """Unloads every model (the pipeline, depth, cut-outs, the pick's CLIP);
+        the next morph loads them again. The result stays, for export and 3D.
+        True if anything was loaded."""
+        loaded = any(m is not None for m in (self.pipe, self.depth_model, self.rembg_session,
+                                             self._toy_scorer, self._upscaler))
+        loaded = loaded or bool(self.photo_rembg_sessions)
+        self.rembg_session = None
+        self.photo_rembg_sessions = {}
+        self._toy_scorer = None
+        self.unload_models()
+        return loaded
+
+    def models_loaded(self) -> bool:
+        return self.pipe is not None
 
     def has_cache(self) -> bool:
         return self._cache is not None
@@ -472,7 +547,7 @@ class InflatoEngine:
     def _ensure_rembg(self, notify: Callable[[str], None]):
         if self.rembg_session is None:
             notify(f"Loading rembg subject isolation model ({RESULT_CUTOUT_MODEL})...")
-            self.rembg_session = new_session(RESULT_CUTOUT_MODEL)
+            self.rembg_session = _cutout_session(RESULT_CUTOUT_MODEL)
 
     def photo_cutout_model(self) -> str:
         """The model that cuts out photos: the full BiRefNet, or its lite version
@@ -500,7 +575,7 @@ class InflatoEngine:
             size = "0.2 GB" if model == FAST_PHOTO_CUTOUT_MODEL else "0.9 GB"
             notify(f"Loading the photo cut-out model ({model}; the first time downloads {size})...")
             try:
-                session = new_session(model)
+                session = _cutout_session(model)
             except Exception as exc:  # an old rembg without it, or no network
                 print(f"{model} unavailable ({exc}); using {RESULT_CUTOUT_MODEL}")
                 self._ensure_rembg(notify)
@@ -552,9 +627,20 @@ class InflatoEngine:
         (CachedMorphLayers.morphed_studio): the colour checks need it, as a result
         on the photo or a colour background would count that as toy. The values
         only mean something relative to each other. The first time, it
-        downloads its CLIP model, with progress in status_cb."""
+        downloads its CLIP model, with progress in status_cb; it unloads it
+        afterwards (1.6 GB of RAM, and a few seconds to load again)."""
         if self.download_scorer(status_cb or (lambda _m: None), cancel_event) and status_cb:
             status_cb("Picking the most toy-like result...")
+        try:
+            return self._toy_scores(images, source, keep_hair, check_colours, subject_mask, studio)
+        finally:
+            if getattr(self, "_toy_scorer", None) is not None:
+                self._toy_scorer = None
+                return_memory()
+
+    def _toy_scores(self, images: List[Image.Image], source: Optional[Image.Image], keep_hair: bool,
+                    check_colours: bool, subject_mask: Optional[Image.Image],
+                    studio: Optional[List[Image.Image]]) -> List[float]:
         sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
         toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
         photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
@@ -714,9 +800,13 @@ class InflatoEngine:
         """Moves the loaded pipeline onto the chosen device."""
         if self.is_gpu:
             # Offloading keeps only the running part of the pipeline on the GPU;
-            # low memory mode offloads layer by layer (slower, least VRAM).
+            # low memory mode offloads layer by layer (slower, least VRAM). A
+            # GPU with room for all of it keeps it there: a little faster, and
+            # no copy in RAM.
             if self.low_memory:
                 self.pipe.enable_sequential_cpu_offload(gpu_id=self.gpu_id)
+            elif self.gpu_memory() >= WHOLE_PIPELINE_GPU_BYTES:
+                self.pipe.to(self.device)
             else:
                 self.pipe.enable_model_cpu_offload(gpu_id=self.gpu_id)
         else:
@@ -1504,6 +1594,7 @@ class InflatoEngine:
             person=is_person(params),
         )
 
+        return_memory()  # the cut-outs' and VAE's working memory
         return self.recomposite_cached(params.bg_mode)
 
     @staticmethod

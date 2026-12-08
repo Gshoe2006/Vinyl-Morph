@@ -492,3 +492,50 @@ def test_only_the_natural_finish_without_a_lora_checks_colours():
     assert core.checks_colours(P())
     assert not core.checks_colours(P(vinyl_style="beachball"))
     assert not core.checks_colours(P(lora_path="/x/pooltoy.safetensors"))
+
+
+def test_loading_downloads_missing_models_first_with_progress(monkeypatch):
+    import downloads
+    engine = backend.InflatoEngine(device=backend.DEVICE_CPU)
+    wanted = []
+    monkeypatch.setattr(downloads, "missing_files", lambda files: wanted.extend(files) or
+                        [downloads.ModelFile("a/b", "unet.safetensors")])
+    monkeypatch.setattr(downloads, "fill_sizes", lambda files: [
+        downloads.ModelFile(f.repo, f.filename, 2_000_000_000) for f in files])
+
+    def download(files, progress, cancel=None):
+        progress(1_000_000_000, 2_000_000_000, "unet")
+        if cancel is not None and cancel.is_set():
+            raise downloads.DownloadCancelled()
+
+    monkeypatch.setattr(downloads, "download", download)
+    seen = []
+    engine.download_models(notify=seen.append)
+    assert any(f.filename == "unet/diffusion_pytorch_model.safetensors" for f in wanted)  # CPU copy
+    assert any(f.repo == "rembg" for f in wanted)
+    assert seen[-1].startswith("Downloading the AI models (first time only): 1.0 of 2.0 GB")
+    cancel = backend.threading.Event()
+    cancel.set()
+    with pytest.raises(backend.MorphCancelled):
+        engine.download_models(notify=seen.append, cancel_event=cancel)
+
+
+def test_nothing_to_download_needs_no_connection(monkeypatch):
+    import downloads
+    engine = backend.InflatoEngine(device=backend.DEVICE_CPU)
+    monkeypatch.setattr(downloads, "missing_files", lambda files: [])
+
+    def no_network(_files):
+        raise AssertionError("looked up sizes with nothing missing")
+
+    monkeypatch.setattr(downloads, "fill_sizes", no_network)
+    engine.download_models()
+
+    def offline(_files):
+        raise OSError("offline")
+
+    monkeypatch.setattr(downloads, "missing_files", lambda files: [downloads.ModelFile("a", "b")])
+    monkeypatch.setattr(downloads, "fill_sizes", offline)
+    engine.download_models()  # no connection: left to the loaders, which report it
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    assert engine.missing_downloads() == []

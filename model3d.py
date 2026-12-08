@@ -25,6 +25,10 @@ TEXTURE_MAX_SIDE = 1024     # height of each half of the texture atlas
 GLB_HEIGHT_M = 0.3          # a 30 cm tall toy in Blender and viewers
 STL_HEIGHT_MM = 100.0       # a 10 cm tall print
 BACK_DEPTH = 0.85           # the back bulges a little less than the front
+BACK_GRID = 96             # rows of the coarse grid the back's colours are worked out on
+BACK_COLOURS = 6           # colours of vinyl on the back
+BACK_EDGE = 0.06           # the sides whose colours the back takes: this far in (of the height)
+BACK_FEATURE = 7           # patches smaller than about this many grid cells are painted over
 BACK_SHAPE = 0.6           # how much of the front's broad shape the back mirrors
                             # (a pooltoy is about as round behind as in front; faces don't show)
 PUFF_REACH = 0.8            # how far in from the outline the balloon keeps rising
@@ -121,6 +125,48 @@ def _fine_distance(alpha_crop: Image.Image, grid_w: int, grid_h: int) -> Optiona
     return d.reshape(grid_h, k, grid_w, k).mean(axis=(1, 3)).astype(np.float32)
 
 
+def back_colours(front: Image.Image, alpha: Optional[Image.Image] = None) -> Image.Image:
+    """Colours for the guessed back. The front's colours near the outline (its
+    sides) spread inwards, so the back is the toy's body colour and meets the
+    front without a line at the seam; the face, a white chest or markings in the
+    middle of the front don't show through. Worked out on a coarse grid as a
+    few flat colours, like vinyl panels, with soft joins."""
+    w, h = front.size
+    gh = BACK_GRID
+    gw = max(1, round(w * gh / h))
+    small = front.convert("RGB").resize((gw, gh), Image.Resampling.BOX)
+    panels = small.quantize(colors=BACK_COLOURS, method=Image.Quantize.MEDIANCUT,
+                            dither=Image.Dither.NONE)
+    for _ in range(2):
+        panels = panels.filter(ImageFilter.ModeFilter(BACK_FEATURE))
+    colours = np.asarray(panels.convert("RGB"), dtype=np.float32)
+    if alpha is not None:
+        inside = np.asarray(alpha.convert("L").resize((gw, gh), Image.Resampling.BOX)) >= 128
+        if inside.any():
+            # The sides: the toy within BACK_EDGE of its outline.
+            band = max(1, round(gh * BACK_EDGE))
+            core = Image.fromarray((inside * 255).astype(np.uint8)).filter(
+                ImageFilter.MinFilter(2 * band + 1))
+            side = inside & ~(np.asarray(core) > 0)
+            if side.any():
+                weight = side.astype(np.float32)
+                spread = max(2.0, gh * 0.25)
+                total = _blur(weight, spread)
+                field = np.stack([_blur(colours[..., c] * weight, spread) for c in range(3)], -1)
+                field = field / np.maximum(total, 1e-6)[..., None]
+                # Far from any side (a huge toy), fall back to the panel colours.
+                trust = np.clip(total / max(1e-6, float(total[inside].max()) * 0.15), 0, 1)
+                field = trust[..., None] * field + (1 - trust[..., None]) * colours
+                # Mixed sides (orange and white) would average to beige: each spot
+                # takes the side colour nearest to the mix instead, as flat panels.
+                palette = np.unique(colours[side].reshape(-1, 3), axis=0)
+                nearest = ((field[..., None, :] - palette) ** 2).sum(-1).argmin(-1)
+                colours = np.where(side[..., None], colours, palette[nearest])
+    flat = Image.fromarray(np.clip(colours, 0, 255).astype(np.uint8)).resize(
+        (w, h), Image.Resampling.BILINEAR)
+    return flat.filter(ImageFilter.GaussianBlur(max(1.0, h * 0.012)))
+
+
 def fill_outside(rgb: Image.Image, mask: Image.Image) -> Image.Image:
     """Spreads the toy's edge colours over the background, so textures sampled
     at the outline never pick up the studio backdrop."""
@@ -144,6 +190,15 @@ def fill_outside(rgb: Image.Image, mask: Image.Image) -> Image.Image:
         radius *= 2
     out[known < 1.0] = colour[m > 0].mean(axis=0)
     return Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGB")
+
+
+def _pad(image: Image.Image, margin: int, clear: bool = False) -> Image.Image:
+    """The image with `margin` pixels added on each side: zero for a cut-out
+    (clear), else the edge pixels repeated."""
+    a = np.asarray(image)
+    pad = ((margin, margin), (margin, margin)) + ((0, 0),) * (a.ndim - 2)
+    a = np.pad(a, pad, mode="constant") if clear else np.pad(a, pad, mode="edge")
+    return Image.fromarray(a, mode=image.mode)
 
 
 def _bbox(mask: np.ndarray, margin: int) -> Tuple[int, int, int, int]:
@@ -177,6 +232,14 @@ def build_relief(
         raise ValueError("the result has no toy in it to build a model from")
 
     margin = max(2, int(max(rgb.size) * 0.01))
+    # A toy cut off by the picture's edge (a tail, the shoulders of a close-up)
+    # would end in a flat wall: with a clear border around the picture, the
+    # cut puffs round like the rest of the outline.
+    if full_mask[0].any() or full_mask[-1].any() or full_mask[:, 0].any() or full_mask[:, -1].any():
+        rgb, alpha = _pad(rgb, margin), _pad(alpha, margin, clear=True)
+        if depth is not None:
+            depth = np.pad(np.asarray(depth, dtype=np.float32), margin, mode="edge")
+        full_mask = np.asarray(alpha) >= 128
     box = _bbox(full_mask, margin)
     crop_w, crop_h = box[2] - box[0], box[3] - box[1]
     scale = max_side / float(max(crop_w, crop_h))
@@ -232,7 +295,7 @@ def build_relief(
     tex_w = max(1, round(crop_w * tex_h / crop_h))
     front_tex = filled.resize((tex_w, tex_h), Image.Resampling.LANCZOS)
     # Blurred enough that faces and markings don't show through from behind.
-    back_tex = front_tex.filter(ImageFilter.GaussianBlur(max(2.0, tex_h * 0.08)))
+    back_tex = back_colours(front_tex, alpha_crop.resize((tex_w, tex_h), Image.Resampling.BILINEAR))
     atlas = Image.new("RGB", (tex_w * 2, tex_h))
     atlas.paste(front_tex, (0, 0))
     atlas.paste(back_tex, (tex_w, 0))

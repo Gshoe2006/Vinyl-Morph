@@ -312,10 +312,30 @@ def test_3d_model_window_opens_from_the_export_menu(monkeypatch, tmp_path, old):
         result["window"] = type(opened[0].window).__name__ if opened else None
         result["unlocked"] = not win.engine_lock.locked()
         if opened:
-            opened[0].window.close()
+            viewer = opened[0]
+            for _ in range(400):  # each format's size is measured in the background
+                if len(viewer._model_bytes) == len(viewer3d.MODEL_CHOICES):
+                    break
+                context.iteration(False)
+                GLib.usleep(5000)
+            result["labels"] = [viewer.model_labels.get_string(i)
+                                for i in range(viewer.model_labels.get_n_items())]
+            viewer.model_dropdown.set_selected(1)  # STL
+            viewer._save_model(str(tmp_path / "toy"))
+            for _ in range(400):
+                if not viewer._saving:
+                    break
+                context.iteration(False)
+                GLib.usleep(5000)
+            saved = tmp_path / "toy.stl"
+            result["stl"] = saved.exists() and saved.read_bytes() == viewer._model_bytes[".stl"]
+            viewer.window.close()
 
     result = run_in_app(monkeypatch, tmp_path, check)
     assert result["no_result"] == "Morph a photo first."
     assert result["window"] == ("Window" if old else "Dialog")
     assert result["status"].startswith("3D model ready")
+    assert [label.split(" (")[0] for label in result["labels"]] == ["GLB", "STL", "USDZ"]
+    assert all(label.endswith(("KB)", "MB)")) for label in result["labels"])
+    assert result["stl"]  # the chosen format's extension, from the file already made
     assert result["unlocked"]

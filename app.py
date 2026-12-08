@@ -33,6 +33,7 @@ from backend import (
     inspect_lora,
     list_devices,
 )
+import downloads
 import updater
 import webui
 from core import (
@@ -565,6 +566,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         # Starts on the CPU so creating it probes no GPU; the chosen device is
         # checked in the background once the window is up (_start_device_check).
         self.engine = InflatoEngine(device=DEVICE_CPU)
+        self._setup_window: Optional[ModelSetupWindow] = None
+        self._setup_offered = False  # the setup window opens by itself once per run
         self.source_image: Optional[Image.Image] = None
         self.result_image: Optional[Image.Image] = None
         self.lora_path: Optional[str] = None
@@ -679,7 +682,33 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         elif label.startswith(("Backend ready", "Checking the graphics card")) or label in (BUSY_MESSAGE, PHONE_BUSY_MESSAGE):
             # BUSY_MESSAGE: something was tried during the check; it's done now.
             self.status_label.set_label(self._ready_message())
+        if not self._setup_offered:  # the device decides which model files are needed
+            self._setup_offered = True
+            self.open_model_setup(only_if_missing=True)
         return False
+
+    def open_model_setup(self, only_if_missing: bool = False):
+        """The first-time setup window, which downloads the AI models with a
+        progress bar. only_if_missing: open only if some aren't downloaded yet."""
+        if self._setup_window is not None and self._setup_window.state not in ("closed", "done"):
+            self._setup_window.in_background = False
+            self._setup_window.present()
+            return
+        try:
+            missing = self.engine.missing_downloads()
+        except Exception as exc:  # an engine without it, or a library that can't tell
+            print(f"couldn't check the model downloads ({exc})")
+            return
+        if only_if_missing and not missing:
+            return
+        self._setup_window = ModelSetupWindow(self, missing)
+        self._setup_window.present()
+
+    def show_setup_progress(self, text: str):
+        """The setup window's progress while it's hidden, in the status line
+        (unless a morph is using it)."""
+        if not self._working:
+            self.status_label.set_label(text)
 
     # ------------------------------------------------------------------ UI
 
@@ -724,6 +753,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         menu = Gio.Menu()
         menu.append("Phone Access", "win.phone-access")
+        menu.append("Download AI Models…", "win.model-setup")
         menu.append("Preferences", "win.preferences")
         menu.append("Check for Updates", "win.check-updates")
         menu.append("About Vinyl-Morph", "win.about")
@@ -1562,6 +1592,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.add_action(action)
 
         add("open", lambda: self._on_open_clicked(None))
+        add("model-setup", self.open_model_setup)
         add("export", self._on_export_shortcut)
         add("export-before-after", self._on_export_before_after)
         add("export-gif", self._on_export_gif)
@@ -3263,6 +3294,220 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         else:
             Adw.AboutWindow(transient_for=self, modal=True, **details).present()
 
+
+
+class ModelSetupWindow(Adw.Window):
+    """First-time setup: downloads the AI models with a progress bar, so the
+    first morph doesn't sit on a long download with only a status line."""
+
+    def __init__(self, parent: "InflatoMorphWindow", missing):
+        super().__init__(transient_for=parent, modal=True, title="Set Up Vinyl-Morph",
+                         default_width=480, resizable=False)
+        self.parent_window = parent
+        self.missing = list(missing)
+        self.files = None              # with sizes, once looked up
+        self.cancel_event: Optional[threading.Event] = None
+        self.in_background = False
+        self.rate = downloads.Rate()
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                      margin_top=12, margin_bottom=24, margin_start=24, margin_end=24)
+        icon = Gtk.Image.new_from_icon_name("folder-download-symbolic")
+        icon.set_pixel_size(64)
+        icon.add_css_class("dim-label")
+        self.heading = Gtk.Label(label="Download the AI Models", wrap=True)
+        self.heading.add_css_class("title-2")
+        self.body = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, max_width_chars=48)
+        self.bar = Gtk.ProgressBar(visible=False)
+        self.detail = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, visible=False,
+                                ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=52)
+        self.detail.add_css_class("dim-label")
+        self.detail.add_css_class("caption")
+        buttons = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER, margin_top=6, homogeneous=True)
+        self.secondary = Gtk.Button()
+        self.primary = Gtk.Button()
+        self.primary.add_css_class("suggested-action")
+        for b in (self.secondary, self.primary):
+            b.add_css_class("pill")
+            buttons.append(b)
+        self.secondary.connect("clicked", lambda _b: self._on_secondary())
+        self.primary.connect("clicked", lambda _b: self._on_primary())
+        for w in (icon, self.heading, self.body, self.bar, self.detail, buttons):
+            box.append(w)
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar(show_title=False))
+        view.set_content(box)
+        self.set_content(view)
+        self.connect("close-request", self._on_close_request)
+        self.state = ""
+        if self.missing:
+            self._show_checking()
+        else:
+            self._show_done(already=True)
+
+    # The window's states: checking -> ready -> downloading -> done (or failed).
+
+    def _set_buttons(self, secondary: Optional[str], primary: Optional[str]):
+        self.secondary.set_visible(secondary is not None)
+        self.secondary.set_label(secondary or "")
+        self.primary.set_visible(primary is not None)
+        self.primary.set_label(primary or "")
+        if primary:
+            self.set_default_widget(self.primary)
+
+    def _where(self) -> str:
+        home = os.path.expanduser("~")
+        path = downloads.hub_cache_dir()
+        return "~" + path[len(home):] if path.startswith(home) else path
+
+    def _show_checking(self):
+        self.state = "checking"
+        self.body.set_label(
+            "Vinyl-Morph makes the toys on this computer, so it needs its AI models first. "
+            "They're downloaded once and kept in " + self._where() + ".\n\n"
+            "Checking how much there is to download...")
+        self.bar.set_visible(False)
+        self.detail.set_visible(False)
+        self._set_buttons("Later", None)
+        missing = self.missing
+
+        def work():
+            try:
+                files, error = downloads.fill_sizes(missing), None
+            except Exception as exc:  # no connection
+                files, error = None, exc
+            GLib.idle_add(self._on_checked, files, error)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_checked(self, files, error):
+        if self.state != "checking":
+            return False
+        if error is not None:
+            self._show_failed("Couldn't reach Hugging Face, where the models come from. "
+                              "Check the internet connection and try again.", error)
+            return False
+        self.files = files
+        total = sum(f.size for f in files)
+        if not files or total == 0:
+            self._show_done(already=True)
+            return False
+        self.state = "ready"
+        self.body.set_label(
+            "Vinyl-Morph makes the toys on this computer, so it needs its AI models first: "
+            f"about {downloads.gigabytes(total)}, downloaded once and kept in {self._where()}.\n\n"
+            "If you'd rather wait, they download the first time you morph.")
+        self._set_buttons("Later", "Download")
+        return False
+
+    def _start(self):
+        self.state = "downloading"
+        self.heading.set_label("Downloading the AI Models")
+        self.body.set_label("You can use Vinyl-Morph while they download; morphing starts "
+                            "once they're here.")
+        self.bar.set_fraction(0.0)
+        self.bar.set_visible(True)
+        self.detail.set_label("Starting...")
+        self.detail.set_visible(True)
+        self._set_buttons("Cancel", "Hide")
+        self.cancel_event = threading.Event()
+        cancel, files = self.cancel_event, self.files
+
+        def progress(done, total, label):
+            GLib.idle_add(self._on_progress, done, total, label)
+
+        def work():
+            error = None
+            try:
+                downloads.download(files, progress, cancel)
+            except downloads.DownloadCancelled:
+                return
+            except Exception as exc:  # noqa: BLE001 - shown in the window
+                error = exc
+            GLib.idle_add(self._on_finished, error)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_progress(self, done, total, label):
+        if self.state != "downloading":
+            return False
+        self.rate.add(done)
+        text = downloads.describe(done, total, self.rate.per_second())
+        self.bar.set_fraction(done / max(1, total))
+        self.detail.set_label(f"{text}\n{label}" if label else text)
+        if self.in_background:
+            self.parent_window.show_setup_progress(f"Downloading the AI models: {text}")
+        return False
+
+    def _on_finished(self, error):
+        if self.state != "downloading":
+            return False
+        if error is not None:
+            self._show_failed("The download stopped. Check the internet connection and try "
+                              "again; it carries on where it left off.", error)
+            if self.in_background:
+                self.in_background = False
+                self.present()
+            return False
+        if self.in_background:
+            self.parent_window.show_setup_progress("The AI models are downloaded: ready to morph.")
+            self.state = "done"
+            self.destroy()
+            return False
+        self._show_done(already=False)
+        return False
+
+    def _show_failed(self, message: str, error):
+        print(f"model download failed: {error}")
+        self.state = "failed"
+        self.heading.set_label("Download the AI Models")
+        self.body.set_label(message)
+        self.detail.set_label(str(error))
+        self.detail.set_visible(True)
+        self.bar.set_visible(False)
+        self._set_buttons("Later", "Try Again")
+
+    def _show_done(self, already: bool):
+        self.state = "done"
+        self.heading.set_label("Ready to Morph")
+        self.body.set_label("All the AI models are on this computer." if already else
+                            "The AI models are downloaded. Open a photo to make your first toy.")
+        self.bar.set_visible(False)
+        self.detail.set_visible(False)
+        self._set_buttons(None, "Close" if already else "Open a Photo")
+
+    def _on_primary(self):
+        if self.state == "ready":
+            self._start()
+        elif self.state == "downloading":   # Hide: carry on in the background
+            self.in_background = True
+            self.set_visible(False)
+        elif self.state == "failed":
+            self.missing = self.parent_window.engine.missing_downloads()
+            if self.missing:
+                self._show_checking()
+            else:
+                self._show_done(already=False)
+        else:
+            opening = self.primary.get_label() == "Open a Photo"
+            self.close()
+            if opening:
+                self.parent_window.activate_action("win.open", None)
+
+    def _on_secondary(self):
+        if self.state == "downloading" and self.cancel_event is not None:
+            self.cancel_event.set()
+            self.parent_window.show_setup_progress(
+                "Stopped the model download; the rest downloads when you morph.")
+        self.state = "closed"
+        self.destroy()
+
+    def _on_close_request(self, *_args):
+        if self.state == "downloading":   # closing the window hides it
+            self._on_primary()
+            return True
+        self.state = "closed"
+        return False
 
 
 def present_choice(parent: Gtk.Window, heading: str, body: str, responses, on_response) -> None:

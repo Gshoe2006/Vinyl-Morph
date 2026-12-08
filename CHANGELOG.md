@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+- **First-time setup window:** on the first launch, Vinyl-Morph offers to download its AI
+  models with a progress bar, the size, the speed and the time left. Hide it to keep using
+  the app, or choose *Later* to download on the first morph, which now shows the same
+  progress in the status line (and on one line on the command line). Reopen it from the menu:
+  *Download AI Models…*.
+- The 3D window's *Save Model…* has a format drop-down (GLB, STL, USDZ) showing each file's
+  size, and the save dialogs filter by file type.
+
+### Changed
+- The back of a 3D model takes the colours of the toy's sides, as flat vinyl panels, instead
+  of a blurred copy of the front: a corgi's back is orange rather than a brownish wash, and
+  its face and white chest stay in front.
+
+### Fixed
+- A 3D model of a toy cut off by the picture's edge (a macaw's tail, the shoulders of a
+  close-up) ended in a flat wall there; the cut now closes round like the rest of the outline.
+
 ## [0.6.1] - 2026-12-08
 
 ### Added

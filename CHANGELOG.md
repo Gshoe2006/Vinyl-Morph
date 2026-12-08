@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-08
+
 ### Added
 - **First-time setup window:** on the first launch, Vinyl-Morph offers to download its AI
   models with a progress bar, the size, the speed and the time left. Hide it to keep using

@@ -83,6 +83,12 @@ OUTPUT_SIZE_KEYS = [OUTPUT_SIZE_ORIGINAL, OUTPUT_SIZE_GENERATION]
 OUTPUT_SIZE_LABELS = ["Original photo size", "Generation size (sharper)"]
 EDGE_SOFTNESS_MAX = 4.0
 CUTOUT_LABELS = ["Automatic", "Best", "Fast"]  # in CUTOUT_CHOICES order
+# Free memory when idle: minutes without a morph before the AI models are
+# unloaded (0: never). Loading them again adds a few seconds to the next morph.
+FREE_IDLE_CHOICES = [0, 5, 15, 60]
+FREE_IDLE_LABELS = ["Never", "After 5 minutes", "After 15 minutes", "After an hour"]
+FREE_IDLE_DEFAULT = 15
+FREED_MESSAGE = "Freed the AI models' memory. The next morph loads them again (a few seconds)."
 
 VARIATION_COUNTS = [1, 2, 4]
 PREVIEW_COUNT = 4
@@ -605,6 +611,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.device_choice = DEVICE_AUTO
         self.low_memory = False
         self.cutout = CUTOUT_AUTO       # photo cut-out: automatic, best or fast
+        self.free_idle_minutes = FREE_IDLE_DEFAULT  # unload the models after this long idle (0: never)
+        self._idle_timer = None         # GLib source of the pending idle unload
         self.phone_https = False        # Phone Access over HTTPS, with a self-signed certificate
         self.output_size = OUTPUT_SIZE_ORIGINAL
         self.edge_softness = 1.0
@@ -754,6 +762,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         menu = Gio.Menu()
         menu.append("Phone Access", "win.phone-access")
         menu.append("Download AI Models…", "win.model-setup")
+        menu.append("Free Memory", "win.free-memory")
         menu.append("Preferences", "win.preferences")
         menu.append("Check for Updates", "win.check-updates")
         menu.append("About Vinyl-Morph", "win.about")
@@ -1373,6 +1382,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "device": self.device_choice,
             "low_memory": self.low_memory,
             "cutout": self.cutout,
+            "free_idle_minutes": self.free_idle_minutes,
             "phone_https": self.phone_https,
             "output_size": self.output_size,
             "edge_softness": self.edge_softness,
@@ -1391,6 +1401,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.low_memory = bool(prefs.get("low_memory", False))
         self.cutout = prefs.get("cutout") if prefs.get("cutout") in CUTOUT_CHOICES else CUTOUT_AUTO
         self.engine.cutout = self.cutout
+        idle = prefs.get("free_idle_minutes", FREE_IDLE_DEFAULT)
+        self.free_idle_minutes = idle if idle in FREE_IDLE_CHOICES else FREE_IDLE_DEFAULT
         self.phone_https = bool(prefs.get("phone_https", False))
         if prefs.get("output_size") in OUTPUT_SIZE_KEYS:
             self.output_size = prefs["output_size"]
@@ -1593,6 +1605,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         add("open", lambda: self._on_open_clicked(None))
         add("model-setup", self.open_model_setup)
+        add("free-memory", self.free_memory)
         add("export", self._on_export_shortcut)
         add("export-before-after", self._on_export_before_after)
         add("export-gif", self._on_export_gif)
@@ -2205,6 +2218,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.status_label.set_label(PHONE_BUSY_MESSAGE)
             return False
         self._holding_engine = True
+        self._stop_idle_timer()
         self.is_busy = True
         self._cancellable = cancellable
         self.cancel_event = threading.Event()
@@ -2237,6 +2251,50 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.save_btn.set_sensitive(self.result_image is not None and not self._showing_preview())
         self.compare_btn.set_sensitive(self.result_image is not None)
         self._sync_work_state()
+        self._start_idle_timer()
+
+    def _start_idle_timer(self):
+        """(Re)starts the countdown to unloading the models while idle."""
+        self._stop_idle_timer()
+        if self.free_idle_minutes > 0:
+            self._idle_timer = GLib.timeout_add_seconds(self.free_idle_minutes * 60, self._on_idle)
+
+    def _stop_idle_timer(self):
+        if self._idle_timer is not None:
+            GLib.source_remove(self._idle_timer)
+            self._idle_timer = None
+
+    def _on_idle(self) -> bool:
+        self._idle_timer = None
+        self.free_memory(automatic=True)
+        return False
+
+    def free_memory(self, automatic: bool = False):
+        """Unloads the AI models (menu: Free Memory; or after a while idle).
+        Not while the window or a phone is using the engine."""
+        if self.is_busy or self.phone_morphing or not self.engine_lock.acquire(blocking=False):
+            if automatic:
+                self._start_idle_timer()  # try again later
+            else:
+                self.status_label.set_label("The AI models are in use. Try again when the morph is done.")
+            return
+
+        def work():
+            try:
+                freed = self.engine.free_memory()
+            except Exception as exc:  # an engine without it: nothing to free
+                print(f"couldn't free the models' memory ({exc})")
+                freed = False
+            finally:
+                self.engine_lock.release()
+            GLib.idle_add(done, freed)
+
+        def done(freed):
+            if not self.is_busy and (freed or not automatic):
+                self.status_label.set_label(FREED_MESSAGE if freed else "The AI models aren't loaded.")
+            return False
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _sync_work_state(self):
         """Locks what can't change while a morph or mask is being worked on: the
@@ -2856,6 +2914,23 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         cutout_row.connect("notify::selected", apply_cutout)
         processing.add(cutout_row)
+
+        idle_row = Adw.ComboRow(
+            title="Free memory when idle",
+            subtitle="Unloads the AI models after a while without a morph; "
+                     "the next morph takes a few seconds longer.",
+        )
+        idle_row.set_model(Gtk.StringList.new(FREE_IDLE_LABELS))
+        idle_row.set_selected(FREE_IDLE_CHOICES.index(self.free_idle_minutes))
+
+        def apply_idle(*_args):
+            self.free_idle_minutes = FREE_IDLE_CHOICES[idle_row.get_selected()]
+            if not self.is_busy and not self.phone_morphing:
+                self._start_idle_timer()
+            self._save_settings()
+
+        idle_row.connect("notify::selected", apply_idle)
+        processing.add(idle_row)
         page.add(processing)
 
         output = Adw.PreferencesGroup(title="Output")
@@ -3133,6 +3208,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
     def _on_phone_job_changed(self, morphing: bool) -> bool:
         self.phone_morphing = morphing
+        if morphing:
+            self._stop_idle_timer()
+        elif not self.is_busy:
+            self._start_idle_timer()
         if (not morphing and not self.is_busy and not self._phone_has_engine
                 and 0 <= self.selected_variation < len(self.variations)):
             # A variation picked during the phone's morph: export and background

@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+- **Free Memory** in the menu unloads the AI models, and **Free memory when idle** in
+  Preferences does it after 5, 15 (the default) or 60 minutes without a morph, or never. The
+  next morph loads them again, which took about 3 seconds longer in testing.
+
+### Changed
+- **Much less memory:** a morph on a 16 GB graphics card used 21 GB of RAM; it now uses about
+  3 GB.
+  - The photo cut-out (BiRefNet) kept 7.6 GB after each photo, and more with every photo;
+    it now keeps 1.8 GB, at the same speed.
+  - A graphics card with 14 GB or more keeps the whole model on the card instead of a copy in
+    RAM (about 6 GB), and morphs are a little faster. Smaller cards work as before, using
+    about 11 GB of RAM instead of 21.
+  - The model that picks the best variation is unloaded after picking (1.6 GB).
+  - Memory the app frees is given back to the system.
+
 ## [0.6.3] - 2026-12-08
 
 ### Changed

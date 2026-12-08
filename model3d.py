@@ -125,46 +125,110 @@ def _fine_distance(alpha_crop: Image.Image, grid_w: int, grid_h: int) -> Optiona
     return d.reshape(grid_h, k, grid_w, k).mean(axis=(1, 3)).astype(np.float32)
 
 
-def back_colours(front: Image.Image, alpha: Optional[Image.Image] = None) -> Image.Image:
+def back_colours(front: Image.Image, alpha: Optional[Image.Image] = None, person: bool = False,
+                 face: Optional[Tuple[int, int, int, int]] = None) -> Image.Image:
     """Colours for the guessed back. The front's colours near the outline (its
     sides) spread inwards, so the back is the toy's body colour and meets the
     front without a line at the seam; the face, a white chest or markings in the
     middle of the front don't show through. Worked out on a coarse grid as a
-    few flat colours, like vinyl panels, with soft joins."""
+    few flat colours, like vinyl panels, with soft joins.
+
+    A person (person) is dressed the same at the back, and their arms at the
+    sides would spread skin over the shirt: the back takes the front's flat
+    colours, except the face (`face`, a box in front's pixels), which takes
+    the colours around it, the hair."""
     w, h = front.size
     gh = BACK_GRID
     gw = max(1, round(w * gh / h))
+    inside = None
+    if alpha is not None:
+        inside = np.asarray(alpha.convert("L").resize((gw, gh), Image.Resampling.BOX)) >= 128
+        if not inside.any():
+            inside = None
     small = front.convert("RGB").resize((gw, gh), Image.Resampling.BOX)
-    panels = small.quantize(colors=BACK_COLOURS, method=Image.Quantize.MEDIANCUT,
-                            dither=Image.Dither.NONE)
+    if person and inside is not None:
+        # The few colours come from the toy alone: a thin person leaves most of
+        # the picture to the backdrop, and the jeans, hair and skin merged into
+        # its greys. (Animals fill more of it, and came out patchier this way.)
+        small = fill_outside(front, alpha).resize((gw, gh), Image.Resampling.BOX)
+        pixels = Image.fromarray(np.asarray(small)[inside].reshape(1, -1, 3))
+        palette = pixels.quantize(colors=BACK_COLOURS, method=Image.Quantize.MEDIANCUT,
+                                  dither=Image.Dither.NONE)
+        panels = small.quantize(palette=palette, dither=Image.Dither.NONE)
+    else:
+        panels = small.quantize(colors=BACK_COLOURS, method=Image.Quantize.MEDIANCUT,
+                                dither=Image.Dither.NONE)
     for _ in range(2):
         panels = panels.filter(ImageFilter.ModeFilter(BACK_FEATURE))
     colours = np.asarray(panels.convert("RGB"), dtype=np.float32)
-    if alpha is not None:
-        inside = np.asarray(alpha.convert("L").resize((gw, gh), Image.Resampling.BOX)) >= 128
-        if inside.any():
-            # The sides: the toy within BACK_EDGE of its outline.
-            band = max(1, round(gh * BACK_EDGE))
-            core = Image.fromarray((inside * 255).astype(np.uint8)).filter(
-                ImageFilter.MinFilter(2 * band + 1))
-            side = inside & ~(np.asarray(core) > 0)
-            if side.any():
-                weight = side.astype(np.float32)
-                spread = max(2.0, gh * 0.25)
-                total = _blur(weight, spread)
-                field = np.stack([_blur(colours[..., c] * weight, spread) for c in range(3)], -1)
-                field = field / np.maximum(total, 1e-6)[..., None]
-                # Far from any side (a huge toy), fall back to the panel colours.
-                trust = np.clip(total / max(1e-6, float(total[inside].max()) * 0.15), 0, 1)
-                field = trust[..., None] * field + (1 - trust[..., None]) * colours
-                # Mixed sides (orange and white) would average to beige: each spot
-                # takes the side colour nearest to the mix instead, as flat panels.
-                palette = np.unique(colours[side].reshape(-1, 3), axis=0)
-                nearest = ((field[..., None, :] - palette) ** 2).sum(-1).argmin(-1)
-                colours = np.where(side[..., None], colours, palette[nearest])
+    if person:
+        if face is not None and inside is not None:
+            colours = _cover_face(colours, inside, face, gw / float(w), gh / float(h))
+    elif inside is not None:
+        # The sides: the toy within BACK_EDGE of its outline.
+        band = max(1, round(gh * BACK_EDGE))
+        core = Image.fromarray((inside * 255).astype(np.uint8)).filter(
+            ImageFilter.MinFilter(2 * band + 1))
+        side = inside & ~(np.asarray(core) > 0)
+        if side.any():
+            weight = side.astype(np.float32)
+            spread = max(2.0, gh * 0.25)
+            total = _blur(weight, spread)
+            field = np.stack([_blur(colours[..., c] * weight, spread) for c in range(3)], -1)
+            field = field / np.maximum(total, 1e-6)[..., None]
+            # Far from any side (a huge toy), fall back to the panel colours.
+            trust = np.clip(total / max(1e-6, float(total[inside].max()) * 0.15), 0, 1)
+            field = trust[..., None] * field + (1 - trust[..., None]) * colours
+            # Mixed sides (orange and white) would average to beige: each spot
+            # takes the side colour nearest to the mix instead, as flat panels.
+            palette = np.unique(colours[side].reshape(-1, 3), axis=0)
+            nearest = ((field[..., None, :] - palette) ** 2).sum(-1).argmin(-1)
+            colours = np.where(side[..., None], colours, palette[nearest])
     flat = Image.fromarray(np.clip(colours, 0, 255).astype(np.uint8)).resize(
         (w, h), Image.Resampling.BILINEAR)
     return flat.filter(ImageFilter.GaussianBlur(max(1.0, h * 0.012)))
+
+
+def _cover_face(colours: np.ndarray, inside: np.ndarray, face: Tuple[int, int, int, int],
+                sx: float, sy: float) -> np.ndarray:
+    """colours with the face (a box, scaled to the grid by sx, sy) painted
+    over in the hair's flat colours: those above and beside it that aren't
+    the face's own (skin)."""
+    gh, gw = inside.shape
+    fw, fh = (face[2] - face[0]) * sx, (face[3] - face[1]) * sy
+    # The box hugs the eyes to the mouth: take in the forehead, cheeks and chin.
+    x0, x1 = max(0, int(face[0] * sx - 0.15 * fw)), min(gw, int(np.ceil(face[2] * sx + 0.15 * fw)))
+    y0, y1 = max(0, int(face[1] * sy - 0.25 * fh)), min(gh, int(np.ceil(face[3] * sy + 0.2 * fh)))
+    covered = np.zeros_like(inside)
+    covered[y0:y1, x0:x1] = True
+    covered &= inside
+    if not covered.any():
+        return colours
+    keys = colours[..., 0] * 65536 + colours[..., 1] * 256 + colours[..., 2]
+    # The skin: the commonest colour in the middle of the box (hair reaches in
+    # at its sides).
+    cx, cy = (face[0] + face[2]) / 2 * sx, (face[1] + face[3]) / 2 * sy
+    rx, ry = max(1, int(fw / 4)), max(1, int(fh / 4))
+    centre = keys[max(0, int(cy) - ry):int(cy) + ry + 1, max(0, int(cx) - rx):int(cx) + rx + 1]
+    values, counts = np.unique(centre if centre.size else keys[covered], return_counts=True)
+    skin = values[counts.argmax()]
+    # The hair: beside and above the face, down to the chin (not the neck).
+    hair = inside & ~covered & (keys != skin)
+    hair[y1:] = False
+    reach = max(2, int(round(0.6 * max(fw, fh))))
+    near = np.zeros_like(inside)
+    near[max(0, y0 - reach):y1, max(0, x0 - reach):min(gw, x1 + reach)] = True
+    hair &= near
+    if not hair.any():  # bald, or a hat in the skin's colour: leave the face's colours
+        return colours
+    spread = max(1.5, 0.5 * max(fw, fh))
+    weight = hair.astype(np.float32)
+    total = _blur(weight, spread)
+    field = np.stack([_blur(colours[..., c] * weight, spread) for c in range(3)], -1)
+    field = field / np.maximum(total, 1e-6)[..., None]
+    palette = np.unique(colours[hair].reshape(-1, 3), axis=0)
+    nearest = ((field[..., None, :] - palette) ** 2).sum(-1).argmin(-1)
+    return np.where(covered[..., None], palette[nearest], colours)
 
 
 def fill_outside(rgb: Image.Image, mask: Image.Image) -> Image.Image:
@@ -216,11 +280,14 @@ def build_relief(
     depth: Optional[np.ndarray],
     max_side: int = MESH_MAX_SIDE,
     detail: float = 1.0,
+    person: bool = False,
+    face: Optional[Tuple[int, int, int, int]] = None,
 ) -> ToyRelief:
     """The toy as two height fields: a puffy pillow shape from its outline,
     with the front shaped further by `depth` (a depth estimate where larger is
     nearer, the same size as `rgb`). `detail` scales how much of the depth
-    estimate shows on the front."""
+    estimate shows on the front. person and face (a box in rgb's pixels)
+    colour the back as back_colours says."""
     rgb = rgb.convert("RGB")
     if alpha is None:
         alpha = Image.new("L", rgb.size, 255)
@@ -237,6 +304,8 @@ def build_relief(
     # cut puffs round like the rest of the outline.
     if full_mask[0].any() or full_mask[-1].any() or full_mask[:, 0].any() or full_mask[:, -1].any():
         rgb, alpha = _pad(rgb, margin), _pad(alpha, margin, clear=True)
+        if face is not None:
+            face = (face[0] + margin, face[1] + margin, face[2] + margin, face[3] + margin)
         if depth is not None:
             depth = np.pad(np.asarray(depth, dtype=np.float32), margin, mode="edge")
         full_mask = np.asarray(alpha) >= 128
@@ -295,7 +364,12 @@ def build_relief(
     tex_w = max(1, round(crop_w * tex_h / crop_h))
     front_tex = filled.resize((tex_w, tex_h), Image.Resampling.LANCZOS)
     # Blurred enough that faces and markings don't show through from behind.
-    back_tex = back_colours(front_tex, alpha_crop.resize((tex_w, tex_h), Image.Resampling.BILINEAR))
+    if face is not None:  # into the texture's pixels
+        k = tex_h / float(crop_h)
+        face = (round((face[0] - box[0]) * k), round((face[1] - box[1]) * k),
+                round((face[2] - box[0]) * k), round((face[3] - box[1]) * k))
+    back_tex = back_colours(front_tex, alpha_crop.resize((tex_w, tex_h), Image.Resampling.BILINEAR),
+                            person=person, face=face)
     atlas = Image.new("RGB", (tex_w * 2, tex_h))
     atlas.paste(front_tex, (0, 0))
     atlas.paste(back_tex, (tex_w, 0))

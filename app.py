@@ -2384,6 +2384,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     check_colours=checks_colours(params_list[0]),
                     subject_mask=params_list[0].subject_mask,
                     studio=studio_images(caches),
+                    status_cb=lambda msg: cancel_event.is_set() or GLib.idle_add(self.status_label.set_label, msg),
+                    cancel_event=cancel_event,
                 )
             except Exception:
                 scores = None  # picking is a convenience; the results stand without it
@@ -2691,7 +2693,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                         scores = self.engine.toy_scores(
                             [r[0] for r in results], source=photo, keep_hair=is_person(base_params),
                             check_colours=checks_colours(base_params),
-                            studio=studio_images([r[1] for r in results]))
+                            studio=studio_images([r[1] for r in results]),
+                            status_cb=lambda msg, idx=idx: cancel_event.is_set() or GLib.idle_add(
+                                self.status_label.set_label, f"Batch {idx + 1}/{count}: {msg}"),
+                            cancel_event=cancel_event)
                         out_img, cache, params = results[best_index(scores)]
                     except Exception:
                         out_img, cache, params = results[0]  # picking is a convenience
@@ -3396,7 +3401,8 @@ class ModelSetupWindow(Adw.Window):
         self.body.set_label(
             "Vinyl-Morph makes the toys on this computer, so it needs its AI models first: "
             f"about {downloads.gigabytes(total)}, downloaded once and kept in {self._where()}.\n\n"
-            "If you'd rather wait, they download the first time you morph.")
+            "If you'd rather wait, they download the first time you morph. The model that "
+            "picks the best of several variations (1.7 GB) downloads the first time you make more than one.")
         self._set_buttons("Later", "Download")
         return False
 

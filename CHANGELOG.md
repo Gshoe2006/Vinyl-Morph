@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-08
+
+### Changed
+- **Smaller first download:** the first-time setup now downloads about 10.4 GB with a graphics
+  card (was 12) and 17.2 GB on the CPU (was 19). The 1.7 GB model that picks the most toy-like
+  of several variations downloads the first time you make more than one, with progress in the
+  status line (and on the phone page).
+- **3D models of people** are dressed the same at the back: the shirt and trousers go round,
+  and the back of the head takes the hair's colour instead of the face's. Before, the arms'
+  skin spread over the back of the shirt, and a thin figure's jeans and hair came out grey.
+- The automatic pick also marks down a result that turned a plain part of the photo (a white
+  chest, grey fur) a vivid colour, even one the photo has elsewhere.
+
+### Fixed
+- The phone page's progress bar fills while the models download the first time, instead of
+  spinning; *Make 3D model* does the same if the depth model has to download.
+
 ## [0.6.2] - 2026-12-08
 
 ### Added

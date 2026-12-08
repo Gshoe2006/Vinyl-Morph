@@ -254,6 +254,26 @@ def _engine_with_cache():
     return engine
 
 
+def test_a_persons_3d_model_hides_the_face_found_in_the_photo(monkeypatch):
+    import model3d
+    engine = _engine_with_cache()
+    c = engine.get_cache()
+    c.depth = np.zeros((96, 64), np.float32)
+    c.work_img = Image.new("RGB", (32, 48), "blue")  # the photo, at half the result's size
+    looked_at, built = [], []
+    monkeypatch.setattr(backend.InflatoEngine, "_detect_face",
+                        staticmethod(lambda im: looked_at.append(im) or (8, 6, 16, 14)))
+    real = model3d.build_relief
+    monkeypatch.setattr(model3d, "build_relief",
+                        lambda *a, **kw: built.append(kw) or real(*a, **kw))
+    engine.toy_model(max_side=24)
+    assert built[-1]["person"] is False and built[-1]["face"] is None and not looked_at
+    c.person = True
+    engine.toy_model(max_side=32)
+    assert looked_at == [c.work_img]  # the photo: on the toy a valve can look like a face
+    assert built[-1]["person"] is True and built[-1]["face"] == (16, 12, 32, 28)
+
+
 def test_output_size_choice_is_remembered():
     engine = _engine_with_cache()
     assert engine.recomposite_cached("studio").size == (32, 48)
@@ -480,6 +500,14 @@ def test_picking_marks_down_a_changed_hue(monkeypatch):
     moved = Image.new("RGB", (128, 128), (35, 95, 210))
     moved.paste((235, 140, 35), (0, 72, 128, 128))
     assert engine.hue_change_fractions([moved], blue) == [0.0]
+    # A white chest turned vivid red counts, though the orange fur has a near hue;
+    # turned pale pink it doesn't (a glint, or cream shading).
+    red_chest = Image.new("RGB", (128, 128), (215, 120, 55))
+    red_chest.paste((220, 40, 40), (0, 64, 128, 128))
+    pink_chest = Image.new("RGB", (128, 128), (215, 120, 55))
+    pink_chest.paste((245, 205, 205), (0, 64, 128, 128))
+    reds = engine.hue_change_fractions([red_chest, pink_chest], photo)
+    assert reds[0] == pytest.approx(0.5, abs=0.05) and reds[1] == 0.0
     # People are left to the skin tone check.
     engine.new_colour_fractions = lambda images, *_a: [0.0] * len(images)
     assert engine.toy_scores([same, yellow], source=photo, check_colours=True, keep_hair=True)[1] == \
@@ -518,6 +546,30 @@ def test_loading_downloads_missing_models_first_with_progress(monkeypatch):
     cancel.set()
     with pytest.raises(backend.MorphCancelled):
         engine.download_models(notify=seen.append, cancel_event=cancel)
+
+
+def test_picking_downloads_its_model_the_first_time(monkeypatch):
+    import downloads
+    from core import TOY_SCORER
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    monkeypatch.setattr(backend.InflatoEngine, "download_scorer", backend.InflatoEngine.real_download_scorer)
+    asked = []
+    monkeypatch.setattr(downloads, "missing_files", lambda files: asked.extend(files) or list(files))
+    monkeypatch.setattr(downloads, "fill_sizes", lambda files: [
+        downloads.ModelFile(f.repo, f.filename, 100_000_000) for f in files])
+    monkeypatch.setattr(downloads, "download", lambda files, progress, cancel=None:
+                        progress(sum(f.size for f in files), sum(f.size for f in files), ""))
+    engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))
+    seen = []
+    engine.toy_scores([Image.new("RGB", (8, 8))] * 2, status_cb=seen.append)
+    assert {f.repo for f in asked} == {TOY_SCORER}
+    assert any(m.startswith("Downloading the model that picks the best result") for m in seen)
+    assert seen[-1] == "Picking the most toy-like result..."
+    # Cancelling stops the download.
+    monkeypatch.setattr(downloads, "download", lambda files, progress, cancel=None:
+                        (_ for _ in ()).throw(downloads.DownloadCancelled()))
+    with pytest.raises(backend.MorphCancelled):
+        engine.toy_scores([Image.new("RGB", (8, 8))] * 2, cancel_event=backend.threading.Event())
 
 
 def test_nothing_to_download_needs_no_connection(monkeypatch):

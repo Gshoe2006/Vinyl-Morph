@@ -26,9 +26,17 @@ def test_the_gpu_downloads_half_precision_copies():
     assert (downloads.SDXL_BASE, "unet/diffusion_pytorch_model.fp16.safetensors") in gpu
     assert (downloads.SDXL_BASE, "unet/diffusion_pytorch_model.safetensors") in cpu
     assert not any(n.startswith("vae/") for r, n in gpu if r == downloads.SDXL_BASE)  # its own VAE
-    for shared in [(downloads.DEPTH_MODEL, "pytorch_model.bin"), (TOY_SCORER, "model.safetensors"),
+    for shared in [(downloads.DEPTH_MODEL, "pytorch_model.bin"),
                    (downloads.SDXL_VAE, "diffusion_pytorch_model.safetensors")]:
         assert shared in gpu and shared in cpu
+
+
+def test_the_picking_model_downloads_only_when_asked_for():
+    # 1.7 GB that only picking between variations needs: left out of the first setup.
+    assert not any(r == TOY_SCORER for r, _ in names(downloads.needed_files(FAMILY_SDXL)))
+    with_scorer = names(downloads.needed_files(FAMILY_SDXL, scorer=True))
+    assert (TOY_SCORER, "model.safetensors") in with_scorer
+    assert names(downloads.scorer_files()) < with_scorer
 
 
 def test_sd15_with_a_checkpoint_file_skips_the_base_model():

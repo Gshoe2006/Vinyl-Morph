@@ -48,9 +48,10 @@ class ModelFile:
 
 
 def needed_files(family: str = FAMILY_SDXL, gpu: bool = True, sd15_base: Optional[str] = None,
-                 rembg_models: Sequence[str] = ()) -> List[ModelFile]:
+                 rembg_models: Sequence[str] = (), scorer: bool = False) -> List[ModelFile]:
     """Every file a morph with this model family loads, including Turbo's LoRA,
-    the depth model, the automatic pick's CLIP and the cut-out models. On a GPU
+    the depth model and the cut-out models; with scorer, also the automatic
+    pick's CLIP (1.7 GB, needed only for more than one variation). On a GPU
     the half-precision ("fp16") copies are used where a repo has them."""
     v = ".fp16" if gpu else ""
     files: List[ModelFile] = []
@@ -77,12 +78,24 @@ def needed_files(family: str = FAMILY_SDXL, gpu: bool = True, sd15_base: Optiona
         for repo in (SDXL_DEPTH_CONTROLNET, EDGE_CONTROLNET, SDXL_VAE):
             add(repo, "config.json", "diffusion_pytorch_model.safetensors")
     add(TURBO_LORAS[family], "pytorch_lora_weights.safetensors")
-    add(DEPTH_MODEL, "config.json", "preprocessor_config.json", "pytorch_model.bin")  # no safetensors on main
-    add(TOY_SCORER, "config.json", "preprocessor_config.json", "model.safetensors",
-        "tokenizer.json", *_TOKENIZER)
+    files.extend(depth_files())
+    if scorer:
+        files.extend(scorer_files())
     for name in dict.fromkeys(rembg_models):
         files.append(ModelFile("rembg", name, REMBG_SIZES.get(name, 0)))
     return files
+
+
+def depth_files() -> List[ModelFile]:
+    """The depth model, which the 3D model also uses."""
+    return [ModelFile(DEPTH_MODEL, n) for n in ("config.json", "preprocessor_config.json",
+                                                "pytorch_model.bin")]  # no safetensors on main
+
+
+def scorer_files() -> List[ModelFile]:
+    """The automatic pick's CLIP, which compares variations."""
+    return [ModelFile(TOY_SCORER, n) for n in ("config.json", "preprocessor_config.json", "model.safetensors",
+                                               "tokenizer.json", *_TOKENIZER)]
 
 
 def offline() -> bool:

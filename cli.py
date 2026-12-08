@@ -393,7 +393,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     scores = engine.toy_scores([r for r, _ in results], source=img,
                                                keep_hair=is_person(params),
                                                check_colours=checks_colours(params),
-                                               studio=studio_images(caches))
+                                               studio=studio_images(caches), status_cb=status)
                     best = best_index(scores)
                 except Exception as exc:  # picking is a convenience; keep the first
                     print(f"\n  couldn't compare results ({exc})", file=sys.stderr, flush=True)

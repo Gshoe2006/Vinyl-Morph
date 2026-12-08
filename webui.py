@@ -167,12 +167,14 @@ class Job:
     model_state: str = ""          # "" (not asked for), or queued/running/done/failed
     model_message: str = ""
     model_progress: float = 0.0
+    download: float = 0.0          # how far a first-time model download has got (0-1), while one runs
     model_files: Dict[str, bytes] = dataclasses.field(default_factory=dict)
 
     def to_json(self, position: int = 0) -> dict:
         return {
             "id": self.id, "state": self.state, "message": self.message,
             "step": self.step, "steps": self.steps, "result": self.result_index,
+            "download": round(self.download, 3),
             "count": self.count, "position": position, "seed": self.seed,
             "subject": self.params.subject, "created": self.created,
             "model": {"state": self.model_state, "message": self.model_message,
@@ -338,6 +340,7 @@ class MorphService:
 
         def status(msg: str):
             job.message = msg if job.count == 1 else f"Result {job.result_index} of {job.count}: {msg}"
+            job.download = self._download_fraction()
 
         def step(s: int, n: int):
             job.step, job.steps = s, n
@@ -355,7 +358,9 @@ class MorphService:
                 scores = self.engine.toy_scores(
                     [r for r, _ in results], source=job.photo, keep_hair=is_person(job.params),
                     check_colours=checks_colours(job.params),
-                    studio=studio_images(caches))
+                    studio=studio_images(caches), cancel_event=job.cancel_event,
+                    status_cb=lambda msg: (setattr(job, "message", msg),
+                                           setattr(job, "download", self._download_fraction())))
                 best = best_index(scores)
             except Exception:  # picking is a convenience; keep the first
                 best = 0
@@ -371,6 +376,9 @@ class MorphService:
         job.state, job.message = DONE, "Done."
 
 
+    def _download_fraction(self) -> float:
+        return getattr(self.engine, "download_fraction", None) or 0.0
+
     def _make_model(self, job: Job):
         """Builds a 3D model of a finished result, then its turntable video, GLB
         and USDZ. The engine is needed (and locked) only to measure depth."""
@@ -378,6 +386,7 @@ class MorphService:
 
         def status(msg: str):
             job.model_message = msg
+            job.model_progress = self._download_fraction()
 
         saved_cache = self.engine.get_cache()
         mesh, error = None, None
@@ -1236,7 +1245,8 @@ async function poll() {
     $("progress-bar").removeAttribute("value");
   } else if (s.state === "running") {
     $("progress-text").textContent = s.message;
-    if (s.steps) { $("progress-bar").max = s.steps * s.count; $("progress-bar").value = (s.result - 1) * s.steps + s.step; }
+    if (s.download > 0) { $("progress-bar").max = 1; $("progress-bar").value = s.download; }
+    else if (s.steps) { $("progress-bar").max = s.steps * s.count; $("progress-bar").value = (s.result - 1) * s.steps + s.step; }
   } else {
     setBusy(false);
     if (s.state === "done") showResult(s);

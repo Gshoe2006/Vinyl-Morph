@@ -48,7 +48,7 @@ class FakeEngine:
         return Image.new("RGB", (64, 64), (shade, 0, 0))
 
     def toy_scores(self, images, source=None, keep_hair=False, check_colours=False, subject_mask=None,
-                   studio=None):
+                   studio=None, **_kw):
         # The reddest result wins.
         return [float(im.getpixel((0, 0))[0]) for im in images]
 
@@ -169,6 +169,31 @@ def test_service_keeps_the_most_toy_like_variation():
     assert len(engine.calls) == 4
     best_seed = max((p.seed for _, p in engine.calls), key=lambda s: s % 256)
     assert status["seed"] == best_seed
+    service.stop()
+
+
+def test_service_shows_how_far_a_first_download_has_got():
+    # A first morph downloads the models: the phone's bar fills with it.
+    engine = FakeEngine(gate=threading.Event())
+    seen = []
+    real_morph = engine.morph
+
+    def morph(img, params, status_cb=None, **kw):
+        engine.download_fraction = 0.25
+        status_cb("Downloading the AI models (first time only): 1.0 of 4.0 GB")
+        seen.append(service.get(job.id).to_json()["download"])
+        engine.download_fraction = None
+        return real_morph(img, params, status_cb=status_cb, **kw)
+
+    engine.morph = morph
+    service = webui.MorphService(engine)
+    params, _ = webui.params_from_options({})
+    job = service.submit(Image.new("RGB", (100, 80)), params, 1)
+    engine.gate.set()
+    status = wait_for(service, job.id)
+    assert seen == [0.25]
+    assert status["download"] == 0.0 and status["state"] == webui.DONE
+    assert "s.download > 0" in webui.PAGE
     service.stop()
 
 

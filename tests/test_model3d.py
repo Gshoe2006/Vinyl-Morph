@@ -131,6 +131,44 @@ def test_back_hides_the_face():
     assert back.min() > 0.8 * body    # but blurred away on the back
 
 
+def person_toy():
+    """A tall doll on the studio grey: brown hair round a skin face, a white
+    shirt with skin arms at its sides, blue legs. Returns rgb, alpha, face box."""
+    w, h = 96, 256
+    rgb = Image.new("RGB", (w, h), model3d.VIDEO_BACKGROUND)
+    alpha = Image.new("L", (w, h), 0)
+    d, a = ImageDraw.Draw(rgb), ImageDraw.Draw(alpha)
+    skin, hair, shirt, jeans = (225, 180, 150), (110, 70, 40), (245, 245, 245), (40, 70, 160)
+    for part, colour in (((22, 2, 74, 60), hair), ((14, 60, 82, 140), skin), ((24, 60, 72, 140), shirt),
+                         ((26, 140, 70, 248), jeans)):
+        d.rectangle(part, fill=colour)
+        a.rectangle(part, fill=255)
+    face = (38, 20, 58, 44)
+    d.rectangle(face, fill=skin)
+    return rgb, alpha, face
+
+
+def test_a_persons_back_is_dressed_like_the_front_without_the_face():
+    rgb, alpha, face = person_toy()
+    filled = model3d.fill_outside(rgb, alpha)
+    animal = np.asarray(model3d.back_colours(filled, alpha), dtype=np.float32)
+    person = np.asarray(model3d.back_colours(filled, alpha, person=True, face=face), dtype=np.float32)
+    shirt, hair, jeans = np.array((245, 245, 245)), np.array((110, 70, 40)), np.array((40, 70, 160))
+    assert abs(person[100, 48] - shirt).max() < 30   # the shirt's back, not the arms' skin
+    assert abs(animal[100, 48] - shirt).max() > 30   # which the sides spread over it
+    assert abs(person[34, 48] - hair).max() < 40     # hair on the back of the head
+    assert abs(person[200, 48] - jeans).max() < 40
+    # Without a face found, the head keeps the front's flat colours.
+    no_face = np.asarray(model3d.back_colours(filled, alpha, person=True), dtype=np.float32)
+    assert abs(no_face[34, 48] - hair).max() > 40
+    # build_relief carries the face box through its padding and crop.
+    relief = model3d.build_relief(rgb, alpha, None, max_side=64, person=True, face=face)
+    atlas = np.asarray(relief.atlas, dtype=np.float32)
+    aw, ah = atlas.shape[1] // 2, atlas.shape[0]
+    head = atlas[int(ah * 0.12), aw + aw // 2]
+    assert abs(head - hair).max() < 40
+
+
 def test_without_depth_or_scipy_still_builds(monkeypatch):
     import builtins
 

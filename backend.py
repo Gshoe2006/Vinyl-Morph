@@ -117,6 +117,7 @@ HUE_CHANGE_CELL = 4        # compared on 4x4-pixel cells: the toy is puffier tha
 HUE_CHANGE_CHROMA = 0.15   # only where both are coloured (0-1)
 HUE_CHANGE_DEGREES = 20    # a turn of more than this is a change
 HUE_CHANGE_REACH = 4       # cells around each spot whose photo hue also counts (a macaw's band edges move)
+HUE_CHANGE_PLAIN = 0.4     # where the photo is plain, a toy this colourful (0-1) is a change
 HUE_CHANGE_FREE = 0.025    # this much of the subject is ignored
 HUE_CHANGE_WEIGHT = 4.0    # score lost per whole subject changed
 
@@ -133,6 +134,7 @@ class CachedMorphLayers:
     output_size: str = OUTPUT_SIZE_ORIGINAL
     edge_softness: float = 1.0  # final_alpha is kept sharp; this blur is applied when compositing
     depth: Optional[np.ndarray] = None   # depth of morphed_studio, made for 3D models
+    person: bool = False                 # a person: their 3D model's back is dressed like the front
     models: Dict[int, Any] = field(default_factory=dict)  # model3d.ReliefMesh by grid size
 
 
@@ -252,6 +254,7 @@ class InflatoEngine:
         self._cache: Optional[CachedMorphLayers] = None
         self._upscaler: Optional[Upscaler] = None
         self._toy_scorer = None  # (CLIP model, processor), loaded on first use
+        self.download_fraction: Optional[float] = None  # while models download (0-1)
 
     @property
     def is_gpu(self) -> bool:
@@ -366,29 +369,50 @@ class InflatoEngine:
                         cancel_event: Optional[threading.Event] = None) -> None:
         """Downloads the missing model files, reporting progress through notify.
         Without a connection it leaves them to the loaders, which say what failed."""
-        missing = self.missing_downloads(family, sd15_base)
+        self._download(self.missing_downloads(family, sd15_base), "the AI models", notify, cancel_event)
+
+    def download_scorer(self, notify: Callable[[str], None] = lambda _m: None,
+                        cancel_event: Optional[threading.Event] = None) -> bool:
+        """Downloads the automatic pick's CLIP if it's missing: only picking
+        between variations needs it, so the first-time setup leaves it out.
+        True if it downloaded something."""
+        if downloads.offline() or getattr(self, "_toy_scorer", None) is not None:
+            return False
+        return self._download(downloads.missing_files(downloads.scorer_files()),
+                       "the model that picks the best result", notify, cancel_event)
+
+    def _download(self, missing: List[downloads.ModelFile], what: str, notify: Callable[[str], None],
+                  cancel_event: Optional[threading.Event]) -> bool:
+        """Downloads missing files with progress in notify; meanwhile
+        download_fraction says how far it has got (0-1), for a progress bar."""
         if not missing:
-            return
-        notify("Getting ready to download the AI models (first time only)...")
+            return False
+        notify(f"Getting ready to download {what} (first time only)...")
         try:
             files = downloads.fill_sizes(missing)
         except Exception as exc:  # no connection: the loaders will report it
             print(f"couldn't look up the model downloads ({exc})")
-            return
+            return False
         rate = downloads.Rate()
 
         def progress(done: int, total: int, _label: str):
             rate.add(done)
-            notify(f"Downloading the AI models (first time only): "
+            self.download_fraction = done / total if total else 0.0
+            notify(f"Downloading {what} (first time only): "
                    f"{downloads.describe(done, total, rate.per_second())}")
 
         try:
             downloads.download(files, progress, cancel_event)
         except downloads.DownloadCancelled:
             raise MorphCancelled()
+        finally:
+            self.download_fraction = None
+        return True
 
     def _ensure_depth_model(self, notify: Callable[[str], None]):
         if self.depth_model is None:
+            if not downloads.offline():  # a morph downloads it first; a 3D model of a reopened result may not have
+                self._download(downloads.missing_files(downloads.depth_files()), "the depth model", notify, None)
             notify("Loading MiDaS depth estimator...")
             self.depth_processor = DPTImageProcessor.from_pretrained("Intel/dpt-hybrid-midas")
             self.depth_model = DPTForDepthEstimation.from_pretrained(
@@ -428,10 +452,22 @@ class InflatoEngine:
                 notify("Measuring the toy's depth...")
                 c.depth = self._raw_depth(c.morphed_studio.convert("RGB")).cpu().numpy()
             notify("Building the 3D model...")
+            person = getattr(c, "person", False)  # a result saved before 0.6.3 has none
+            face = self._result_face(c) if person else None
             relief = model3d.build_relief(c.morphed_studio, c.final_alpha, c.depth,
-                                          max_side=max_side)
+                                          max_side=max_side, person=person, face=face)
             c.models[max_side] = model3d.relief_mesh(relief)
         return c.models[max_side]
+
+    def _result_face(self, c: CachedMorphLayers) -> Optional[Tuple[int, int, int, int]]:
+        """The face's box in the result's pixels, found in the photo: on the toy
+        the detector took a round valve for a face."""
+        face = self._detect_face(c.work_img)
+        if face is None:
+            return None
+        sx = c.morphed_studio.width / float(c.work_img.width)
+        sy = c.morphed_studio.height / float(c.work_img.height)
+        return (round(face[0] * sx), round(face[1] * sy), round(face[2] * sx), round(face[3] * sy))
 
     def _ensure_rembg(self, notify: Callable[[str], None]):
         if self.rembg_session is None:
@@ -504,6 +540,8 @@ class InflatoEngine:
         keep_hair: bool = False, check_colours: bool = False,
         subject_mask: Optional[Image.Image] = None,
         studio: Optional[List[Image.Image]] = None,
+        status_cb: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
     ) -> List[float]:
         """How good each result is compared with the others (higher is better):
         how toy-like it looks; with keep_hair (for a person), whether they kept
@@ -513,7 +551,10 @@ class InflatoEngine:
         user painted one). studio holds each result on the studio grey
         (CachedMorphLayers.morphed_studio): the colour checks need it, as a result
         on the photo or a colour background would count that as toy. The values
-        only mean something relative to each other."""
+        only mean something relative to each other. The first time, it
+        downloads its CLIP model, with progress in status_cb."""
+        if self.download_scorer(status_cb or (lambda _m: None), cancel_event) and status_cb:
+            status_cb("Picking the most toy-like result...")
         sims = self._clip_sims(images, TOY_LOOK_TEXTS + PHOTO_LOOK_TEXTS)
         toy = sims[:, :len(TOY_LOOK_TEXTS)].mean(dim=-1)
         photo = sims[:, len(TOY_LOOK_TEXTS):].max(dim=-1).values
@@ -638,7 +679,11 @@ class InflatoEngine:
                     near = pad_hue[dy:dy + h, dx:dx + w]
                     turn = np.abs((hue - near + 180) % 360 - 180)
                     nearest = np.fmin(nearest, np.where(np.isnan(turn), 180.0, turn))
-            changed = inside & coloured & (chroma > HUE_CHANGE_CHROMA) & (nearest > HUE_CHANGE_DEGREES)
+            # Plain in the photo (white, grey, black) and vivid in the toy counts
+            # too: a white chest turned red has a hue the photo's orange fur has
+            # elsewhere, so the new-colour check alone passes it.
+            changed = (inside & (chroma > HUE_CHANGE_CHROMA) & (nearest > HUE_CHANGE_DEGREES)
+                       & (coloured | (chroma > HUE_CHANGE_PLAIN)))
             fractions.append(float(changed.sum()) / float(inside.sum()))
         return fractions
 
@@ -1456,6 +1501,7 @@ class InflatoEngine:
             source_img=source_img.convert("RGB"),
             output_size=params.output_size,
             edge_softness=max(0.0, float(params.edge_softness)),
+            person=is_person(params),
         )
 
         return self.recomposite_cached(params.bg_mode)

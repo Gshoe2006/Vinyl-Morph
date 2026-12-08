@@ -79,3 +79,20 @@ def clip_token_count():
     if tokenizer is None:
         pytest.skip("no CLIP tokenizer available (offline?)")
     return lambda text: len(tokenizer(text).input_ids)
+
+
+@pytest.fixture(autouse=True)
+def no_picking_model_download(monkeypatch):
+    """The automatic pick downloads its CLIP the first time; tests stub CLIP
+    instead and must not reach the network. A test of the download itself
+    puts the real method back with real_download_scorer."""
+    try:
+        import backend
+    except Exception:  # the GUI-free tests may run without torch
+        yield
+        return
+    real = backend.InflatoEngine.download_scorer
+    monkeypatch.setattr(backend.InflatoEngine, "download_scorer", lambda self, *a, **k: False)
+    backend.InflatoEngine.real_download_scorer = real
+    yield
+    del backend.InflatoEngine.real_download_scorer

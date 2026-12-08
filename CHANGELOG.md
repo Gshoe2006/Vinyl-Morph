@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-08
+
 ### Changed
 - **Smaller first download:** the first-time setup now downloads about 10.4 GB with a graphics
   card (was 12) and 17.2 GB on the CPU (was 19). The 1.7 GB model that picks the most toy-like

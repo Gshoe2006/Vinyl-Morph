@@ -30,6 +30,9 @@ class FakeEngine:
     def set_cache(self, cache):
         self.cache = cache
 
+    def prefetch_scorer(self):
+        self.prefetched = True
+
     def morph(self, img, params, status_cb=None, step_cb=None, cancel_event=None):
         self.calls.append((img.size, params))
         self.cache = "phone-cache"
@@ -167,6 +170,7 @@ def test_service_keeps_the_most_toy_like_variation():
     job = service.submit(Image.new("RGB", (100, 80)), params, 4)
     status = wait_for(service, job.id)
     assert len(engine.calls) == 4
+    assert engine.prefetched  # fetched the picking model while the results were made
     best_seed = max((p.seed for _, p in engine.calls), key=lambda s: s % 256)
     assert status["seed"] == best_seed
     service.stop()

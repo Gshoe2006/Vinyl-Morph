@@ -33,6 +33,7 @@ BACK_SHAPE = 0.6           # how much of the front's broad shape the back mirror
                             # (a pooltoy is about as round behind as in front; faces don't show)
 PUFF_REACH = 0.8            # how far in from the outline the balloon keeps rising
 SEAM_SLOPE = 2.0            # steepest rise from the seam, in cells per cell (about 63 degrees)
+SEAM_SMOOTHING = 12         # rounds of averaging the shading along the seam with its neighbours
 
 MOTION_SPIN = "spin"        # one full turn
 MOTION_SWAY = "sway"        # rock side to side, keeping the guessed back out of view
@@ -461,10 +462,36 @@ def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
     welded = np.zeros((weld.max() + 1, 3), dtype=np.float64)
     for k in range(3):
         np.add.at(welded, weld[triangles[:, k]], face)
+    welded = _smooth_seam(welded, weld, triangles)
     normals = welded[weld]
     length = np.linalg.norm(normals, axis=1, keepdims=True)
     normals = np.where(length > 1e-12, normals / np.maximum(length, 1e-12), [0.0, 0.0, 1.0])
     return normals.astype(np.float32)
+
+
+def _smooth_seam(welded: np.ndarray, weld: np.ndarray, triangles: np.ndarray) -> np.ndarray:
+    """welded (one normal per position) averaged along the seam with its
+    neighbours there. The outline steps from cell to cell, and the steep
+    triangles beside it tilt one way, then the other: each step caught the
+    light on its own, a striped line down the toy's side."""
+    count = np.bincount(weld, minlength=len(welded))
+    seam = count >= 2  # the doubled outline: front and back vertices in one place
+    if not seam.any():
+        return welded
+    unit = welded / np.maximum(np.linalg.norm(welded, axis=1, keepdims=True), 1e-12)
+    groups = weld[triangles]  # each corner's position
+    edges = np.concatenate([groups[:, [0, 1]], groups[:, [1, 2]], groups[:, [2, 0]]])
+    edges = edges[seam[edges[:, 0]] & seam[edges[:, 1]] & (edges[:, 0] != edges[:, 1])]
+    if not len(edges):
+        return welded
+    edges = np.unique(np.sort(edges, axis=1), axis=0)
+    for _ in range(SEAM_SMOOTHING):
+        total = unit.copy()  # itself, plus each neighbour along the seam
+        np.add.at(total, edges[:, 0], unit[edges[:, 1]])
+        np.add.at(total, edges[:, 1], unit[edges[:, 0]])
+        total /= np.maximum(np.linalg.norm(total, axis=1, keepdims=True), 1e-12)
+        unit = np.where(seam[:, None], total, unit)
+    return unit
 
 
 # ---------------------------------------------------------------- files

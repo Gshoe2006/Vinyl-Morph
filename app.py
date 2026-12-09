@@ -2378,6 +2378,16 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         ]
         self._start_morph(params_list)
 
+    def _show_progress(self, msg: str, cancel_event: threading.Event) -> None:
+        """From a worker thread: shows msg on the status line and, while models
+        download for the first time, how far they've got on the progress bar."""
+        if cancel_event.is_set():
+            return
+        GLib.idle_add(self.status_label.set_label, msg)
+        fraction = getattr(self.engine, "download_fraction", None)
+        if fraction is not None:
+            GLib.idle_add(self.progress.set_fraction, fraction)
+
     def _start_morph(self, params_list: List[MorphParams]):
         if not self._enter_busy():
             return
@@ -2402,12 +2412,13 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             prefix = f"{noun} {idx + 1}/{count}: " if count > 1 else ""
 
             def update_status(msg: str, prefix=prefix):
-                if not cancel_event.is_set():
-                    GLib.idle_add(self.status_label.set_label, prefix + msg)
+                self._show_progress(prefix + msg, cancel_event)
 
             def update_step(step: int, total: int, idx=idx, prefix=prefix):
                 if cancel_event.is_set():
                     return
+                if count > 1:  # the models are in place: fetch the picking model meanwhile
+                    self.engine.prefetch_scorer()
                 GLib.idle_add(self.progress.set_fraction, (idx + step / float(total)) / count)
                 GLib.idle_add(
                     self.status_label.set_label,
@@ -2442,7 +2453,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     check_colours=checks_colours(params_list[0]),
                     subject_mask=params_list[0].subject_mask,
                     studio=studio_images(caches),
-                    status_cb=lambda msg: cancel_event.is_set() or GLib.idle_add(self.status_label.set_label, msg),
+                    status_cb=lambda msg: self._show_progress(msg, cancel_event),
                     cancel_event=cancel_event,
                 )
             except Exception:
@@ -2733,6 +2744,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                     def update_step(step: int, total: int, idx=idx, k=k, label=label):
                         if cancel_event.is_set():
                             return
+                        if tries > 1:  # the models are in place: fetch the picking model meanwhile
+                            self.engine.prefetch_scorer()
                         done = idx + (k + step / float(total)) / tries
                         GLib.idle_add(self.progress.set_fraction, done / count)
                         GLib.idle_add(
@@ -2752,8 +2765,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                             [r[0] for r in results], source=photo, keep_hair=is_person(base_params),
                             check_colours=checks_colours(base_params),
                             studio=studio_images([r[1] for r in results]),
-                            status_cb=lambda msg, idx=idx: cancel_event.is_set() or GLib.idle_add(
-                                self.status_label.set_label, f"Batch {idx + 1}/{count}: {msg}"),
+                            status_cb=lambda msg, idx=idx: self._show_progress(
+                                f"Batch {idx + 1}/{count}: {msg}", cancel_event),
                             cancel_event=cancel_event)
                         out_img, cache, params = results[best_index(scores)]
                     except Exception:

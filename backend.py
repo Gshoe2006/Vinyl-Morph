@@ -98,6 +98,7 @@ MASK_CACHE_SIZE = 4
 # A GPU with this much memory holds the whole pipeline (a morph peaked at 11.5 GB
 # on SDXL): no copy of it in RAM, which offloading builds up (about 6 GB).
 WHOLE_PIPELINE_GPU_BYTES = 14 * 1024 ** 3
+SCORER_DOWNLOAD = "the model that picks the best result"
 
 # The edge guide's blur for furry pets. At sigma 1 it traced every strand of a
 # shaggy coat, and an Old English sheepdog kept real-looking fur on all 4 test
@@ -299,6 +300,9 @@ class InflatoEngine:
         self._upscaler: Optional[Upscaler] = None
         self._toy_scorer = None  # (CLIP model, processor), loaded on first use
         self.download_fraction: Optional[float] = None  # while models download (0-1)
+        self._scorer_thread: Optional[threading.Thread] = None  # prefetch_scorer's background download
+        self._scorer_fraction: Optional[float] = None  # how far it has got (0-1)
+        self._scorer_message = ""  # and its latest progress message
 
     @property
     def is_gpu(self) -> bool:
@@ -453,13 +457,56 @@ class InflatoEngine:
         True if it downloaded something."""
         if downloads.offline() or getattr(self, "_toy_scorer", None) is not None:
             return False
+        fetched = self._wait_for_prefetch(notify, cancel_event)
         return self._download(downloads.missing_files(downloads.scorer_files()),
-                       "the model that picks the best result", notify, cancel_event)
+                              SCORER_DOWNLOAD, notify, cancel_event) or fetched
+
+    def prefetch_scorer(self) -> None:
+        """Starts downloading the picking model in the background if it's
+        missing, so a run of several variations doesn't wait for it at the
+        end. Call it once the first variation is generating, when the main
+        models are in place. Does nothing if it's already started."""
+        if (downloads.offline() or getattr(self, "_toy_scorer", None) is not None
+                or getattr(self, "_scorer_thread", None) is not None):
+            return
+
+        def note(msg: str):
+            self._scorer_message = msg
+
+        def run():
+            try:
+                self._download(downloads.missing_files(downloads.scorer_files()), SCORER_DOWNLOAD,
+                               note, None, fraction="_scorer_fraction")
+            except Exception as exc:  # picking downloads it again, or reports why not
+                print(f"couldn't download the picking model in the background ({exc})")
+
+        self._scorer_thread = threading.Thread(target=run, daemon=True, name="picking-model-download")
+        self._scorer_thread.start()
+
+    def _wait_for_prefetch(self, notify: Callable[[str], None],
+                           cancel_event: Optional[threading.Event]) -> bool:
+        """Waits for prefetch_scorer's download, passing its progress on to
+        notify and download_fraction. True if it was still downloading."""
+        thread = getattr(self, "_scorer_thread", None)
+        if thread is None or not thread.is_alive():
+            return False
+        try:
+            while thread.is_alive():
+                if cancel_event is not None and cancel_event.is_set():
+                    raise MorphCancelled()
+                if self._scorer_message:
+                    self.download_fraction = self._scorer_fraction
+                    notify(self._scorer_message)
+                thread.join(0.25)
+        finally:
+            self.download_fraction = None
+        return True
 
     def _download(self, missing: List[downloads.ModelFile], what: str, notify: Callable[[str], None],
-                  cancel_event: Optional[threading.Event]) -> bool:
-        """Downloads missing files with progress in notify; meanwhile
-        download_fraction says how far it has got (0-1), for a progress bar."""
+                  cancel_event: Optional[threading.Event], fraction: str = "download_fraction") -> bool:
+        """Downloads missing files with progress in notify; meanwhile the
+        attribute named by fraction (download_fraction unless it's a background
+        download) says how far it has got (0-1), for a progress bar."""
         if not missing:
             return False
         notify(f"Getting ready to download {what} (first time only)...")
@@ -472,7 +519,7 @@ class InflatoEngine:
 
         def progress(done: int, total: int, _label: str):
             rate.add(done)
-            self.download_fraction = done / total if total else 0.0
+            setattr(self, fraction, done / total if total else 0.0)
             notify(f"Downloading {what} (first time only): "
                    f"{downloads.describe(done, total, rate.per_second())}")
 
@@ -481,7 +528,7 @@ class InflatoEngine:
         except downloads.DownloadCancelled:
             raise MorphCancelled()
         finally:
-            self.download_fraction = None
+            setattr(self, fraction, None)
         return True
 
     def _ensure_depth_model(self, notify: Callable[[str], None]):

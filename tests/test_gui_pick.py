@@ -50,3 +50,52 @@ def test_without_scores_the_first_stays_selected(monkeypatch, tmp_path):
 
     r = run_in_app(monkeypatch, tmp_path, check)
     assert r["selected"] == 0 and r["status"].startswith("Made 2 variations. Click one")
+
+
+def test_variations_fetch_the_picking_model_meanwhile_and_show_its_download(monkeypatch, tmp_path):
+    import threading
+
+    from gi.repository import GLib
+
+    class Engine:
+        download_fraction = None
+        prefetches = 0
+
+        def morph(self, src, params, status_cb=None, step_cb=None, cancel_event=None):
+            step_cb(1, 2)
+            return Image.new("RGB", (32, 32))
+
+        def get_cache(self):
+            return None
+
+        def prefetch_scorer(self):
+            self.prefetches += 1
+
+        def toy_scores(self, images, status_cb=None, **_kw):
+            self.download_fraction = 0.4
+            status_cb("Downloading the model that picks the best result (first time only): ...")
+            self.download_fraction = None
+            return [0.1, 0.9]
+
+    class Bar:
+        def __init__(self):
+            self.fractions = []
+
+        def set_fraction(self, f):
+            self.fractions.append(f)
+
+    def check(win, result):
+        win._set_source_image(Image.new("RGB", (64, 64), (120, 90, 60)), "test")
+        engine, bar = Engine(), Bar()
+        win.engine, win.progress = engine, bar
+        params = [win._collect_params(seed) for seed in (1, 2)]
+        win._worker_morph(win.source_image, params, threading.Event())
+        context = GLib.MainContext.default()
+        while context.pending():
+            context.iteration(False)
+        result["prefetches"] = engine.prefetches
+        result["fractions"] = bar.fractions
+
+    r = run_in_app(monkeypatch, tmp_path, check)
+    assert r["prefetches"] >= 1  # started while the variations were generating
+    assert 0.4 in r["fractions"]  # the bar showed the download

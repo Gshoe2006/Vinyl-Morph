@@ -384,7 +384,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 result = engine.morph(
                     img, run_params,
                     status_cb=status,
-                    step_cb=lambda s, n: print(f"  step {s}/{n}", end="\r", flush=True),
+                    step_cb=lambda s, n: (args.best_of > 1 and engine.prefetch_scorer(),
+                                          print(f"  step {s}/{n}", end="\r", flush=True)),
                 )
                 results.append((result, run_params))
                 caches.append(engine.get_cache())

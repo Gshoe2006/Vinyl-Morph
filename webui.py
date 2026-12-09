@@ -344,6 +344,8 @@ class MorphService:
 
         def step(s: int, n: int):
             job.step, job.steps = s, n
+            if job.count > 1:  # the models are in place: fetch the picking model meanwhile
+                self.engine.prefetch_scorer()
 
         for k, seed in enumerate(seeds):
             job.result_index, job.step, job.steps = k + 1, 0, 0

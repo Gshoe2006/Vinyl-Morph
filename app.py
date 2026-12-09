@@ -12,7 +12,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 import numpy as np
 from PIL import Image, ImageDraw
 from PIL.PngImagePlugin import PngInfo
@@ -116,13 +116,26 @@ CONFIG_DIR = os.path.join(
 SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
 
 
-def pil_to_pixbuf(pil_img: Image.Image) -> GdkPixbuf.Pixbuf:
-    buf = io.BytesIO()
-    pil_img.convert("RGBA").save(buf, format="PNG")
-    loader = GdkPixbuf.PixbufLoader.new_with_type("png")
-    loader.write(buf.getvalue())
-    loader.close()
-    return loader.get_pixbuf()
+def rgba_surface(rgba: np.ndarray) -> cairo.ImageSurface:
+    """An RGBA array (height x width x 4, uint8) as a cairo surface to draw:
+    cairo's ARGB32 is premultiplied B, G, R, A bytes on little-endian machines."""
+    h, w = rgba.shape[:2]
+    alpha = rgba[..., 3:4].astype(np.uint16)
+    bgra = np.empty((h, w, 4), np.uint8)
+    bgra[..., :3] = (rgba[..., 2::-1] * alpha + 127) // 255
+    bgra[..., 3] = rgba[..., 3]
+    return cairo.ImageSurface.create_for_data(bytearray(bgra.tobytes()), cairo.FORMAT_ARGB32, w, h, w * 4)
+
+
+def pil_to_surface(pil_img: Image.Image) -> cairo.ImageSurface:
+    return rgba_surface(np.asarray(pil_img.convert("RGBA")))
+
+
+def pil_to_texture(pil_img: Image.Image) -> Gdk.Texture:
+    """For a Gtk.Picture."""
+    rgba = pil_img.convert("RGBA")
+    return Gdk.MemoryTexture.new(rgba.width, rgba.height, Gdk.MemoryFormat.R8G8B8A8,
+                                 GLib.Bytes.new(rgba.tobytes()), rgba.width * 4)
 
 
 @dataclasses.dataclass
@@ -134,16 +147,14 @@ class Variation:
     preview: bool = False  # a quick draft, rendered small with few steps
 
 
-def mask_overlay_pixbuf(mask: Image.Image) -> GdkPixbuf.Pixbuf:
+def mask_overlay_surface(mask: Image.Image) -> cairo.ImageSurface:
     """Tints the subject area of a mask in the canvas accent blue."""
     alpha = np.asarray(mask.convert("L"), dtype=np.uint16)
     h, w = alpha.shape
     rgba = np.empty((h, w, 4), dtype=np.uint8)
     rgba[..., 0], rgba[..., 1], rgba[..., 2] = MASK_TINT_RGB
     rgba[..., 3] = (alpha * MASK_TINT_ALPHA // 255).astype(np.uint8)
-    return GdkPixbuf.Pixbuf.new_from_bytes(
-        GLib.Bytes.new(rgba.tobytes()), GdkPixbuf.Colorspace.RGB, True, 8, w, h, w * 4
-    )
+    return rgba_surface(rgba)
 
 
 class InteractiveImageCanvas(Gtk.DrawingArea):
@@ -154,7 +165,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         super().__init__()
         self.set_hexpand(True)
         self.set_vexpand(True)
-        self.pixbuf: Optional[GdkPixbuf.Pixbuf] = None
+        self.surface: Optional[cairo.ImageSurface] = None
         self.manual_mode: bool = False
         self.valve_xy = (0.72, 0.75)  # Normalized
         self.valve2_xy = (0.32, 0.36)  # the second valve, when one is added
@@ -170,7 +181,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         self.brush_size: float = 0.05  # fraction of the photo's longer side
         self.on_mask_painted = None    # called after each brush stroke
         self.paint_locked = False      # set while a morph or mask load runs
-        self._mask_pixbuf: Optional[GdkPixbuf.Pixbuf] = None
+        self._mask_surface: Optional[cairo.ImageSurface] = None
         self._pointer: Optional[Tuple[float, float]] = None
         self._drag_origin = (0.0, 0.0)
 
@@ -205,7 +216,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         self.add_controller(focus)
 
     def set_pil_image(self, img: Image.Image):
-        self.pixbuf = pil_to_pixbuf(img)
+        self.surface = pil_to_surface(img)
         self._img_size = img.size
         self.set_mask(None)
         self.queue_draw()
@@ -220,7 +231,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
                     Image.Resampling.BILINEAR,
                 )
         self.mask = mask
-        self._mask_pixbuf = mask_overlay_pixbuf(mask) if mask is not None else None
+        self._mask_surface = mask_overlay_surface(mask) if mask is not None else None
         self.queue_draw()
 
     def set_mask_mode(self, enabled: bool):
@@ -300,7 +311,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         r = max(1.0, self.brush_size * max(self.mask.size))
         draw = ImageDraw.Draw(self.mask)
         draw.ellipse((pt[0] - r, pt[1] - r, pt[0] + r, pt[1] + r), fill=0 if self.brush_erase else 255)
-        self._mask_pixbuf = mask_overlay_pixbuf(self.mask)
+        self._mask_surface = mask_overlay_surface(self.mask)
         self.queue_draw()
 
     def _on_drag_begin(self, _gesture, x: float, y: float):
@@ -333,7 +344,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         cr.set_source_rgb(0.13, 0.13, 0.15)
         cr.paint()
 
-        if not self.pixbuf:
+        if not self.surface:
             cr.set_source_rgb(0.55, 0.55, 0.60)
             cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
             cr.set_font_size(15)
@@ -343,7 +354,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
             cr.show_text(text)
             return
 
-        pw, ph = self.pixbuf.get_width(), self.pixbuf.get_height()
+        pw, ph = self.surface.get_width(), self.surface.get_height()
         scale = min(width / pw, height / ph) * 0.96
         dw, dh = pw * scale, ph * scale
         dx, dy = (width - dw) / 2, (height - dh) / 2
@@ -352,16 +363,16 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
         cr.save()
         cr.translate(dx, dy)
         cr.scale(scale, scale)
-        Gdk.cairo_set_source_pixbuf(cr, self.pixbuf, 0, 0)
+        cr.set_source_surface(self.surface, 0, 0)
         cr.paint()
         cr.restore()
 
-        if self.mask_mode and self._mask_pixbuf is not None:
-            mw, mh = self._mask_pixbuf.get_width(), self._mask_pixbuf.get_height()
+        if self.mask_mode and self._mask_surface is not None:
+            mw, mh = self._mask_surface.get_width(), self._mask_surface.get_height()
             cr.save()
             cr.translate(dx, dy)
             cr.scale(dw / mw, dh / mh)
-            Gdk.cairo_set_source_pixbuf(cr, self._mask_pixbuf, 0, 0)
+            cr.set_source_surface(self._mask_surface, 0, 0)
             cr.paint()
             cr.restore()
             # The brush: at the mouse, or where the keys put it while focused.
@@ -404,7 +415,7 @@ class InteractiveImageCanvas(Gtk.DrawingArea):
                     cr.fill()
 
     def _on_click(self, _gesture, _n_press, x: float, y: float):
-        if self.mask_mode or not self.manual_mode or not self.pixbuf:
+        if self.mask_mode or not self.manual_mode or not self.surface:
             return
         dx, dy, dw, dh = self._img_rect
         if dx <= x <= dx + dw and dy <= y <= dy + dh:
@@ -433,9 +444,9 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         super().__init__()
         self.set_hexpand(True)
         self.set_vexpand(True)
-        self.pixbuf: Optional[GdkPixbuf.Pixbuf] = None
+        self.surface: Optional[cairo.ImageSurface] = None
         self.show_checkerboard: bool = False
-        self.compare_pixbuf: Optional[GdkPixbuf.Pixbuf] = None
+        self.compare_surface: Optional[cairo.ImageSurface] = None
         self.compare_on: bool = False
         self.divider: float = 0.5
         self._img_rect = (0.0, 0.0, 1.0, 1.0)
@@ -448,16 +459,16 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         self._drag_start_x = 0.0
 
     def clear(self):
-        self.pixbuf = None
+        self.surface = None
         self.queue_draw()
 
     def set_result(self, img: Image.Image, is_transparent: bool):
-        self.pixbuf = pil_to_pixbuf(img)
+        self.surface = pil_to_surface(img)
         self.show_checkerboard = is_transparent
         self.queue_draw()
 
     def set_compare_source(self, img: Optional[Image.Image]):
-        self.compare_pixbuf = pil_to_pixbuf(img) if img is not None else None
+        self.compare_surface = pil_to_surface(img) if img is not None else None
         self.queue_draw()
 
     def set_compare(self, enabled: bool):
@@ -504,7 +515,7 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         cr.set_source_rgb(0.13, 0.13, 0.15)
         cr.paint()
 
-        if not self.pixbuf:
+        if not self.surface:
             cr.set_source_rgb(0.45, 0.45, 0.50)
             cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
             cr.set_font_size(15)
@@ -514,7 +525,7 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
             cr.show_text(text)
             return
 
-        pw, ph = self.pixbuf.get_width(), self.pixbuf.get_height()
+        pw, ph = self.surface.get_width(), self.surface.get_height()
         scale = min(width / pw, height / ph) * 0.96
         dw, dh = pw * scale, ph * scale
         dx, dy = (width - dw) / 2, (height - dh) / 2
@@ -526,20 +537,20 @@ class OutputPreviewCanvas(Gtk.DrawingArea):
         cr.save()
         cr.translate(dx, dy)
         cr.scale(scale, scale)
-        Gdk.cairo_set_source_pixbuf(cr, self.pixbuf, 0, 0)
+        cr.set_source_surface(self.surface, 0, 0)
         cr.paint()
         cr.restore()
 
-        if self.compare_on and self.compare_pixbuf is not None:
+        if self.compare_on and self.compare_surface is not None:
             split_x = dx + dw * self.divider
-            cw = self.compare_pixbuf.get_width()
-            ch = self.compare_pixbuf.get_height()
+            cw = self.compare_surface.get_width()
+            ch = self.compare_surface.get_height()
             cr.save()
             cr.rectangle(dx, dy, split_x - dx, dh)
             cr.clip()
             cr.translate(dx, dy)
             cr.scale(dw / cw, dh / ch)
-            Gdk.cairo_set_source_pixbuf(cr, self.compare_pixbuf, 0, 0)
+            cr.set_source_surface(self.compare_surface, 0, 0)
             cr.paint()
             cr.restore()
 
@@ -2478,7 +2489,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         variation = self.variations[index]
         thumb = variation.image.copy()
         thumb.thumbnail((THUMB_SIZE, THUMB_SIZE))
-        picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pil_to_pixbuf(thumb)))
+        picture = Gtk.Picture.new_for_paintable(pil_to_texture(thumb))
         picture.set_size_request(THUMB_SIZE, THUMB_SIZE)
         btn = Gtk.ToggleButton()
         btn.set_child(picture)
@@ -2545,7 +2556,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             variation, _source = self.history[index]
             thumb = variation.image.copy()
             thumb.thumbnail((THUMB_SIZE, THUMB_SIZE))
-            picture = Gtk.Picture.new_for_paintable(Gdk.Texture.new_for_pixbuf(pil_to_pixbuf(thumb)))
+            picture = Gtk.Picture.new_for_paintable(pil_to_texture(thumb))
             picture.set_size_request(THUMB_SIZE, THUMB_SIZE)
             btn = Gtk.Button()
             btn.set_child(picture)

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-09
+
 ### Changed
 - **No more deprecated GTK calls** for the photos, thumbnails and 3D preview: they're drawn
   without GdkPixbuf, which GTK is phasing out.

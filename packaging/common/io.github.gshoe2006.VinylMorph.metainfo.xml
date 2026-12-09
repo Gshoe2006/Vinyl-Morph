@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.6.6" date="2026-12-09">
+      <description>
+        <p>Photos, thumbnails and the 3D preview are drawn without GTK's deprecated image calls, and more of the app is tested automatically.</p>
+      </description>
+    </release>
     <release version="0.6.5" date="2026-12-09">
       <description>
         <p>The model that picks the best of several variations now downloads while they are made, and the progress bar fills during model downloads. The line down the side of 3D models no longer shows stripes of light and shade.</p>

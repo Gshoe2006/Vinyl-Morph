@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
 ### Added
 - **An Android app** (`android/`) for Phone Access. It finds the computer on the Wi-Fi by itself
   (or from its QR code or address) and reopens it next time. It takes photos with the camera,

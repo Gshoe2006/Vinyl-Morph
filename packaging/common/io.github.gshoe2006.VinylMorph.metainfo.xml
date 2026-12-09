@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.0" date="2026-12-09">
+      <description>
+        <p>An Android app for Phone Access: it finds the computer on the Wi-Fi, takes photos with the camera, saves and shares results, and opens 3D models in Google's AR viewer.</p>
+      </description>
+    </release>
     <release version="0.6.6" date="2026-12-09">
       <description>
         <p>Photos, thumbnails and the 3D preview are drawn without GTK's deprecated image calls, and more of the app is tested automatically.</p>

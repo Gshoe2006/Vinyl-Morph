@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-09
+
 ### Changed
 - **The picking model downloads while the variations are made:** the first time you make 2 or
   4 variations, its 1.7 GB download starts as soon as the first one begins, instead of after

@@ -432,6 +432,26 @@ def test_qr_codes_decode(text):
     assert cv2.QRCodeDetector().detectAndDecode(img)[0] == text
 
 
+def test_qr_codes_decode_for_every_port(tmp_path):
+    """The phone page's address changes with the port: 200 of them, read by
+    zbar (OpenCV's reader misses about 1 in 8 of these valid codes)."""
+    import shutil
+    import subprocess
+    if shutil.which("zbarimg") is None:
+        pytest.skip("needs zbarimg (zbar)")
+    for port in range(40000, 40200):
+        text = f"http://192.168.50.175:{port}"
+        m = webui.qr_matrix(text)
+        img = Image.new("L", (len(m) + 8,) * 2, 255)
+        img.putdata([0 if 4 <= y < len(m) + 4 and 4 <= x < len(m) + 4 and m[y - 4][x - 4] else 255
+                     for y in range(len(m) + 8) for x in range(len(m) + 8)])
+        path = tmp_path / f"{port}.png"
+        img.resize((img.width * 6,) * 2, Image.NEAREST).save(path)
+    out = subprocess.run(["zbarimg", "-q", "--raw", *sorted(str(p) for p in tmp_path.glob("*.png"))],
+                         capture_output=True, text=True).stdout.split()
+    assert out == [f"http://192.168.50.175:{port}" for port in range(40000, 40200)]
+
+
 def _no_cryptography(monkeypatch):
     import builtins
 

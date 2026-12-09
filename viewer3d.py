@@ -1,6 +1,5 @@
 """The 3D Model window: turn the toy's 3D relief model around and save it as a
 photo, a turntable video or a model file."""
-import io
 import os
 import threading
 from typing import Callable
@@ -9,7 +8,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 import model3d  # noqa: E402
 
@@ -37,12 +36,9 @@ def model_label(index: int, size: int = 0) -> str:
 
 
 def _texture(image) -> Gdk.Texture:
-    buf = io.BytesIO()
-    image.save(buf, format="PNG")
-    loader = GdkPixbuf.PixbufLoader.new_with_type("png")
-    loader.write(buf.getvalue())
-    loader.close()
-    return Gdk.Texture.new_for_pixbuf(loader.get_pixbuf())
+    rgba = image.convert("RGBA")
+    return Gdk.MemoryTexture.new(rgba.width, rgba.height, Gdk.MemoryFormat.R8G8B8A8,
+                                 GLib.Bytes.new(rgba.tobytes()), rgba.width * 4)
 
 
 def video_name() -> str:

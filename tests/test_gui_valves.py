@@ -20,7 +20,7 @@ def test_second_valve_is_placed_by_clicking_near_it(monkeypatch, tmp_path):
     def check(win, result):
         canvas = win.input_canvas
         canvas._img_rect = (0.0, 0.0, 200.0, 200.0)
-        canvas.pixbuf = object()  # a photo is loaded
+        canvas.surface = object()  # a photo is loaded
         win.valve_switch.set_active(True)
         win.extra_valve_switch.set_active(True)
         result["status"] = win.status_label.get_label()

@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-09
+
+### Changed
+- **No more deprecated GTK calls** for the photos, thumbnails and 3D preview: they're drawn
+  without GdkPixbuf, which GTK is phasing out.
+- **Tests:** the automatic checks on GitHub now run the window tests (with GTK 4 on Arch and a
+  virtual display), the 3D video tests, and current versions of transformers instead of an old
+  pinned one, as the app installs.
+
+### Fixed
+- **A test of the Phone Access QR code failed now and then:** the code was fine (zbar reads every
+  address), but OpenCV's reader, used by the test, misses about 1 address in 8.
+
 ## [0.6.5] - 2026-12-09
 
 ### Changed

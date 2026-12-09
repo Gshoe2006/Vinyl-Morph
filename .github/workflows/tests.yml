@@ -16,16 +16,18 @@ jobs:
 
       - name: Install test dependencies
         # CPU-only PyTorch (no GPU here) so the engine tests run: they stub the
-        # AI models, so nothing big is downloaded. transformers is pinned to
-        # the versions verified locally: transformers 5.24 tokenized CLIP
-        # prompts differently (177 tokens for a 44-token prompt). OpenCV and
-        # cryptography are for the phone page's QR code and HTTPS tests. The
-        # GTK window tests still skip: they need a display and GTK 4.
+        # AI models, so nothing big is downloaded. The rest unpinned, as the
+        # app installs them: the 77-token test checks the CLIP tokenizer still
+        # counts like CLIP. OpenCV and cryptography are for the phone page's QR
+        # code and HTTPS tests, zbar to read the QR codes; ffmpeg for the 3D
+        # turntable videos. The GTK
+        # window tests run in the gui job below.
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg zbar-tools
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install pytest pillow numpy "diffusers>=0.29.0" accelerate safetensors peft rembg onnxruntime \
-            opencv-python-headless cryptography \
-            "transformers==5.2.0" "tokenizers==0.22.2" "huggingface-hub==1.33.0"
+            opencv-python-headless cryptography transformers tokenizers huggingface-hub
 
       - name: Check the engine tests can run
         # Fails if PyTorch or the engine stops importing, instead of the
@@ -40,3 +42,30 @@ jobs:
 
       - name: Run tests
         run: python -m pytest -q
+
+  gui:
+    # The window tests: GTK 4 and libadwaita from Arch (as on CachyOS), a
+    # virtual display, and CPU-only PyTorch in a venv that also sees the
+    # system's PyGObject.
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GTK, a virtual display and PyTorch
+        run: |
+          pacman -Syu --noconfirm --needed python python-pip python-gobject python-cairo gtk4 libadwaita \
+            xorg-server-xvfb xorg-xauth ffmpeg noto-fonts adwaita-icon-theme
+          python -m venv --system-site-packages /opt/venv
+          /opt/venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          /opt/venv/bin/pip install pytest pillow numpy "diffusers>=0.29.0" accelerate safetensors peft \
+            rembg onnxruntime opencv-python-headless cryptography transformers psutil pyyaml
+
+      - name: Check the window tests can run
+        # Fails if GTK or the app stops importing, instead of the tests quietly skipping.
+        run: xvfb-run -a /opt/venv/bin/python -c "import gi; gi.require_version('Adw', '1'); from gi.repository import Adw; import torch, app"
+
+      - name: Run the window tests
+        run: xvfb-run -a /opt/venv/bin/python -m pytest -q -rs tests/test_gui_batch.py tests/test_gui_fallbacks.py
+          tests/test_gui_mask.py tests/test_gui_pick.py tests/test_gui_trigger.py tests/test_gui_updates.py
+          tests/test_gui_valves.py tests/test_model3d.py

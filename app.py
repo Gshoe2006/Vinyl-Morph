@@ -3193,7 +3193,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         try:
             tls = webui.ensure_certificate(CONFIG_DIR, webui.local_address()) if self.phone_https else None
             self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT,
-                                                  base_params=self._phone_base_params, tls=tls)
+                                                  base_params=self._phone_base_params, tls=tls,
+                                                  discovery_port=webui.DISCOVERY_PORT)
         except webui.CertificateError as exc:
             service.stop()
             return f"{exc}. Turn off Encrypt the connection, or install it."

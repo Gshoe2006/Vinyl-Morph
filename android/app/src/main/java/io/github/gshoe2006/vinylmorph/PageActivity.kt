@@ -1,0 +1,298 @@
+package io.github.gshoe2006.vinylmorph
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import android.net.http.SslError
+import android.os.Bundle
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import kotlin.concurrent.thread
+
+/** The computer's phone page, with the camera, saving, sharing and AR
+ *  handled by Android. */
+class PageActivity : ComponentActivity() {
+    private lateinit var computers: Computers
+    private lateinit var web: WebView
+    private lateinit var base: String
+    private var pendingFiles: ValueCallback<Array<Uri>>? = null
+    private var cameraUri: Uri? = null
+    private var lostShown = false
+
+    private val takePicture = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        deliver(if (ok) cameraUri else null)
+    }
+    private val pickPhoto = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        deliver(uri)
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        computers = Computers(this)
+        base = intent.getStringExtra(EXTRA_URL) ?: return finish()
+
+        val frame = FrameLayout(this)
+        frame.setBackgroundColor(getColor(R.color.background))
+        web = WebView(this)
+        frame.addView(web, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(frame)
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
+            v.updatePadding(left = bars.left, top = bars.top, right = bars.right, bottom = bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        web.settings.javaScriptEnabled = true
+        web.settings.domStorageEnabled = true
+        web.settings.allowFileAccess = false
+        web.settings.allowContentAccess = false
+        web.setBackgroundColor(getColor(R.color.background))
+        web.addJavascriptInterface(PageBridge(this), "VinylMorphApp")
+        web.webViewClient = Client()
+        web.webChromeClient = Chrome()
+        web.setDownloadListener { url, _, disposition, mime, _ -> download(url, disposition, mime) }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (web.canGoBack()) web.goBack() else finish()
+            }
+        })
+
+        if (savedInstanceState == null || !restore(savedInstanceState)) web.loadUrl(base)
+    }
+
+    private fun restore(state: Bundle): Boolean = web.restoreState(state) != null
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        web.onResume()
+    }
+
+    override fun onPause() {
+        web.onPause()
+        CookieManager.getInstance().flush()  // keep the PIN session if Android closes the app
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        pendingFiles?.onReceiveValue(null)
+        pendingFiles = null
+        if (::web.isInitialized) web.destroy()
+        super.onDestroy()
+    }
+
+    fun isOwnUrl(url: String) = Addresses.sameOrigin(url, base)
+
+    private fun pinned() = computers.trusted(base)
+
+    // Saving and sharing ---------------------------------------------------
+
+    private fun download(url: String, disposition: String?, mime: String?) {
+        if (!isOwnUrl(url)) return
+        Toast.makeText(this, R.string.saving, Toast.LENGTH_SHORT).show()
+        thread(name = "save") {
+            val text = try {
+                val file = Files.fetch(url, pinned(), Http.fileName(disposition), mime)
+                getString(R.string.saved_to, Files.save(this, file))
+            } catch (e: Exception) {
+                getString(R.string.save_failed, e.message ?: e.javaClass.simpleName)
+            }
+            runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    fun share(url: String, filename: String?) {
+        thread(name = "share") {
+            try {
+                val file = Files.fetch(url, pinned(), filename, null)
+                val uri = Files.shareable(this, file)
+                runOnUiThread {
+                    val send = Intent(Intent.ACTION_SEND)
+                        .setType(file.mime)
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    startActivity(Intent.createChooser(send, null))
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, getString(R.string.share_failed, e.message ?: e.javaClass.simpleName),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    /** Google's Scene Viewer fetches the model itself, from a link that
+     *  needs no session (webui's /ar/<token>.glb). Plain HTTP only. */
+    fun viewInRoom(url: String) {
+        if (Addresses.isHttps(url)) {
+            // The viewer checks certificates the usual way, so the computer's own fails
+            AlertDialog.Builder(this).setMessage(R.string.ar_needs_http).setPositiveButton(android.R.string.ok, null).show()
+            return
+        }
+        val viewer = "https://arvr.google.com/scene-viewer/1.0".toUri().buildUpon()
+            .appendQueryParameter("file", url)
+            .appendQueryParameter("mode", "ar_preferred")
+            .appendQueryParameter("title", getString(R.string.app_name))
+            .build()
+        for (app in listOf("com.google.android.googlequicksearchbox", "com.google.ar.core")) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, viewer).setPackage(app))
+                return
+            } catch (e: ActivityNotFoundException) {
+                // try the other
+            }
+        }
+        Toast.makeText(this, R.string.no_ar, Toast.LENGTH_LONG).show()
+    }
+
+    // Photos ---------------------------------------------------------------
+
+    private fun choosePhoto(callback: ValueCallback<Array<Uri>>) {
+        pendingFiles?.onReceiveValue(null)
+        pendingFiles = callback
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) return pickFromGallery()
+        AlertDialog.Builder(this)
+            .setTitle(R.string.photo_title)
+            .setItems(arrayOf(getString(R.string.take_photo), getString(R.string.choose_photo))) { _, which ->
+                if (which == 0) takePhoto() else pickFromGallery()
+            }
+            .setOnCancelListener { deliver(null) }
+            .show()
+    }
+
+    private fun takePhoto() {
+        val target = Files.cameraTarget(this)
+        cameraUri = target
+        try {
+            takePicture.launch(target)
+        } catch (e: ActivityNotFoundException) {
+            pickFromGallery()
+        }
+    }
+
+    private fun pickFromGallery() {
+        pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
+    private fun deliver(uri: Uri?) {
+        pendingFiles?.onReceiveValue(uri?.let { arrayOf(it) })
+        pendingFiles = null
+    }
+
+    // Connection -----------------------------------------------------------
+
+    private fun lost() {
+        if (lostShown || isFinishing) return
+        lostShown = true
+        AlertDialog.Builder(this)
+            .setTitle(R.string.lost_title)
+            .setMessage(getString(R.string.lost_message, Addresses.host(base)))
+            .setCancelable(false)
+            .setPositiveButton(R.string.retry) { _, _ ->
+                lostShown = false
+                web.loadUrl(base)
+            }
+            .setNegativeButton(R.string.other_computer) { _, _ -> chooseAnother() }
+            .show()
+    }
+
+    private fun chooseAnother() {
+        startActivity(Intent(this, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_CHOOSE, true)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+        finish()
+    }
+
+    private fun certificateChanged(shown: String) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.trust_changed_title)
+            .setMessage(getString(R.string.trust_changed_message, Addresses.host(base)))
+            .setCancelable(false)
+            .setPositiveButton(R.string.trust) { _, _ ->
+                computers.trust(base, shown)
+                web.loadUrl(base)
+            }
+            .setNegativeButton(R.string.other_computer) { _, _ -> chooseAnother() }
+            .show()
+    }
+
+    private inner class Client : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            val url = request.url.toString()
+            if (isOwnUrl(url)) return false
+            // Anything else (a help link) opens in the browser, outside the app
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, request.url))
+            } catch (e: ActivityNotFoundException) {
+                // nothing can open it
+            }
+            return true
+        }
+
+        override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            lostShown = false
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) lost()
+        }
+
+        /** The computer's certificate is self-signed: accept it only if it's
+         *  the one trusted when connecting. */
+        @SuppressLint("WebViewClientOnReceivedSslError")
+        override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            val shown = error.certificate.x509Certificate?.let { fingerprint(it) }
+            val trusted = pinned()
+            if (shown != null && trusted != null && isOwnUrl(error.url) && shown.equals(trusted, ignoreCase = true)) {
+                handler.proceed()
+            } else {
+                handler.cancel()
+                if (shown != null && isOwnUrl(error.url)) certificateChanged(shown)
+            }
+        }
+    }
+
+    private inner class Chrome : WebChromeClient() {
+        override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>,
+                                       params: FileChooserParams): Boolean {
+            choosePhoto(callback)
+            return true
+        }
+    }
+
+    companion object {
+        const val EXTRA_URL = "url"
+    }
+}

@@ -41,6 +41,8 @@ from core import (
 )
 
 DEFAULT_PORT = 8765
+DISCOVERY_PORT = 8766            # UDP: the Android app asks who serves the page (DISCOVERY_QUESTION)
+DISCOVERY_QUESTION = b"VINYL-MORPH?"
 MAX_UPLOAD = 40 * 1024 * 1024    # bytes; a phone's full-size photo is 3-15 MB
 MAX_PHOTO_SIDE = 2048            # larger photos are scaled down first: results are generation-sized
 KEEP_JOBS = 12                   # finished results kept in memory for the page's list
@@ -169,6 +171,9 @@ class Job:
     model_progress: float = 0.0
     download: float = 0.0          # how far a first-time model download has got (0-1), while one runs
     model_files: Dict[str, bytes] = dataclasses.field(default_factory=dict)
+    # The 3D model's link for AR viewers (Android's Scene Viewer): it fetches
+    # the file itself, without the page's login, so the link is the secret.
+    ar_token: str = dataclasses.field(default_factory=lambda: secrets.token_urlsafe(18))
 
     def to_json(self, position: int = 0) -> dict:
         return {
@@ -180,6 +185,7 @@ class Job:
             "model": {"state": self.model_state, "message": self.model_message,
                       "progress": round(self.model_progress, 3),
                       "files": sorted(self.model_files),
+                      "ar": f"/ar/{self.ar_token}.glb" if ".glb" in self.model_files else None,
                       "possible": self.cache is not None or bool(self.model_files)},
         }
 
@@ -234,6 +240,14 @@ class MorphService:
     def recent(self) -> List[dict]:
         with self.lock:
             return [j.to_json() for j in reversed(self.jobs.values()) if j.state == DONE]
+
+    def find_ar(self, token: str) -> Optional[bytes]:
+        """The 3D model (.glb) whose AR link has this token."""
+        with self.lock:
+            for job in self.jobs.values():
+                if ".glb" in job.model_files and hmac.compare_digest(job.ar_token, token):
+                    return job.model_files[".glb"]
+        return None
 
     def get(self, job_id: str) -> Optional[Job]:
         with self.lock:
@@ -663,6 +677,17 @@ def local_address() -> str:
 # in the config folder, so the phone's exception lasts, and made again only
 # when the computer's address changes.
 
+def certificate_fingerprint(cert_file: str) -> Optional[str]:
+    """SHA-256 of the certificate, as the Android app pins it (hex)."""
+    import hashlib
+    import ssl
+    try:
+        with open(cert_file) as f:
+            return hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+    except (OSError, ValueError):
+        return None
+
+
 class CertificateError(RuntimeError):
     """No way to make a certificate on this computer."""
 
@@ -735,8 +760,12 @@ class PhoneServer:
     def __init__(self, service: MorphService, host: str = "0.0.0.0", port: int = DEFAULT_PORT,
                  pin: Optional[str] = None,
                  base_params: Callable[[], MorphParams] = MorphParams,
-                 tls: Optional[Tuple[str, str]] = None):
+                 tls: Optional[Tuple[str, str]] = None,
+                 discovery_port: Optional[int] = None):
         self.service = service
+        self.discovery_port = discovery_port  # answer the Android app there (UDP), if given
+        self.discovery: Optional[socket.socket] = None
+        self.fingerprint = certificate_fingerprint(tls[0]) if tls else None
         self.base_params = base_params  # the computer's look settings, asked per request
         self.pin = pin or f"{secrets.randbelow(10**6):06d}"
         self.sessions = set()
@@ -766,11 +795,55 @@ class PhoneServer:
     def start(self):
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="phone-web", daemon=True)
         self.thread.start()
+        self.start_discovery()
 
     def stop(self):
+        self.stop_discovery()
         self.httpd.shutdown()
         self.httpd.server_close()
         self.service.stop()
+
+    def discovery_answer(self) -> bytes:
+        """What the Android app gets back: where the page is, and the HTTPS
+        certificate's fingerprint so the app can trust this computer's own."""
+        return json.dumps({"app": "vinyl-morph", "name": socket.gethostname(), "url": self.url(),
+                           "fingerprint": self.fingerprint}).encode()
+
+    def start_discovery(self):
+        """Answers the app's broadcast question. Quietly does nothing if the
+        port is taken (another copy of Vinyl-Morph): the app can still be
+        given the address or scan the QR code."""
+        if self.discovery_port is None:
+            return
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind(("", self.discovery_port))
+        except OSError:
+            sock.close()
+            return
+        sock.settimeout(0.5)  # to notice stop_discovery: closing doesn't wake a blocked read
+        self.discovery = sock
+
+        def answer():
+            while self.discovery is sock:
+                try:
+                    data, sender = sock.recvfrom(256)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    return
+                if data.strip() == DISCOVERY_QUESTION:
+                    try:
+                        sock.sendto(self.discovery_answer(), sender)
+                    except OSError:
+                        pass
+
+        threading.Thread(target=answer, name="phone-discovery", daemon=True).start()
+
+    def stop_discovery(self):
+        if self.discovery is not None:
+            sock, self.discovery = self.discovery, None
+            sock.close()
 
     def check_pin(self, address: str, pin: str) -> Optional[str]:
         """A new session id for a right PIN; None for a wrong one. Raises
@@ -877,6 +950,11 @@ class PhoneServer:
                     return self._json(404, {"error": "not found"})
                 if path == "/api/session":
                     return self._json(200, {"authorized": self._session() is not None})
+                if path.startswith("/ar/") and path.endswith(".glb"):
+                    data = server.service.find_ar(path[len("/ar/"):-len(".glb")])
+                    if data is None:
+                        return self._json(404, {"error": "that 3D model is gone"})
+                    return self._send_file(data, MODEL_TYPES[".glb"], {})
                 if not self._session():
                     return self._json(401, {"error": "enter the PIN shown on the computer"})
                 if path == "/api/options":
@@ -1271,7 +1349,7 @@ function showResult(s, beforeUrl) {
   $("save").href = url + "?download=1";
   $("save").setAttribute("download", "vinyl-morph-" + s.seed + ".png");
   $("result-card").hidden = false;
-  $("share").hidden = !(navigator.canShare && window.File);
+  $("share").hidden = !(APP || (navigator.canShare && window.File));
   $("result-card").scrollIntoView({ behavior: "smooth", block: "start" });
   shown = s;
   showModel(s);
@@ -1280,6 +1358,8 @@ function showResult(s, beforeUrl) {
 
 // ---- 3D model of the result shown
 let shown = null, modelTimer = null;
+const APP = window.VinylMorphApp;  // inside the Android app: it shares and opens AR itself
+const absolute = (path) => new URL(path, location.href).href;
 const canAR = (() => { const a = document.createElement("a"); return a.relList && a.relList.supports && a.relList.supports("ar"); })();
 
 function showModel(s) {
@@ -1311,8 +1391,9 @@ function showModel(s) {
     $("save-video").setAttribute("download", "vinyl-morph-" + s.seed + "-turntable" + video);
     $("save-glb").href = base + ".glb?download=1";
     $("save-glb").setAttribute("download", "vinyl-morph-" + s.seed + ".glb");
-    $("ar-row").hidden = !(canAR && m.files.includes(".usdz"));
-    $("ar").href = base + ".usdz"; $("ar-img").src = "/api/jobs/" + s.id + "/thumb";
+    $("ar-row").hidden = APP ? !m.ar : !(canAR && m.files.includes(".usdz"));
+    $("ar").href = APP ? "#" : base + ".usdz"; $("ar-img").src = "/api/jobs/" + s.id + "/thumb";
+    $("ar").onclick = APP ? (ev) => { ev.preventDefault(); APP.viewInRoom(absolute(m.ar)); } : null;
   }
 }
 
@@ -1338,6 +1419,7 @@ for (const ev of ["pointerup", "pointerleave", "pointercancel"]) img.addEventLis
 img.addEventListener("contextmenu", (ev) => ev.preventDefault());
 
 $("share").onclick = async () => {
+  if (APP) { APP.share(absolute(img.dataset.after), $("save").getAttribute("download")); return; }
   try {
     const blob = await (await fetch(img.dataset.after, { credentials: "same-origin" })).blob();
     const file = new File([blob], $("save").getAttribute("download"), { type: "image/png" });
@@ -1373,13 +1455,15 @@ def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
     HTTPS with a certificate kept there."""
     base = base or MorphParams()
     tls = ensure_certificate(cert_dir, local_address()) if cert_dir else None
-    server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base, tls=tls)
+    server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base, tls=tls,
+                         discovery_port=DISCOVERY_PORT)
     note = ("\nThe phone warns about the certificate the first time: it is this computer's own. "
             "Choose to continue (Advanced → Proceed, or Show Details → visit this website)."
             if tls else "")
     print_fn(f"Phone access is on. On a phone on the same network, scan this code or open\n\n"
              f"    {server.url()}\n\n{qr_text(server.url())}\n\n"
              f"and enter the PIN {server.pin}. Press Ctrl+C to stop.{note}")
+    server.start_discovery()
     try:
         server.httpd.serve_forever()
     except KeyboardInterrupt:

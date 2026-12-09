@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The computer's page is on the local network, usually plain HTTP (the PIN
+     keeps others out). With "Encrypt the connection" on, it's HTTPS with the
+     computer's own certificate, which the app pins itself. -->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <!-- Any local address: the computer's address isn't known in advance -->
+    <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
+</network-security-config>

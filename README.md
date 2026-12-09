@@ -133,7 +133,7 @@ The tests cover LoRA and checkpoint detection, prompt building (every combinatio
 With the CachyOS package, use `vinyl-morph --cli …`. Run `--help` for every option.
 
 ## Phone Access
-Take a photo on your phone and get the toy back on it, with this computer doing the morphing. Nothing to install on the phone, and it works with Android and iPhone alike.
+Take a photo on your phone and get the toy back on it, with this computer doing the morphing. Nothing to install on the phone, and it works with Android and iPhone alike. (Android also has an optional app; see *Android app* below.)
 
 1. In Vinyl-Morph, open the menu → **Phone Access** and turn on **Allow phone access**. It shows a QR code, an address such as `http://192.168.1.20:8765`, and a 6-digit PIN.
 2. On a phone on the same Wi-Fi network, scan the QR code with the camera (or type the address into the browser) and enter the PIN.
@@ -147,7 +147,18 @@ Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) do
 - The phone page keeps your last choices, and lists the last 12 results until Vinyl-Morph is closed. Results are kept in memory only; nothing is saved on the computer.
 - A new PIN is made each time phone access is turned on. After 5 wrong PINs a device is locked out for 5 minutes.
 - The page is plain HTTP unless you turn on **Encrypt the connection (HTTPS)** (`--https` on the command line). Encrypted, the phone also offers a **Share** button. The certificate is this computer's own, so the phone's browser warns about it the first time: choose to continue (Chrome: *Advanced → Proceed*; Safari: *Show Details → visit this website*). It's kept in `~/.config/vinyl-morph`, so the warning doesn't come back unless the computer's address changes. HTTPS needs the `openssl` command, which most Linux systems have. Either way, use it on a network you trust (your home Wi-Fi).
-- If the phone can't reach the address, a firewall on the computer is probably blocking port 8765. With ufw (CachyOS's default): `sudo ufw allow 8765/tcp`; with firewalld (Fedora): `sudo firewall-cmd --add-port=8765/tcp`.
+- If the phone can't reach the address, a firewall on the computer is probably blocking port 8765. With ufw (CachyOS's default): `sudo ufw allow 8765/tcp`; with firewalld (Fedora): `sudo firewall-cmd --add-port=8765/tcp`. The Android app also finds the computer by itself on UDP port 8766; if that's blocked too, allow it the same way (`sudo ufw allow 8766/udp`), or scan the QR code instead.
+
+### Android app
+The browser page above works on any phone. On Android there's also a small app (`android/`), which wraps the same page:
+
+- It finds the computer on the Wi-Fi by itself (or scan the QR code, or type the address), remembers it, and opens it straight away next time. The PIN is asked once per Phone Access session.
+- **Take a photo** opens the camera; **Choose a photo** opens Android's photo picker.
+- **Save** puts results in the phone's Pictures, Movies (turntable videos) or Download (3D models) folder, under `Vinyl-Morph`; **Share** opens Android's share menu.
+- Tapping the picture under a 3D model opens it in Google's AR viewer, to see the toy in your room. This needs the Google app or Google Play Services for AR, and Phone Access over plain HTTP: the viewer fetches the model itself and won't accept the computer's own HTTPS certificate, so with encryption on the app says so instead.
+- With **Encrypt the connection** on, the app asks once whether to trust the computer's certificate and then accepts only that one (it warns if it changes).
+
+The app needs Android 10 or later. To build it, install Android Studio (or the Android SDK and JDK 17) and run `./gradlew assembleRelease` in `android/`. Releases attach a signed APK when the signing key is set up in the repository's secrets.
 
 ## Updates
 Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it:

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Added
+- **An Android app** (`android/`) for Phone Access. It finds the computer on the Wi-Fi by itself
+  (or from its QR code or address) and reopens it next time. It takes photos with the camera,
+  saves results to the phone's Pictures, Movies and Download folders, shares them with Android's
+  share menu, and opens 3D models in Google's AR viewer. With HTTPS on, it trusts the computer's
+  own certificate once and then accepts only that one. The computer does the morphing, as with
+  the browser page.
+- **Phone Access answers the Android app** on UDP port 8766, with the computer's name, address
+  and certificate fingerprint.
+
 ## [0.6.6] - 2026-12-09
 
 ### Changed

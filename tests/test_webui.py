@@ -582,7 +582,7 @@ def test_3d_model_over_http(monkeypatch):
         job = json.loads(body)
         status = wait_for(service, job["id"])
         assert status["model"] == {"state": "", "message": "", "progress": 0.0, "files": [],
-                                   "possible": True}
+                                   "ar": None, "possible": True}
         resp, _ = request(srv, "GET", f"/api/jobs/{job['id']}/model.glb", cookie=cookie)
         assert resp.status == 404  # not made yet
         resp, _ = request(srv, "POST", "/api/jobs/nope/model", cookie=cookie)
@@ -623,6 +623,14 @@ def test_3d_model_over_http(monkeypatch):
                           headers={"Range": f"bytes={len(whole)}-"}, cookie=cookie)
         assert resp.status == 416
         resp, _ = request(srv, "GET", f"/api/jobs/{job['id']}/model.stl", cookie=cookie)
+        assert resp.status == 404
+        # The AR link works without the login (Scene Viewer fetches it itself),
+        # and only with the right secret.
+        assert model["ar"].startswith("/ar/") and model["ar"].endswith(".glb")
+        resp, ar = request(srv, "GET", model["ar"])
+        assert resp.status == 200 and ar == glb
+        assert resp.getheader("Content-Type") == "model/gltf-binary"
+        resp, _ = request(srv, "GET", "/ar/not-the-secret.glb")
         assert resp.status == 404
         # Asking again doesn't build it again.
         assert service.request_model(job["id"]) is None
@@ -672,3 +680,57 @@ def test_page_has_the_3d_controls(server):
     _, body = request(server, "GET", "/")
     for needle in (b'id="make3d"', b'rel="ar"', b'id="turntable"', b'id="save-glb"'):
         assert needle in body
+
+
+def test_the_android_app_finds_the_computer(tmp_path):
+    """The app broadcasts a question on the network; the computer answers with
+    the page's address and, over HTTPS, the certificate the app should trust."""
+    import socket
+
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    srv = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0, pin="123456",
+                            discovery_port=port)
+    srv.start()
+    asker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    asker.settimeout(5)
+    try:
+        asker.sendto(b"hello?", ("127.0.0.1", port))  # not the question: no answer
+        asker.sendto(webui.DISCOVERY_QUESTION, ("127.0.0.1", port))
+        answer = json.loads(asker.recvfrom(1024)[0])
+        assert answer["app"] == "vinyl-morph" and answer["url"] == srv.url()
+        assert answer["fingerprint"] is None  # plain HTTP
+        assert answer["name"] == socket.gethostname()
+        # A second server (another copy of the app) can't take the port: it still serves the page.
+        other = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0,
+                                  discovery_port=port)
+        other.start()
+        assert other.discovery is None
+        other.stop()
+    finally:
+        asker.close()
+        srv.stop()
+    assert srv.discovery is None
+
+
+def test_the_discovery_answer_carries_the_certificate_fingerprint(tmp_path):
+    import hashlib
+    import ssl
+    try:
+        cert, key = webui.ensure_certificate(str(tmp_path), "127.0.0.1")
+    except webui.CertificateError:
+        pytest.skip("no way to make a certificate here")
+    srv = webui.PhoneServer(webui.MorphService(FakeEngine()), host="127.0.0.1", port=0, tls=(cert, key))
+    try:
+        with open(cert) as f:
+            expected = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+        assert json.loads(srv.discovery_answer())["fingerprint"] == expected
+    finally:
+        srv.httpd.server_close()  # never started: stop() would wait for it
+
+
+def test_the_page_lets_the_android_app_share_and_open_ar():
+    assert "window.VinylMorphApp" in webui.PAGE
+    assert "APP.share(" in webui.PAGE and "APP.viewInRoom(" in webui.PAGE

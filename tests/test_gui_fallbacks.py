@@ -279,11 +279,22 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         import cairo
         surface = cairo.ImageSurface(cairo.FORMAT_RGB24, vm.PHONE_QR_SIZE, vm.PHONE_QR_SIZE)
         win._draw_phone_qr(None, cairo.Context(surface), vm.PHONE_QR_SIZE, vm.PHONE_QR_SIZE)
-        cv2 = pytest.importorskip("cv2")
+        # Exactly the encoder's modules, inside a white quiet zone. (Decoding
+        # the picture instead was flaky: OpenCV misreads about 1 address in 8,
+        # as the port changes each run; tests/test_webui.py checks the codes
+        # decode, with zbar.)
         import numpy as np
         pixels = np.frombuffer(surface.get_data(), np.uint8).reshape(
-            vm.PHONE_QR_SIZE, surface.get_stride() // 4, 4)[:, :vm.PHONE_QR_SIZE, 0].copy()
-        assert cv2.QRCodeDetector().detectAndDecode(pixels)[0] == win.phone_server.url()
+            vm.PHONE_QR_SIZE, surface.get_stride() // 4, 4)[:, :vm.PHONE_QR_SIZE, 0]
+        matrix = np.array(webui.qr_matrix(win.phone_server.url()), bool)
+        modules = len(matrix) + 8
+        scale = vm.PHONE_QR_SIZE // modules
+        x0 = (vm.PHONE_QR_SIZE - scale * modules) // 2
+        centres = x0 + np.arange(modules) * scale + scale // 2
+        drawn = pixels[np.ix_(centres, centres)] < 128
+        expected = np.zeros((modules, modules), bool)
+        expected[4:-4, 4:-4] = matrix
+        assert (drawn == expected).all()
         # Phone morphs take the window's look settings.
         win.gloss_scale.set_value(0.25)
         assert win.phone_server.base_params().gloss == 0.25

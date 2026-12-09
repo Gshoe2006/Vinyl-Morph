@@ -19,11 +19,12 @@ jobs:
         # AI models, so nothing big is downloaded. The rest unpinned, as the
         # app installs them: the 77-token test checks the CLIP tokenizer still
         # counts like CLIP. OpenCV and cryptography are for the phone page's QR
-        # code and HTTPS tests; ffmpeg for the 3D turntable videos. The GTK
+        # code and HTTPS tests, zbar to read the QR codes; ffmpeg for the 3D
+        # turntable videos. The GTK
         # window tests run in the gui job below.
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg
+          sudo apt-get install -y -qq ffmpeg zbar-tools
           pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           pip install pytest pillow numpy "diffusers>=0.29.0" accelerate safetensors peft rembg onnxruntime \
             opencv-python-headless cryptography transformers tokenizers huggingface-hub
@@ -53,12 +54,12 @@ jobs:
 
       - name: Install GTK, a virtual display and PyTorch
         run: |
-          pacman -Syu --noconfirm --needed python python-pip python-gobject gtk4 libadwaita \
+          pacman -Syu --noconfirm --needed python python-pip python-gobject python-cairo gtk4 libadwaita \
             xorg-server-xvfb xorg-xauth ffmpeg noto-fonts adwaita-icon-theme
           python -m venv --system-site-packages /opt/venv
           /opt/venv/bin/pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
           /opt/venv/bin/pip install pytest pillow numpy "diffusers>=0.29.0" accelerate safetensors peft \
-            rembg onnxruntime opencv-python-headless cryptography transformers
+            rembg onnxruntime opencv-python-headless cryptography transformers psutil pyyaml
 
       - name: Check the window tests can run
         # Fails if GTK or the app stops importing, instead of the tests quietly skipping.

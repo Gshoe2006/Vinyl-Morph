@@ -1,6 +1,6 @@
 name: Packages
 
-# Builds the .deb, .rpm, Arch package, AppImage and Flatpak bundle. On pull requests and
+# Builds the .deb, .rpm, Arch package, AppImage, Flatpak bundle and Android app. On pull requests and
 # manual runs they are kept as workflow artifacts; on a v* tag they are also
 # attached to that tag's GitHub release.
 on:
@@ -11,6 +11,7 @@ on:
       - "packaging/**"
       - "*.py"
       - "requirements.txt"
+      - "android/**"
       - ".github/workflows/packages.yml"
   workflow_dispatch:
 
@@ -129,9 +130,49 @@ jobs:
           name: flatpak
           path: dist/*
 
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Test and build the APK
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          VM_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VM_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VM_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          # The runner's Android SDK is in ANDROID_HOME. With the signing key in the
+          # repository's secrets the APK is signed with it; without it, with a
+          # throwaway key, so that APK is only for testing (updates won't install over it).
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export VM_ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+            SUFFIX=""
+          else
+            SUFFIX="-test-key"
+          fi
+          ./gradlew --no-daemon testDebugUnitTest lint assembleRelease
+          VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' ../core.py)"
+          mkdir -p ../dist
+          cp app/build/outputs/apk/release/app-release.apk "../dist/Vinyl-Morph-$VERSION$SUFFIX.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/*
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [deb-rpm-appimage, arch, flatpak]
+    needs: [deb-rpm-appimage, arch, flatpak, android]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -147,4 +188,6 @@ jobs:
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
                  --title "Vinyl-Morph ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md."
+          # An APK signed with a throwaway key can't be updated later: keep it off the release.
+          rm -f dist/*-test-key.apk
           gh release upload "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --clobber

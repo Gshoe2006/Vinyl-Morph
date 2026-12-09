@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The phone page's colours, so the app and the page look like one thing -->
+<resources>
+    <color name="background">#f6f5f8</color>
+    <color name="card">#ffffff</color>
+    <color name="text">#1d1b20</color>
+    <color name="muted">#615d68</color>
+    <color name="line">#dcd8e0</color>
+    <color name="accent">#3d63dd</color>
+    <color name="accent_text">#ffffff</color>
+    <color name="icon_background">#1e1f24</color>
+</resources>

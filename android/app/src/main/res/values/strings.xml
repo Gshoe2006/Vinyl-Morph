@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Vinyl-Morph</string>
+
+    <!-- Connect screen -->
+    <string name="connect_intro">Your computer does the morphing. On it, open Vinyl-Morph and turn on Phone Access in the menu. This phone needs to be on the same Wi-Fi.</string>
+    <string name="computers_heading">Computers on this network</string>
+    <string name="searching">Searching…</string>
+    <string name="none_found">No computer answered. Check that Phone Access is on, then search again, scan the QR code, or enter the address.</string>
+    <string name="search_again">Search again</string>
+    <string name="scan_qr">Scan QR code</string>
+    <string name="enter_address">Enter address</string>
+    <string name="last_used">Last used</string>
+    <string name="connecting">Connecting to %1$s…</string>
+
+    <!-- Address dialog -->
+    <string name="address_title">Computer\'s address</string>
+    <string name="address_hint">It\'s shown in the Phone Access window, for example 192.168.1.20:8765</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+    <string name="cant_reach">Can\'t reach %1$s. Check that Phone Access is on and this phone is on the same Wi-Fi.</string>
+    <string name="not_vinyl_morph">%1$s answered, but it isn\'t Vinyl-Morph\'s Phone Access.</string>
+    <string name="scanner_unavailable">The QR code scanner needs Google Play services. Enter the address instead.</string>
+    <string name="not_an_address">That QR code isn\'t a Vinyl-Morph address.</string>
+    <string name="not_an_address_typed">Enter an address like 192.168.1.20:8765</string>
+
+    <!-- Page -->
+    <string name="photo_title">Add a photo</string>
+    <string name="take_photo">Take a photo</string>
+    <string name="choose_photo">Choose a photo</string>
+    <string name="lost_title">Lost the connection</string>
+    <string name="lost_message">Can\'t reach %1$s. Is Phone Access still on, and is this phone on the same Wi-Fi?</string>
+    <string name="retry">Try again</string>
+    <string name="other_computer">Choose another computer</string>
+    <string name="saved_to">Saved to %1$s</string>
+    <string name="save_failed">Couldn\'t save it: %1$s</string>
+    <string name="share_failed">Couldn\'t share it: %1$s</string>
+    <string name="saving">Saving…</string>
+    <string name="ar_needs_http">Google\'s AR viewer can\'t open models over an encrypted connection. To see it in your room, turn off \"Encrypt the connection\" in Phone Access on the computer.</string>
+    <string name="no_ar">To see it in your room, install the Google app or Google Play Services for AR.</string>
+
+    <!-- Certificates -->
+    <string name="trust_title">Trust this computer?</string>
+    <string name="trust_message">%1$s encrypts the connection with a certificate it made itself, so Android can\'t check it. Trust it if this is your computer. The app remembers it.</string>
+    <string name="trust_changed_title">The computer\'s certificate changed</string>
+    <string name="trust_changed_message">%1$s now uses a different certificate from last time. That happens if Vinyl-Morph was reinstalled or its settings folder was deleted, but it could also be another device pretending to be your computer. Trust the new one only if you\'re sure.</string>
+    <string name="trust">Trust</string>
+</resources>

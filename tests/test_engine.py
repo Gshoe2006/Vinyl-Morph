@@ -650,6 +650,68 @@ def test_picking_downloads_its_model_the_first_time(monkeypatch):
         engine.toy_scores([Image.new("RGB", (8, 8))] * 2, cancel_event=backend.threading.Event())
 
 
+def test_the_picking_model_downloads_in_the_background_while_variations_run(monkeypatch):
+    import downloads
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    monkeypatch.setattr(backend.InflatoEngine, "download_scorer", backend.InflatoEngine.real_download_scorer)
+    monkeypatch.setattr(backend.InflatoEngine, "prefetch_scorer", backend.InflatoEngine.real_prefetch_scorer)
+    monkeypatch.setattr(downloads, "offline", lambda: False)
+    present = []
+    monkeypatch.setattr(downloads, "missing_files", lambda files: [] if present else list(files))
+    monkeypatch.setattr(downloads, "fill_sizes", lambda files: [
+        downloads.ModelFile(f.repo, f.filename, 100) for f in files])
+    halfway, release, calls = backend.threading.Event(), backend.threading.Event(), []
+
+    def download(files, progress, cancel=None):
+        calls.append(cancel)
+        progress(50, 100, "")
+        halfway.set()
+        release.wait(5)
+        progress(100, 100, "")
+        present.append(True)
+
+    monkeypatch.setattr(downloads, "download", download)
+    engine.download_fraction = None
+    engine.prefetch_scorer()
+    engine.prefetch_scorer()  # called on every step: starts it once
+    assert halfway.wait(5)
+    # Its progress is kept apart, so it doesn't take over a morph's progress bar.
+    assert engine.download_fraction is None and engine._scorer_fraction == 0.5
+
+    # Picking before it's finished waits for it, passing its progress on.
+    engine._clip_sims = lambda images, texts: torch.zeros(len(images), len(texts))
+    seen, fractions = [], []
+
+    def status(msg):
+        seen.append(msg)
+        fractions.append(engine.download_fraction)
+        release.set()
+
+    engine.toy_scores([Image.new("RGB", (8, 8))] * 2, status_cb=status)
+    assert len(calls) == 1  # downloaded once, in the background
+    assert seen[0].startswith("Downloading the model that picks the best result")
+    assert fractions[0] == 0.5
+    assert seen[-1] == "Picking the most toy-like result..."
+    assert engine.download_fraction is None
+
+
+def test_cancelling_stops_waiting_for_the_background_download(monkeypatch):
+    import downloads
+    engine, _made, _cuts = _fake_rembg(monkeypatch)
+    monkeypatch.setattr(backend.InflatoEngine, "download_scorer", backend.InflatoEngine.real_download_scorer)
+    monkeypatch.setattr(downloads, "offline", lambda: False)
+    release = backend.threading.Event()
+    engine._scorer_thread = backend.threading.Thread(target=lambda: release.wait(5), daemon=True)
+    engine._scorer_thread.start()
+    cancel = backend.threading.Event()
+    cancel.set()
+    try:
+        with pytest.raises(backend.MorphCancelled):
+            engine.download_scorer(cancel_event=cancel)
+    finally:
+        release.set()
+
+
 def test_nothing_to_download_needs_no_connection(monkeypatch):
     import downloads
     engine = backend.InflatoEngine(device=backend.DEVICE_CPU)

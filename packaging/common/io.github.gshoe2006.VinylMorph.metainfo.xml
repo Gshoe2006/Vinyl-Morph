@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.6.5" date="2026-12-09">
+      <description>
+        <p>The model that picks the best of several variations now downloads while they are made, and the progress bar fills during model downloads. The line down the side of 3D models no longer shows stripes of light and shade.</p>
+      </description>
+    </release>
     <release version="0.6.4" date="2026-12-08">
       <description>
         <p>Much less memory: a morph on a 16 GB graphics card used 21 GB of RAM and now uses about 3 GB. Free Memory in the menu unloads the AI models, and Preferences can do it automatically when idle.</p>

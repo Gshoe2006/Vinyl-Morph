@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-09
+
+### Changed
+- **The picking model downloads while the variations are made:** the first time you make 2 or
+  4 variations, its 1.7 GB download starts as soon as the first one begins, instead of after
+  they all finish. In testing it finished before the first variation did.
+- **The progress bar fills while models download** in the desktop app, for the picking model
+  and for a first morph's models, as it already did on the phone page.
+- **Tests:** the automatic checks on GitHub now install PyTorch (CPU only) and run the engine
+  tests, about 60 more than before, which had been skipped.
+
+### Fixed
+- **3D models:** the line down the side, where the front meets the back, no longer shows
+  stripes of light and shade.
+
 ## [0.6.4] - 2026-12-08
 
 ### Added

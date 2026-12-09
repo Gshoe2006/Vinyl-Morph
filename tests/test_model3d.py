@@ -131,6 +131,30 @@ def test_back_hides_the_face():
     assert back.min() > 0.8 * body    # but blurred away on the back
 
 
+def test_the_seam_is_shaded_smoothly_along_its_length(monkeypatch):
+    # The outline steps from cell to cell; each step caught the light on its own,
+    # a striped line down the toy's side.
+    mesh = model3d.relief_mesh(model3d.build_relief(*disk_toy(), max_side=64))
+
+    def roughness():
+        normals = model3d.vertex_normals(mesh.positions, mesh.triangles)
+        key = np.round(mesh.positions.astype(np.float64) * 1e6).astype(np.int64)
+        _, weld, count = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+        seam = count[weld.ravel()] >= 2
+        tri = mesh.triangles
+        turns = []
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            a, b = tri[:, i], tri[:, j]
+            both = seam[a] & seam[b] & (weld.ravel()[a] != weld.ravel()[b])
+            turns.append(np.degrees(np.arccos(np.clip((normals[a[both]] * normals[b[both]]).sum(1), -1, 1))))
+        return float(np.concatenate(turns).mean())
+
+    smooth = roughness()
+    monkeypatch.setattr(model3d, "SEAM_SMOOTHING", 0)
+    stepped = roughness()
+    assert smooth < 0.5 * stepped
+
+
 def person_toy():
     """A tall doll on the studio grey: brown hair round a skin face, a white
     shirt with skin arms at its sides, blue legs. Returns rgb, alpha, face box."""

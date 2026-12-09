@@ -92,7 +92,11 @@ def no_picking_model_download(monkeypatch):
         yield
         return
     real = backend.InflatoEngine.download_scorer
+    real_prefetch = backend.InflatoEngine.prefetch_scorer
     monkeypatch.setattr(backend.InflatoEngine, "download_scorer", lambda self, *a, **k: False)
+    monkeypatch.setattr(backend.InflatoEngine, "prefetch_scorer", lambda self: None)
     backend.InflatoEngine.real_download_scorer = real
+    backend.InflatoEngine.real_prefetch_scorer = real_prefetch
     yield
     del backend.InflatoEngine.real_download_scorer
+    del backend.InflatoEngine.real_prefetch_scorer

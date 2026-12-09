@@ -15,11 +15,22 @@ jobs:
           python-version: "3.12"
 
       - name: Install test dependencies
-        # No PyTorch or GPU: core.py is pure Python, and transformers is only
-        # needed for the CLIP tokenizer in the 77-token prompt test. Pinned to
+        # CPU-only PyTorch (no GPU here) so the engine tests run: they stub the
+        # AI models, so nothing big is downloaded. transformers is pinned to
         # the versions verified locally: transformers 5.24 tokenized CLIP
-        # prompts differently (177 tokens for a 44-token prompt).
-        run: pip install pytest pillow "transformers==5.2.0" "tokenizers==0.22.2" "huggingface-hub==1.33.0"
+        # prompts differently (177 tokens for a 44-token prompt). OpenCV and
+        # cryptography are for the phone page's QR code and HTTPS tests. The
+        # GTK window tests still skip: they need a display and GTK 4.
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install pytest pillow numpy "diffusers>=0.29.0" accelerate safetensors peft rembg onnxruntime \
+            opencv-python-headless cryptography \
+            "transformers==5.2.0" "tokenizers==0.22.2" "huggingface-hub==1.33.0"
+
+      - name: Check the engine tests can run
+        # Fails if PyTorch or the engine stops importing, instead of the
+        # engine tests quietly skipping.
+        run: python -c "import torch, backend, upscale, model3d"
 
       - name: Cache the CLIP tokenizer
         uses: actions/cache@v4

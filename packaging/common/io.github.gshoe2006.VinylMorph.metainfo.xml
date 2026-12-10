@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.1" date="2026-12-10">
+      <description>
+        <p>Place the valve by hand from the phone, AR with an encrypted connection in the Android app, an Android App QR code in Phone Access, update checks in the app, and a smoother seam on 3D models.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-09">
       <description>
         <p>An Android app for Phone Access: it finds the computer on the Wi-Fi, takes photos with the camera, saves and shares results, and opens 3D models in Google's AR viewer.</p>

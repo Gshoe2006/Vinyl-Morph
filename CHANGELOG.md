@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-10
+
 ### Added
 - Phone page: **Place by hand** under **Valve** lets you tap the photo where the valve goes, in the Android app and in any phone browser.
 - Phone Access window: an **Android App** QR code that downloads the app.

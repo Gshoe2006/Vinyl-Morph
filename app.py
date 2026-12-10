@@ -116,6 +116,33 @@ CONFIG_DIR = os.path.join(
 SETTINGS_PATH = os.path.join(CONFIG_DIR, "settings.json")
 
 
+def draw_qr(cr, width: int, height: int, text: str):
+    """Draws text as a QR code: black modules on white with a 4-module quiet
+    zone, whatever the theme, since phone cameras read dark-on-light codes."""
+    try:
+        matrix = webui.qr_matrix(text)
+    except ValueError:
+        return
+    modules = len(matrix) + 8
+    scale = max(1, min(width, height) // modules)
+    side = scale * modules
+    x0, y0 = (width - side) // 2, (height - side) // 2
+    cr.set_source_rgb(1, 1, 1)
+    cr.rectangle(x0, y0, side, side)
+    cr.fill()
+    cr.set_source_rgb(0, 0, 0)
+    for y, row in enumerate(matrix):
+        for x, dark in enumerate(row):
+            if dark:
+                cr.rectangle(x0 + (x + 4) * scale, y0 + (y + 4) * scale, scale, scale)
+    cr.fill()
+
+
+def android_apk_url(version: str = __version__) -> str:
+    """The Android app matching this version, on its GitHub release."""
+    return f"https://github.com/Gshoe2006/Vinyl-Morph/releases/download/v{version}/Vinyl-Morph-{version}.apk"
+
+
 def rgba_surface(rgba: np.ndarray) -> cairo.ImageSurface:
     """An RGBA array (height x width x 4, uint8) as a cairo surface to draw:
     cairo's ARGB32 is premultiplied B, G, R, A bytes on little-endian machines."""
@@ -3251,27 +3278,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         return False
 
     def _draw_phone_qr(self, _area, cr, width: int, height: int):
-        """Black modules on white with a 4-module quiet zone, whatever the theme:
-        phone cameras read dark-on-light codes."""
-        if self.phone_server is None:
-            return
-        try:
-            matrix = webui.qr_matrix(self.phone_server.url())
-        except ValueError:
-            return
-        modules = len(matrix) + 8
-        scale = max(1, min(width, height) // modules)
-        side = scale * modules
-        x0, y0 = (width - side) // 2, (height - side) // 2
-        cr.set_source_rgb(1, 1, 1)
-        cr.rectangle(x0, y0, side, side)
-        cr.fill()
-        cr.set_source_rgb(0, 0, 0)
-        for y, row in enumerate(matrix):
-            for x, dark in enumerate(row):
-                if dark:
-                    cr.rectangle(x0 + (x + 4) * scale, y0 + (y + 4) * scale, scale, scale)
-        cr.fill()
+        if self.phone_server is not None:
+            draw_qr(cr, width, height, self.phone_server.url())
+
 
     def _sync_phone_rows(self):
         if self._phone_rows is None:
@@ -3355,6 +3364,22 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         qr_group.add(self._phone_qr)
         page.add(qr_group)
         self._phone_qr_group = qr_group
+
+        # The Android app: one scan downloads it. Shown whether or not access is on.
+        apk_url = android_apk_url()
+        apk_group = Adw.PreferencesGroup(
+            title="Android App",
+            description="Scan this with an Android phone to download the app. It finds this "
+                        "computer by itself and saves results to the phone's gallery. Android "
+                        "asks once to allow installing from your browser.")
+        apk_qr = Gtk.DrawingArea(content_width=PHONE_QR_SIZE, content_height=PHONE_QR_SIZE,
+                                 halign=Gtk.Align.CENTER)
+        apk_qr.set_draw_func(lambda _a, cr, w, h: draw_qr(cr, w, h, apk_url))
+        apk_qr.update_property([Gtk.AccessibleProperty.LABEL],
+                               ["QR code of the Android app download"])
+        apk_group.add(apk_qr)
+        page.add(apk_group)
+        self._phone_apk_qr = apk_qr
 
         def toggled(*_args):
             want = switch.get_active()

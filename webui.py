@@ -81,8 +81,11 @@ def options(base: Optional[MorphParams] = None) -> dict:
     """The choices the page offers, with labels, and what the computer's own
     settings (`base`) add: the pooltoy LoRA's name, if one is loaded."""
     lora = os.path.basename(base.lora_path) if base is not None and base.lora_path else None
+    base = base or MorphParams()
+    valves = 0 if base.valve_style == "none" else 2 if base.extra_valve else 1
     return {
         "lora": lora,
+        "valves": valves,  # how many the computer's valve settings draw: the page can place them
         "subject_types": [["custom", "Other"]] + [[k, SUBJECT_TYPE_LABELS[k]] for k in SUBJECT_TYPES],
         "finishes": [list(f) for f in FINISHES],
         "tinted_finishes": list(TINTED_FINISHES),
@@ -97,7 +100,9 @@ def params_from_options(opts: Dict[str, str], base: Optional[MorphParams] = None
     `base`: the computer's own look settings (gloss, seams, shape guide,
     valve design, LoRA, Puffiness and Vinyl Strength for "Other"). What
     belongs to the computer's photo (painted mask, valves placed by hand) is
-    dropped. Raises OptionError for anything the page wouldn't send."""
+    dropped; the page can place the valves itself ("valve" and "valve2", as
+    "x,y" between 0 and 1 on the photo). Raises OptionError for anything the
+    page wouldn't send."""
     params = base or MorphParams()
     changes = {"output_size": OUTPUT_SIZE_GENERATION, "manual_valve": False, "subject_mask": None,
                "preview": False}
@@ -132,7 +137,25 @@ def params_from_options(opts: Dict[str, str], base: Optional[MorphParams] = None
         changes["turbo"], changes["steps"] = False, QUALITY_STEPS[quality]
     changes["bg_mode"] = pick("background", [k for k, _ in BACKGROUNDS], "original")
     count = int(pick("variations", [str(v) for v in VARIATIONS], "1"))
+    if opts.get("valve"):
+        changes["manual_valve"] = True
+        changes["valve_xy"] = _point(opts["valve"], "valve")
+        if opts.get("valve2"):
+            changes["valve2_xy"] = _point(opts["valve2"], "valve2")
+    elif opts.get("valve2"):
+        raise OptionError("valve2 without valve")
     return dataclasses.replace(params, **changes), count
+
+
+def _point(text: str, key: str) -> Tuple[float, float]:
+    """"x,y" on the photo, each between 0 and 1."""
+    try:
+        x, y = (float(v) for v in str(text).split(","))
+    except ValueError:
+        raise OptionError(f"bad {key}: {text!r}") from None
+    if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+        raise OptionError(f"bad {key}: {text!r}")
+    return round(x, 4), round(y, 4)
 
 
 def prepare_photo(data: bytes) -> Image.Image:
@@ -1098,7 +1121,13 @@ button:disabled { opacity: .5; cursor: default; }
 .picker { display: flex; align-items: center; justify-content: center; text-align: center;
           min-height: 180px; border: 2px dashed var(--line); border-radius: var(--radius);
           color: var(--muted); cursor: pointer; overflow: hidden; }
+.picker { position: relative; }
 .picker img { width: 100%; max-height: 60vh; object-fit: contain; display: block; }
+.picker.placing { cursor: crosshair; }
+.marker { position: absolute; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%;
+          border: 3px solid #fff; background: rgba(61, 99, 221, .55); pointer-events: none;
+          box-shadow: 0 0 0 2px rgba(0, 0, 0, .45); color: #fff; font: 700 14px/28px system-ui, sans-serif;
+          text-align: center; }
 .hint { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
 .error { color: var(--danger); margin: 10px 0 0; }
 progress { width: 100%; height: 10px; accent-color: var(--accent); }
@@ -1136,8 +1165,21 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
       <div id="picker" class="picker" role="button" tabindex="0">
         <span id="picker-text">Tap to take or choose a photo</span>
         <img id="preview" alt="Your photo" hidden>
+        <span id="marker1" class="marker" hidden>1</span>
+        <span id="marker2" class="marker" hidden>2</span>
       </div>
       <input id="file" type="file" accept="image/*" hidden>
+
+      <div id="valve-section" hidden>
+        <label>Valve</label>
+        <div id="valve-modes" class="segments" role="group" aria-label="Valve placement">
+          <button type="button" data-mode="auto">Automatic</button>
+          <button type="button" data-mode="hand">Place by hand</button>
+        </div>
+        <p id="valve-hint" class="hint" hidden></p>
+        <p id="change-photo-row" hidden><button id="change-photo" type="button" class="secondary"
+           style="width:100%">Change photo</button></p>
+      </div>
 
       <label>What's in the photo?</label>
       <div id="subject-types" class="segments" role="group" aria-label="Subject type"></div>
@@ -1213,6 +1255,9 @@ const store = {
   set(k, v) { try { localStorage.setItem("vm." + k, v); } catch (e) {} },
 };
 let photo = null, photoUrl = null, job = null, opts = null, subjectType = store.get("subject_type", "custom");
+// Valves placed by hand: positions on the photo, 0..1 (the desktop's defaults to start)
+const VALVE_START = [[0.72, 0.75], [0.32, 0.36]];
+let valveMode = store.get("valve_mode", "auto"), valves = VALVE_START.map((p) => p.slice());
 
 async function api(path, init) {
   const r = await fetch(path, Object.assign({ credentials: "same-origin" }, init || {}));
@@ -1246,7 +1291,58 @@ async function start() {
   }
   if (opts.lora) $("look-hint").textContent = "Gloss, seams and the other look settings come from " +
     "Vinyl-Morph on the computer, with its pooltoy LoRA " + opts.lora + ".";
-  markSegments(); syncTint(); loadRecent();
+  for (const b of $("valve-modes").children)
+    b.onclick = () => { valveMode = b.dataset.mode; store.set("valve_mode", valveMode); syncValves(); };
+  markSegments(); syncTint(); syncValves(); loadRecent();
+}
+
+function valveCount() { return opts ? opts.valves : 0; }
+function placing() { return valveMode === "hand" && valveCount() > 0 && !!photo; }
+
+// Where the photo is drawn inside the picker (object-fit: contain leaves bars).
+function photoBox() {
+  const img = $("preview");
+  const w = img.clientWidth, h = img.clientHeight, nw = img.naturalWidth, nh = img.naturalHeight;
+  if (!nw || !nh || !w || !h) return null;
+  const scale = Math.min(w / nw, h / nh);
+  return { left: img.offsetLeft + (w - nw * scale) / 2, top: img.offsetTop + (h - nh * scale) / 2,
+           width: nw * scale, height: nh * scale };
+}
+
+function syncValves() {
+  const n = valveCount();
+  $("valve-section").hidden = n === 0;
+  for (const b of $("valve-modes").children) b.setAttribute("aria-pressed", String(b.dataset.mode === valveMode));
+  const hand = placing();
+  $("picker").classList.toggle("placing", hand);
+  $("change-photo-row").hidden = !hand;
+  const hint = $("valve-hint");
+  hint.hidden = valveMode !== "hand" || n === 0;
+  hint.textContent = !photo ? "Choose a photo, then tap it where the valve should go."
+    : n === 2 ? "Tap the photo to move the nearer valve. The computer's settings use two."
+    : "Tap the photo where the valve should go.";
+  const box = hand ? photoBox() : null;
+  [$("marker1"), $("marker2")].forEach((m, i) => {
+    m.hidden = !box || i >= n;
+    if (box) { m.style.left = (box.left + valves[i][0] * box.width) + "px";
+               m.style.top = (box.top + valves[i][1] * box.height) + "px"; }
+  });
+  $("marker1").textContent = n === 2 ? "1" : "";
+}
+
+function placeValve(ev) {
+  const box = photoBox();
+  if (!box) return;
+  const r = $("picker").getBoundingClientRect();
+  const x = (ev.clientX - r.left - box.left) / box.width, y = (ev.clientY - r.top - box.top) / box.height;
+  if (x < 0 || x > 1 || y < 0 || y > 1) return;  // on the bars beside the photo
+  let i = 0;
+  if (valveCount() === 2) {
+    const d = (p) => (p[0] - x) ** 2 + (p[1] - y) ** 2;
+    i = d(valves[1]) < d(valves[0]) ? 1 : 0;
+  }
+  valves[i] = [x, y];
+  syncValves();
 }
 
 function fillSelect(id, items, chosen) {
@@ -1274,7 +1370,10 @@ $("login-form").onsubmit = async (ev) => {
   showError("login-error", msg);
 };
 
-$("picker").onclick = () => $("file").click();
+$("picker").onclick = (ev) => { if (placing()) placeValve(ev); else $("file").click(); };
+$("change-photo").onclick = () => $("file").click();
+$("preview").onload = () => syncValves();
+window.addEventListener("resize", () => syncValves());
 $("picker").onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); $("file").click(); } };
 $("file").onchange = () => {
   const f = $("file").files[0];
@@ -1284,6 +1383,8 @@ $("file").onchange = () => {
   photoUrl = URL.createObjectURL(f);
   $("preview").src = photoUrl; $("preview").hidden = false; $("picker-text").hidden = true;
   $("morph").disabled = false; showError("form-error", "");
+  valves = VALVE_START.map((p) => p.slice());  // a new photo starts from the usual places
+  syncValves();
 };
 $("subject").onchange = () => store.set("subject", $("subject").value);
 $("tint").onchange = () => store.set("tint", $("tint").value);
@@ -1299,6 +1400,11 @@ async function morph() {
     quality: $("quality").value, variations: $("variations").value, background: $("background").value,
   });
   if (!$("tint").hidden) q.set("tint", $("tint").value);
+  if (placing()) {
+    const fmt = (p) => p[0].toFixed(4) + "," + p[1].toFixed(4);
+    q.set("valve", fmt(valves[0]));
+    if (valveCount() === 2) q.set("valve2", fmt(valves[1]));
+  }
   setBusy(true, "Uploading the photo...");
   try {
     job = await api("/api/morph?" + q, { method: "POST", body: photo,

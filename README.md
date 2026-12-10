@@ -142,6 +142,7 @@ Take a photo on your phone and get the toy back on it, with this computer doing 
 Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) does the same from a terminal and prints the QR code, address and PIN; `--port` picks another port.
 
 - Gloss, seams, Shape Guide, the valve design, Detail pass and your pooltoy LoRA come from the window's settings at the time of each morph, so phone results match the computer's. With **Other** as the subject type, so do Puffiness and Vinyl Strength. With `--serve`, give these as options (`--gloss 0.9 --lora toy.safetensors`, or `--from-png` to reuse a result's settings).
+- Under **Valve**, **Place by hand** lets you tap the photo where the valve goes (with a second valve on, a tap moves the nearer one). **Automatic** places it for you.
 - Morphs from the phone and from the window take turns: while one runs, the other waits.
 - **Make 3D model** under a result builds its 3D model (see *3D Model* above) and shows it turning. Save the video or the `.glb` model; on an iPhone or iPad, tap the picture below it to see the toy in your room (AR). The latest 4 results can be made 3D.
 - The phone page keeps your last choices, and lists the last 12 results until Vinyl-Morph is closed. Results are kept in memory only; nothing is saved on the computer.
@@ -155,10 +156,12 @@ The browser page above works on any phone. On Android there's also a small app (
 - It finds the computer on the Wi-Fi by itself (or scan the QR code, or type the address), remembers it, and opens it straight away next time. The PIN is asked once per Phone Access session.
 - **Take a photo** opens the camera; **Choose a photo** opens Android's photo picker.
 - **Save** puts results in the phone's Pictures, Movies (turntable videos) or Download (3D models) folder, under `Vinyl-Morph`; **Share** opens Android's share menu.
-- Tapping the picture under a 3D model opens it in Google's AR viewer, to see the toy in your room. This needs the Google app or Google Play Services for AR, and Phone Access over plain HTTP: the viewer fetches the model itself and won't accept the computer's own HTTPS certificate, so with encryption on the app says so instead.
+- Tapping the picture under a 3D model opens it in Google's AR viewer, to see the toy in your room. This needs the Google app or Google Play Services for AR. With encryption on, the viewer won't accept the computer's own certificate, so the app fetches the model itself and hands it over from the phone.
+- If the computer goes to sleep or Phone Access is turned off while the app is in the background, the app says so when you come back to it.
+- Once a day the app checks GitHub for a newer release and offers to download it. Update Vinyl-Morph on the computer too, so the two match.
 - With **Encrypt the connection** on, the app asks once whether to trust the computer's certificate and then accepts only that one (it warns if it changes).
 
-The app needs Android 10 or later. To build it, install Android Studio (or the Android SDK and JDK 17) and run `./gradlew assembleRelease` in `android/`. Releases attach a signed APK when the signing key is set up in the repository's secrets.
+To install it, scan the **Android App** QR code in the Phone Access window with the phone, or download the APK from the [releases page](https://github.com/Gshoe2006/Vinyl-Morph/releases); Android asks once to allow installing from your browser. The app needs Android 10 or later. To build it, install Android Studio (or the Android SDK 37 and JDK 17) and run `./gradlew assembleRelease` in `android/`. Releases attach a signed APK when the signing key is set up in the repository's secrets.
 
 ## Updates
 Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it:

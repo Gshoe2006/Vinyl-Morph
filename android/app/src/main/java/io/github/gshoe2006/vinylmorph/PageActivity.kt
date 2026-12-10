@@ -105,6 +105,17 @@ class PageActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web.onResume()
+        val opened = viewerOpenedAt
+        viewerOpenedAt = 0L
+        if (opened > 0 && System.currentTimeMillis() - opened < VIEWER_GAVE_UP_MS) {
+            // Back from Google's AR viewer at once: it closed itself (on some
+            // phones it does until the Google app is updated), with no message.
+            AlertDialog.Builder(this)
+                .setTitle(R.string.ar_closed_title)
+                .setMessage(R.string.ar_closed)
+                .setPositiveButton(android.R.string.ok, null)
+                .show()
+        }
         checkStillThere()
         Updates.resumePending(this)
     }
@@ -141,6 +152,9 @@ class PageActivity : ComponentActivity() {
         if (::web.isInitialized) web.destroy()
         super.onDestroy()
     }
+
+    /** When Google's AR viewer was opened, until the page is back. */
+    private var viewerOpenedAt = 0L
 
     fun isOwnUrl(url: String) = Addresses.sameOrigin(url, base)
 
@@ -223,6 +237,7 @@ class PageActivity : ComponentActivity() {
         for (app in listOf("com.google.android.googlequicksearchbox", "com.google.ar.core")) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, viewer).setPackage(app))
+                viewerOpenedAt = System.currentTimeMillis()
                 return
             } catch (e: ActivityNotFoundException) {
                 // try the other
@@ -350,6 +365,8 @@ class PageActivity : ComponentActivity() {
         /** The page open most recently. */
         private var current: java.lang.ref.WeakReference<PageActivity>? = null
         const val EXTRA_URL = "url"
+        /** Back from the AR viewer sooner than this: it closed itself. */
+        private const val VIEWER_GAVE_UP_MS = 2500L
         const val EXTRA_SHARED = "shared"
     }
 }

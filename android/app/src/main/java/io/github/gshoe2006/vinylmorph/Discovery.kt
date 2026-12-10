@@ -30,32 +30,41 @@ object Discovery {
         null
     }
 
-    /** Broadcasts the question and collects answers for `listenMs`. Blocks:
-     *  call it off the main thread. */
-    fun search(context: Context, listenMs: Long = 2500): List<Computer> {
+    /** Broadcasts the question and collects answers for `listenMs`. If no
+     *  answer comes within `sweepAfterMs`, also asks every address on this
+     *  network in turn: many routers don't pass broadcasts from Wi-Fi to
+     *  computers on a cable. Blocks: call it off the main thread. */
+    fun search(context: Context, listenMs: Long = 3000, sweepAfterMs: Long = 800): List<Computer> {
         val found = LinkedHashMap<String, Computer>()
+        val networks = localNetworks(context)
         DatagramSocket().use { socket ->
             socket.broadcast = true
-            for (target in broadcastAddresses(context)) {
+            val targets = listOf(InetAddress.getByName("255.255.255.255")) +
+                networks.map { (ip, bits) -> InetAddress.getByAddress(toBytes(broadcastOf(ip, bits))) }
+            for (target in targets.distinct()) {
                 repeat(2) {  // Wi-Fi drops broadcasts now and then
-                    try {
-                        socket.send(DatagramPacket(QUESTION, QUESTION.size, target, PORT))
-                    } catch (e: Exception) {
-                        // that network doesn't allow it; the others might
-                    }
+                    ask(socket, target)
                 }
             }
-            val end = System.currentTimeMillis() + listenMs
+            val start = System.currentTimeMillis()
+            var swept = false
             val buffer = ByteArray(2048)
             while (true) {
-                val left = end - System.currentTimeMillis()
-                if (left <= 0) break
-                socket.soTimeout = left.toInt().coerceAtLeast(1)
+                val now = System.currentTimeMillis()
+                if (now - start >= listenMs) break
+                if (!swept && found.isEmpty() && now - start >= sweepAfterMs) {
+                    swept = true
+                    for ((ip, bits) in networks) {
+                        for (host in subnetHosts(ip, bits)) ask(socket, InetAddress.getByAddress(toBytes(host)))
+                    }
+                }
+                val wait = if (swept || found.isNotEmpty()) listenMs - (now - start) else sweepAfterMs - (now - start)
+                socket.soTimeout = wait.toInt().coerceAtLeast(1)
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
                 } catch (e: SocketTimeoutException) {
-                    break
+                    continue
                 }
                 parse(String(packet.data, 0, packet.length))?.let { found.putIfAbsent(it.url, it) }
             }
@@ -63,21 +72,40 @@ object Discovery {
         return found.values.toList()
     }
 
-    /** 255.255.255.255 plus the current network's own broadcast address
-     *  (some routers only pass that one on). */
-    private fun broadcastAddresses(context: Context): List<InetAddress> {
-        val result = mutableListOf(InetAddress.getByName("255.255.255.255"))
-        val cm = context.getSystemService(ConnectivityManager::class.java)
-        val links = cm?.getLinkProperties(cm.activeNetwork)
-        links?.linkAddresses?.forEach { link ->
-            val address = link.address as? Inet4Address ?: return@forEach
-            val bits = link.prefixLength
-            if (bits !in 8..30) return@forEach
-            val ip = address.address.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xff) }
-            val broadcast = ip or ((1 shl (32 - bits)) - 1)
-            val bytes = ByteArray(4) { i -> (broadcast shr (24 - 8 * i)).toByte() }
-            result.add(InetAddress.getByAddress(bytes))
+    private fun ask(socket: DatagramSocket, target: InetAddress) {
+        try {
+            socket.send(DatagramPacket(QUESTION, QUESTION.size, target, PORT))
+        } catch (e: Exception) {
+            // that network doesn't allow it; the others might
         }
-        return result.distinct()
     }
+
+    /** This phone's IPv4 addresses on the current network, with their prefix lengths. */
+    private fun localNetworks(context: Context): List<Pair<Int, Int>> {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val links = cm?.getLinkProperties(cm.activeNetwork) ?: return emptyList()
+        return links.linkAddresses.mapNotNull { link ->
+            val address = link.address as? Inet4Address ?: return@mapNotNull null
+            val bits = link.prefixLength
+            if (bits !in 8..30) return@mapNotNull null
+            address.address.fold(0) { acc, b -> (acc shl 8) or (b.toInt() and 0xff) } to bits
+        }
+    }
+
+    fun broadcastOf(ip: Int, bits: Int): Int = ip or ((1 shl (32 - bits)) - 1)
+
+    /** The other hosts' addresses on ip's network: none on a network larger
+     *  than SWEEP_MAX_BITS allows (too many to ask). */
+    fun subnetHosts(ip: Int, bits: Int): List<Int> {
+        if (bits < SWEEP_MAX_BITS || bits > 30) return emptyList()
+        val mask = -1 shl (32 - bits)
+        val network = ip and mask
+        val size = 1 shl (32 - bits)
+        return (1 until size - 1).map { network or it }.filter { it != ip }
+    }
+
+    /** Networks up to a /22 (1022 hosts) are asked address by address. */
+    const val SWEEP_MAX_BITS = 22
+
+    fun toBytes(ip: Int): ByteArray = ByteArray(4) { i -> (ip shr (24 - 8 * i)).toByte() }
 }

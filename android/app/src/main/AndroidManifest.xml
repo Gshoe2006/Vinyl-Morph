@@ -4,6 +4,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 17: reaching the computer on the local network -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Installing its own updates; Android asks the user to allow it once -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

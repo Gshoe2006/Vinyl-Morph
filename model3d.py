@@ -35,6 +35,9 @@ PUFF_REACH = 0.8            # how far in from the outline the balloon keeps risi
 SEAM_SLOPE = 2.0            # steepest rise from the seam, in cells per cell (about 63 degrees)
 SEAM_SMOOTHING = 12         # rounds of averaging the shading along the seam with its neighbours
 
+# How much of each side's own direction the seam normals keep (0 = fully
+# rounded, which lit the seam as a bright ridge; 1 = a hard crease).
+SEAM_CREASE = 0.5
 MOTION_SPIN = "spin"        # one full turn
 MOTION_SWAY = "sway"        # rock side to side, keeping the guessed back out of view
 MOTIONS = (MOTION_SPIN, MOTION_SWAY)
@@ -424,8 +427,10 @@ def relief_mesh(relief: ToyRelief) -> ReliefMesh:
         np.stack([x, y, z_front], axis=1),
         np.stack([x, y, z_back], axis=1),
     ]).astype(np.float32)
-    u = (ix + 0.5) / w * 0.5
-    v = (iy + 0.5) / h
+    # Sample the colour where the vertex now sits (the outline is slid to
+    # smooth its steps), not at its grid cell, so the seam isn't ticked.
+    u = (np.clip(gx, 0, w - 1) + 0.5) / w * 0.5
+    v = (np.clip(gy, 0, h - 1) + 0.5) / h
     uvs = np.concatenate([np.stack([u, v], 1), np.stack([u + 0.5, v], 1)]).astype(np.float32)
 
     qy, qx = np.nonzero(q)
@@ -452,8 +457,8 @@ def relief_mesh(relief: ToyRelief) -> ReliefMesh:
 
 
 def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
-    """Smooth normals. Vertices at the same place (the doubled outline) share
-    one, so the seam is shaded round instead of creased and jagged."""
+    """Smooth normals. Vertices at the same place (the doubled outline) mostly
+    share one, so the seam is shaded round instead of jagged."""
     key = np.round(positions.astype(np.float64) * 1e6).astype(np.int64)
     _, weld = np.unique(key, axis=0, return_inverse=True)
     weld = weld.ravel()
@@ -464,6 +469,18 @@ def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
         np.add.at(welded, weld[triangles[:, k]], face)
     welded = _smooth_seam(welded, weld, triangles)
     normals = welded[weld]
+    # Fully shared normals face sideways and catch the rim and highlight as a
+    # bright line; keep part of each side's own direction to soften it.
+    own = np.zeros((len(positions), 3), dtype=np.float64)
+    for k in range(3):
+        np.add.at(own, triangles[:, k], face)
+    # Only which way each side faces (front or back): the steep triangles'
+    # own directions zig-zag with the outline's steps and would tick the seam.
+    facing = np.zeros_like(own)
+    facing[:, 2] = np.where(own[:, 2] >= 0, 1.0, -1.0)
+    shared = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    seam = (np.bincount(weld)[weld] >= 2)[:, None]
+    normals = np.where(seam, shared * (1 - SEAM_CREASE) + facing * SEAM_CREASE, shared)
     length = np.linalg.norm(normals, axis=1, keepdims=True)
     normals = np.where(length > 1e-12, normals / np.maximum(length, 1e-12), [0.0, 0.0, 1.0])
     return normals.astype(np.float32)

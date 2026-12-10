@@ -36,7 +36,8 @@
     <string name="save_failed">Couldn\'t save it: %1$s</string>
     <string name="share_failed">Couldn\'t share it: %1$s</string>
     <string name="saving">Saving…</string>
-    <string name="ar_needs_http">Google\'s AR viewer can\'t open models over an encrypted connection. To see it in your room, turn off \"Encrypt the connection\" in Phone Access on the computer.</string>
+    <string name="ar_preparing">Opening the AR viewer…</string>
+    <string name="ar_failed">Couldn\'t get the 3D model: %1$s</string>
     <string name="no_ar">To see it in your room, install the Google app or Google Play Services for AR.</string>
 
     <!-- Certificates -->
@@ -45,4 +46,11 @@
     <string name="trust_changed_title">The computer\'s certificate changed</string>
     <string name="trust_changed_message">%1$s now uses a different certificate from last time. That happens if Vinyl-Morph was reinstalled or its settings folder was deleted, but it could also be another device pretending to be your computer. Trust the new one only if you\'re sure.</string>
     <string name="trust">Trust</string>
+
+    <!-- Updates -->
+    <string name="update_title">Vinyl-Morph %1$s is out</string>
+    <string name="update_message">Download the new app and open it to update. Update Vinyl-Morph on your computer too, so the two match.</string>
+    <string name="update_download">Download</string>
+    <string name="update_skip">Skip this version</string>
+    <string name="update_later">Not now</string>
 </resources>

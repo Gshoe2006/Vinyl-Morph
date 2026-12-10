@@ -269,6 +269,10 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         win.open_phone_access()
         switch, address_row, pin_row, state_row = win._phone_rows
         assert not address_row.get_visible()
+        # The Android app's download code shows even with access off.
+        assert win._phone_apk_qr.get_visible() and win._phone_apk_qr.get_parent() is not None
+        assert vm.android_apk_url("0.7.1") == (
+            "https://github.com/Gshoe2006/Vinyl-Morph/releases/download/v0.7.1/Vinyl-Morph-0.7.1.apk")
         switch.set_active(True)
         assert win.phone_server is not None
         assert address_row.get_visible() and address_row.get_subtitle().startswith("http://")
@@ -350,6 +354,12 @@ def test_3d_model_window_opens_from_the_export_menu(monkeypatch, tmp_path, old):
     monkeypatch.setattr(viewer3d, "ModelViewer", spy)
 
     def check(win, result):
+        context = GLib.MainContext.default()
+        for _ in range(2000):  # the start-up engine check can outlast the 0.5 s wait
+            if not win._working:
+                break
+            context.iteration(False)
+            GLib.usleep(5000)
         win.lookup_action("export-3d").activate(None)
         result["no_result"] = win.status_label.get_label()
         win.result_image = rgb

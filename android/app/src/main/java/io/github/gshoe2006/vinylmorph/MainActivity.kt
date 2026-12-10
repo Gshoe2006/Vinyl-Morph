@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
             connect(last)
         } else {
             search()
+            if (savedInstanceState == null) Updates.check(this)
         }
     }
 

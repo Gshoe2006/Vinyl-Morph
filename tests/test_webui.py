@@ -120,6 +120,35 @@ def test_params_keep_the_computers_look_but_not_its_photo():
     assert webui.options(base)["lora"] == "toy.safetensors" and webui.options()["lora"] is None
 
 
+def test_the_phone_can_place_the_valves():
+    from core import MorphParams
+
+    params, _ = webui.params_from_options({"valve": "0.25,0.8"})
+    assert params.manual_valve and params.valve_xy == (0.25, 0.8)
+    two, _ = webui.params_from_options({"valve": "0.1,0.2", "valve2": "0.9,0.3"},
+                                       MorphParams(extra_valve=True))
+    assert two.manual_valve and two.valve_xy == (0.1, 0.2) and two.valve2_xy == (0.9, 0.3)
+    # Without a position the valve is placed automatically, as before
+    assert not webui.params_from_options({})[0].manual_valve
+
+
+@pytest.mark.parametrize("opts", [
+    {"valve": "1.2,0.5"}, {"valve": "0.5"}, {"valve": "a,b"}, {"valve": "nan,0.5"}, {"valve": "-0.1,0.5"},
+    {"valve2": "0.5,0.5"}, {"valve": "0.5,0.5", "valve2": "0.5,2"},
+])
+def test_bad_valve_positions_are_refused(opts):
+    with pytest.raises(webui.OptionError):
+        webui.params_from_options(opts)
+
+
+def test_the_page_is_told_how_many_valves_to_place():
+    from core import MorphParams
+
+    assert webui.options()["valves"] == 1
+    assert webui.options(MorphParams(extra_valve=True))["valves"] == 2
+    assert webui.options(MorphParams(valve_style="none", extra_valve=True))["valves"] == 0
+
+
 def test_options_match_what_params_accept():
     opts = webui.options()
     for key, items in (("finish", opts["finishes"]), ("quality", opts["qualities"]),

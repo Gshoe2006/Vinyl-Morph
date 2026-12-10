@@ -85,6 +85,7 @@ class PageActivity : ComponentActivity() {
         })
 
         if (savedInstanceState == null || !restore(savedInstanceState)) web.loadUrl(base)
+        if (savedInstanceState == null) Updates.check(this)
     }
 
     private fun restore(state: Bundle): Boolean = web.restoreState(state) != null
@@ -97,6 +98,27 @@ class PageActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web.onResume()
+        checkStillThere()
+    }
+
+    /** The computer may have gone to sleep or closed while the app was in the
+     *  background. The page's own requests fail quietly then, so ask it. */
+    private fun checkStillThere() {
+        if (lostShown) return
+        val url = base.trimEnd('/') + "/api/session"
+        thread(name = "ping") {
+            val reachable = try {
+                Http.get(url, pinned(), timeoutMs = 4000).let { conn ->
+                    conn.responseCode.also { conn.disconnect() }
+                }
+                true
+            } catch (e: UntrustedCertificate) {
+                true  // it's there; loading the page shows the certificate dialog
+            } catch (e: Exception) {
+                false
+            }
+            if (!reachable) runOnUiThread { lost() }
+        }
     }
 
     override fun onPause() {
@@ -154,13 +176,27 @@ class PageActivity : ComponentActivity() {
     }
 
     /** Google's Scene Viewer fetches the model itself, from a link that
-     *  needs no session (webui's /ar/<token>.glb). Plain HTTP only. */
+     *  needs no session (webui's /ar/<token>.glb). Over HTTPS it would refuse
+     *  the computer's own certificate, so the app fetches the model and hands
+     *  it over from this phone instead. */
     fun viewInRoom(url: String) {
-        if (Addresses.isHttps(url)) {
-            // The viewer checks certificates the usual way, so the computer's own fails
-            AlertDialog.Builder(this).setMessage(R.string.ar_needs_http).setPositiveButton(android.R.string.ok, null).show()
-            return
+        if (!Addresses.isHttps(url)) return openViewer(url)
+        Toast.makeText(this, R.string.ar_preparing, Toast.LENGTH_SHORT).show()
+        thread(name = "ar") {
+            try {
+                val model = Files.fetch(url, pinned(), "model.glb", "model/gltf-binary")
+                val local = LocalModel.serve(model.bytes)
+                runOnUiThread { openViewer(local) }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, getString(R.string.ar_failed, e.message ?: e.javaClass.simpleName),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
         }
+    }
+
+    private fun openViewer(url: String) {
         val viewer = "https://arvr.google.com/scene-viewer/1.0".toUri().buildUpon()
             .appendQueryParameter("file", url)
             .appendQueryParameter("mode", "ar_preferred")

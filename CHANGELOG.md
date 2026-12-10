@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-10
+
+### Added
+- Phone page: **Place by hand** under **Valve** lets you tap the photo where the valve goes, in the Android app and in any phone browser.
+- Phone Access window: an **Android App** QR code that downloads the app.
+- Android app: AR works with **Encrypt the connection** on. The app fetches the model and hands it to Google's AR viewer from the phone.
+- Android app: says so when the computer can't be reached after you come back to the app.
+- Android app: checks once a day for a newer release and offers to download it.
+
+### Changed
+- 3D models: the line where the front meets the back no longer shows bright dashes.
+- Android app: built with Android Gradle Plugin 9.5, Gradle 9.9 and newer AndroidX libraries, and targets Android 17 (SDK 37).
+
+### Fixed
+- A window test of the 3D Model window could fail when the start-up checks were slow.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added

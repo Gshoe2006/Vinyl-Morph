@@ -155,6 +155,31 @@ def test_the_seam_is_shaded_smoothly_along_its_length(monkeypatch):
     assert smooth < 0.5 * stepped
 
 
+def test_the_front_curves_down_to_the_seam_instead_of_ending_in_a_wall():
+    # Blurring the shape carried the middle's height out to the outline: the
+    # front ended about ten cells up and dropped straight to the seam, a line
+    # down the toy's side.
+    relief = model3d.build_relief(*disk_toy(384))
+    m = relief.mask
+    p = np.pad(m, 1)
+    edge = m & ~(p[:-2, 1:-1] & p[2:, 1:-1] & p[1:-1, :-2] & p[1:-1, 2:])
+    assert np.percentile(relief.front[edge], 90) < 4.0
+    assert relief.front.max() > 40  # still a full, puffy toy
+
+
+def test_a_rounded_band_joins_the_front_and_back():
+    relief = model3d.build_relief(*disk_toy(), max_side=64)
+    mesh = model3d.relief_mesh(relief)
+    normals = model3d.mesh_normals(mesh)
+    side = np.abs(normals[:, 2]) < 0.2
+    assert side.any()  # the band's middle faces sideways
+    assert np.allclose(np.linalg.norm(normals, axis=1), 1, atol=1e-4)
+    # the front and back outlines are apart: only the band's middle row is at
+    # the toy's mid-plane, where a pinch used to join them
+    z = np.abs(mesh.positions[:, 2])
+    assert z[z > 1e-9].min() > 0.2 * model3d.EDGE_HALF / relief.mask.shape[0]
+
+
 def person_toy():
     """A tall doll on the studio grey: brown hair round a skin face, a white
     shirt with skin arms at its sides, blue legs. Returns rgb, alpha, face box."""

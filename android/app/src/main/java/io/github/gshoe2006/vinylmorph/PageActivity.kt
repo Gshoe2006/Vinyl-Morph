@@ -54,6 +54,13 @@ class PageActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         computers = Computers(this)
         base = intent.getStringExtra(EXTRA_URL) ?: return finish()
+        if (savedInstanceState == null) shared = intent.getStringArrayListExtra(EXTRA_SHARED).orEmpty()
+        // A page opened in a task of its own (photos shared in) replaces the
+        // one already open, so Recents doesn't fill up with pages.
+        if (intent.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK != 0) {
+            current?.get()?.takeIf { it !== this && !it.isFinishing }?.finishAndRemoveTask()
+        }
+        current = java.lang.ref.WeakReference(this)
 
         val frame = FrameLayout(this)
         frame.setBackgroundColor(getColor(R.color.background))
@@ -99,6 +106,7 @@ class PageActivity : ComponentActivity() {
         super.onResume()
         web.onResume()
         checkStillThere()
+        Updates.resumePending(this)
     }
 
     /** The computer may have gone to sleep or closed while the app was in the
@@ -135,6 +143,16 @@ class PageActivity : ComponentActivity() {
     }
 
     fun isOwnUrl(url: String) = Addresses.sameOrigin(url, base)
+
+    /** Paths of photos shared into the app, until the page takes them. Read
+     *  from the page's thread, so replaced rather than changed. */
+    @Volatile var shared: List<String> = emptyList()
+        private set
+
+    fun sharedTaken() {
+        shared.forEach { java.io.File(it).delete() }
+        shared = emptyList()
+    }
 
     private fun pinned() = computers.trusted(base)
 
@@ -329,6 +347,9 @@ class PageActivity : ComponentActivity() {
     }
 
     companion object {
+        /** The page open most recently. */
+        private var current: java.lang.ref.WeakReference<PageActivity>? = null
         const val EXTRA_URL = "url"
+        const val EXTRA_SHARED = "shared"
     }
 }

@@ -348,7 +348,7 @@ def test_api_needs_the_pin(server):
     assert resp.status == 401
     resp, _ = request(server, "POST", "/api/morph", photo_bytes())
     assert resp.status == 401
-    resp, _ = request(server, "GET", "/api/options", cookie="vm_session=made-up")
+    resp, _ = request(server, "GET", "/api/options", cookie="vm_session_http=made-up")
     assert resp.status == 401
     resp, body = request(server, "GET", "/api/session")
     assert json.loads(body) == {"authorized": False}
@@ -360,6 +360,12 @@ def test_login_sets_an_httponly_cookie(server):
     assert "HttpOnly" in resp.getheader("Set-Cookie") and "SameSite=Strict" in resp.getheader("Set-Cookie")
     resp, body = request(server, "GET", "/api/session", cookie=cookie)
     assert json.loads(body) == {"authorized": True}
+    # Plain HTTP uses its own name: a phone may still hold a Secure "vm_session"
+    # from an encrypted session, which a plain-HTTP page isn't allowed to replace.
+    assert cookie.startswith("vm_session_http=")
+    tls_cookie = "vm_session=" + cookie.split("=", 1)[1]
+    resp, body = request(server, "GET", "/api/session", cookie=tls_cookie)
+    assert json.loads(body) == {"authorized": False}
     resp, body = request(server, "GET", "/api/options", cookie=cookie)
     assert resp.status == 200 and json.loads(body)["variations"] == [1, 2, 4]
 
@@ -562,6 +568,9 @@ def test_https_server(tmp_path):
         resp, _ = secure("POST", "/api/login", json.dumps({"pin": "123456"}),
                          {"Content-Type": "application/json"})
         assert resp.status == 200 and "; Secure" in resp.getheader("Set-Cookie")
+        # Its own name, so a plain-HTTP session on the same address can still log in
+        # (browsers won't let plain HTTP overwrite a Secure cookie).
+        assert resp.getheader("Set-Cookie").startswith("vm_session=")
     finally:
         srv.stop()
 

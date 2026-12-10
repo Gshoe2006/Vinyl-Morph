@@ -797,6 +797,9 @@ class PhoneServer:
         self.httpd = _QuietServer((host, port), self._handler())
         self.httpd.daemon_threads = True
         self.https = tls is not None
+        # A separate name per scheme: a browser won't let a plain-HTTP page
+        # replace a Secure cookie left by an encrypted session on this address.
+        self.cookie_name = "vm_session" if self.https else "vm_session_http"
         if tls is not None:
             import ssl
 
@@ -937,7 +940,7 @@ class PhoneServer:
             def _session(self) -> Optional[str]:
                 for part in self.headers.get("Cookie", "").split(";"):
                     name, _, value = part.strip().partition("=")
-                    if name == "vm_session" and value in server.sessions:
+                    if name == server.cookie_name and value in server.sessions:
                         return value
                 return None
 
@@ -1028,7 +1031,7 @@ class PhoneServer:
                     if session is None:
                         return self._json(403, {"error": "That PIN is wrong."})
                     return self._json(200, {"ok": True}, {
-                        "Set-Cookie": f"vm_session={session}; Path=/; HttpOnly; SameSite=Strict"
+                        "Set-Cookie": f"{server.cookie_name}={session}; Path=/; HttpOnly; SameSite=Strict"
                                       + ("; Secure" if server.https else "")})
                 if not self._session():
                     return self._json(401, {"error": "enter the PIN shown on the computer"})
@@ -1135,7 +1138,7 @@ button:disabled { opacity: .5; cursor: default; }
           box-shadow: 0 0 0 2px rgba(0, 0, 0, .45); color: #fff; font: 700 14px/28px system-ui, sans-serif;
           text-align: center; }
 .hint { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
-.error { color: var(--danger); margin: 10px 0 0; }
+.error { color: var(--danger); margin: 10px 0 0; white-space: pre-line; }
 progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .result img { width: 100%; border-radius: 10px; display: block; touch-action: manipulation;
               background: repeating-conic-gradient(#8882 0 25%, transparent 0 50%) 0 0 / 20px 20px; }
@@ -1151,6 +1154,8 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .app-banner a { color: var(--accent); font-weight: 600; }
 .app-banner button { flex: 0 0 auto; background: transparent; color: var(--muted); padding: 0 4px;
                      font-size: 22px; line-height: 1; border: 0; }
+.more { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.65); color: #fff;
+        border-radius: 999px; padding: 4px 10px; font-size: 14px; font-weight: 600; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -1179,12 +1184,14 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
   <div id="app" hidden>
     <section class="card">
       <div id="picker" class="picker" role="button" tabindex="0">
-        <span id="picker-text">Tap to take or choose a photo</span>
+        <span id="picker-text">Tap to take or choose photos</span>
         <img id="preview" alt="Your photo" hidden>
         <span id="marker1" class="marker" hidden>1</span>
         <span id="marker2" class="marker" hidden>2</span>
+        <span id="more-photos" class="more" hidden></span>
       </div>
-      <input id="file" type="file" accept="image/*" hidden>
+      <input id="file" type="file" accept="image/*" multiple hidden>
+      <p id="photos-hint" class="hint" hidden></p>
 
       <div id="valve-section" hidden>
         <label>Valve</label>
@@ -1270,7 +1277,9 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem("vm." + k); return v === null ? d : v; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem("vm." + k, v); } catch (e) {} },
 };
-let photo = null, photoUrl = null, job = null, opts = null, subjectType = store.get("subject_type", "custom");
+// photo: the first (or only) photo chosen; photos/photoUrls: all of them, morphed in order
+let photo = null, photoUrl = null, photos = [], photoUrls = [], job = null, opts = null,
+    subjectType = store.get("subject_type", "custom"), stopBatch = false;
 // Valves placed by hand: positions on the photo, 0..1 (the desktop's defaults to start)
 const VALVE_START = [[0.72, 0.75], [0.32, 0.36]];
 let valveMode = store.get("valve_mode", "auto"), valves = VALVE_START.map((p) => p.slice());
@@ -1315,10 +1324,27 @@ async function start() {
   for (const b of $("valve-modes").children)
     b.onclick = () => { valveMode = b.dataset.mode; store.set("valve_mode", valveMode); syncValves(); };
   markSegments(); syncTint(); syncValves(); loadRecent();
+  takeShared();
 }
 
+// Photos shared into the Android app (Share → Vinyl-Morph) arrive through it.
+function takeShared() {
+  if (!APP || !APP.sharedCount) return;
+  const files = [];
+  for (let i = 0, n = APP.sharedCount(); i < n; i++) {
+    const data = APP.sharedPhoto(i);  // a data: URL
+    if (!data) continue;
+    const comma = data.indexOf(","), type = data.slice(5, data.indexOf(";")) || "image/jpeg";
+    const bytes = Uint8Array.from(atob(data.slice(comma + 1)), (c) => c.charCodeAt(0));
+    files.push(new File([bytes], "shared-" + (i + 1), { type: type }));
+  }
+  APP.sharedTaken();
+  if (files.length) setPhotos(files);
+}
+window.vinylMorphShared = takeShared;  // the app calls it when more photos are shared
+
 function valveCount() { return opts ? opts.valves : 0; }
-function placing() { return valveMode === "hand" && valveCount() > 0 && !!photo; }
+function placing() { return valveMode === "hand" && valveCount() > 0 && photos.length === 1; }
 
 // Where the photo is drawn inside the picker (object-fit: contain leaves bars).
 function photoBox() {
@@ -1340,6 +1366,7 @@ function syncValves() {
   const hint = $("valve-hint");
   hint.hidden = valveMode !== "hand" || n === 0;
   hint.textContent = !photo ? "Choose a photo, then tap it where the valve should go."
+    : photos.length > 1 ? "With several photos, the valve is placed on each one automatically."
     : n === 2 ? "Tap the photo to move the nearer valve. The computer's settings use two."
     : "Tap the photo where the valve should go.";
   const box = hand ? photoBox() : null;
@@ -1385,7 +1412,14 @@ $("login-form").onsubmit = async (ev) => {
   showError("login-error", "");
   const r = await fetch("/api/login", { method: "POST", credentials: "same-origin",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: $("pin").value }) });
-  if (r.ok) return start();
+  if (r.ok) {
+    // Logged in, but the browser may not have kept the cookie (for one, an
+    // old encrypted session on this address can block it).
+    if (!(await (await fetch("/api/session")).json()).authorized)
+      return showError("login-error", "The PIN was right, but this browser didn't keep the login. " +
+                       "Clear this site's cookies, or turn Encrypt the connection back on, then try again.");
+    return start();
+  }
   let msg = "That didn't work.";
   try { msg = (await r.json()).error || msg; } catch (e) {}
   showError("login-error", msg);
@@ -1396,17 +1430,22 @@ $("change-photo").onclick = () => $("file").click();
 $("preview").onload = () => syncValves();
 window.addEventListener("resize", () => syncValves());
 $("picker").onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); $("file").click(); } };
-$("file").onchange = () => {
-  const f = $("file").files[0];
-  if (!f) return;
-  photo = f;
-  if (photoUrl) URL.revokeObjectURL(photoUrl);
-  photoUrl = URL.createObjectURL(f);
+$("file").onchange = () => { if ($("file").files.length) setPhotos([...$("file").files]); };
+
+function setPhotos(files) {
+  photoUrls.forEach((u) => URL.revokeObjectURL(u));
+  photos = files; photoUrls = files.map((f) => URL.createObjectURL(f));
+  photo = photos[0]; photoUrl = photoUrls[0];
   $("preview").src = photoUrl; $("preview").hidden = false; $("picker-text").hidden = true;
+  const more = photos.length - 1;
+  $("more-photos").hidden = more === 0; $("more-photos").textContent = "+" + more + " more";
+  $("photos-hint").hidden = more === 0;
+  $("photos-hint").textContent = photos.length + " photos: each is morphed in turn with the same settings.";
+  $("morph").textContent = more ? "Morph " + photos.length + " photos" : "Morph!";
   $("morph").disabled = false; showError("form-error", "");
   valves = VALVE_START.map((p) => p.slice());  // a new photo starts from the usual places
   syncValves();
-};
+}
 $("subject").onchange = () => store.set("subject", $("subject").value);
 $("tint").onchange = () => store.set("tint", $("tint").value);
 
@@ -1426,12 +1465,53 @@ async function morph() {
     q.set("valve", fmt(valves[0]));
     if (valveCount() === 2) q.set("valve2", fmt(valves[1]));
   }
-  setBusy(true, "Uploading the photo...");
-  try {
-    job = await api("/api/morph?" + q, { method: "POST", body: photo,
-      headers: { "Content-Type": photo.type || "application/octet-stream" } });
-    poll();
-  } catch (e) { setBusy(false); showError("form-error", e.message); }
+  const list = photos.slice(), urls = photoUrls.slice();
+  stopBatch = false;
+  let last = null, lastUrl = "", failures = [];
+  for (let i = 0; i < list.length && !stopBatch; i++) {
+    batchPrefix = list.length > 1 ? "Photo " + (i + 1) + " of " + list.length + ": " : "";
+    setBusy(true, batchPrefix + "Uploading the photo...");
+    let s;
+    try {
+      job = await api("/api/morph?" + q, { method: "POST", body: list[i],
+        headers: { "Content-Type": list[i].type || "application/octet-stream" } });
+      s = await waitForJob();
+    } catch (e) { setBusy(false); showError("form-error", batchPrefix + e.message); return; }
+    if (s.state === "done") {
+      last = s; lastUrl = urls[i];
+      if (list.length > 1) loadRecent();  // finished ones show up below as they come
+    } else if (s.state === "failed") {
+      failures.push(batchPrefix + s.message);
+    } else break;  // cancelled: the rest are skipped too
+  }
+  batchPrefix = "";
+  setBusy(false);
+  showError("form-error", failures.join("\n"));
+  if (last) showResult(last, lastUrl);
+}
+
+let batchPrefix = "";
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+// Follows the job until it's done, failed or cancelled, showing its progress.
+async function waitForJob() {
+  for (;;) {
+    const s = await api("/api/jobs/" + job.id);
+    job = s;
+    if (s.state === "queued") {
+      $("progress-text").textContent = batchPrefix +
+        (s.position > 1 ? "Waiting: " + (s.position - 1) + " ahead of you..." : s.message);
+      $("progress-bar").removeAttribute("value");
+    } else if (s.state === "running") {
+      $("progress-text").textContent = batchPrefix + s.message;
+      if (s.download > 0) { $("progress-bar").max = 1; $("progress-bar").value = s.download; }
+      else if (s.steps) { $("progress-bar").max = s.steps * s.count; $("progress-bar").value = (s.result - 1) * s.steps + s.step; }
+    } else {
+      job = null;
+      return s;
+    }
+    await sleep(700);
+  }
 }
 
 function setBusy(busy, text) {
@@ -1442,29 +1522,9 @@ function setBusy(busy, text) {
   $("cancel").disabled = false;
 }
 
-async function poll() {
-  if (!job) return;
-  let s;
-  try { s = await api("/api/jobs/" + job.id); } catch (e) { setBusy(false); showError("form-error", e.message); return; }
-  job = s;
-  if (s.state === "queued") {
-    $("progress-text").textContent = s.position > 1 ? "Waiting: " + (s.position - 1) + " ahead of you..." : s.message;
-    $("progress-bar").removeAttribute("value");
-  } else if (s.state === "running") {
-    $("progress-text").textContent = s.message;
-    if (s.download > 0) { $("progress-bar").max = 1; $("progress-bar").value = s.download; }
-    else if (s.steps) { $("progress-bar").max = s.steps * s.count; $("progress-bar").value = (s.result - 1) * s.steps + s.step; }
-  } else {
-    setBusy(false);
-    if (s.state === "done") showResult(s);
-    else if (s.state === "failed") showError("form-error", s.message);
-    job = null; return;
-  }
-  setTimeout(poll, 700);
-}
-
 $("cancel").onclick = async () => {
   if (!job) return;
+  stopBatch = true;
   $("cancel").disabled = true; $("progress-text").textContent = "Cancelling...";
   try { await api("/api/jobs/" + job.id + "/cancel", { method: "POST" }); } catch (e) {}
 };

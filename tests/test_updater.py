@@ -180,3 +180,54 @@ def test_pacman_installs_are_offered_the_arch_package_when_there_is_one():
     text = updater.instructions("pacman", release, folder="/home/u/My Downloads")
     assert "yay -Syu" in text
     assert "sudo pacman -U '/home/u/My Downloads/vinyl-morph-0.4.3-1-any.pkg.tar.zst'" in text
+
+
+def test_github_digests_are_read_and_saved():
+    data = {"tag_name": "v1.2.0", "assets": [
+        {"name": "a.deb", "browser_download_url": "https://x/a.deb", "digest": "sha256:" + "ab" * 32},
+        {"name": "b.rpm", "browser_download_url": "https://x/b.rpm", "digest": "md5:zzz"},
+        {"name": "c.rpm", "browser_download_url": "https://x/c.rpm"}]}
+    release = updater.release_from_json(data)
+    assert release.digests == {"a.deb": "ab" * 32}
+    again = updater.release_from_json(updater.release_to_json(release))
+    assert again.digests == release.digests and again.assets == release.assets
+
+
+def test_install_commands_need_pkexec_and_a_known_installer():
+    def which(name):
+        return "/usr/bin/" + name
+
+    assert updater.install_command(updater.KIND_PACMAN, "/c/p.pkg.tar.zst", which) == [
+        "pkexec", "pacman", "-U", "--noconfirm", "/c/p.pkg.tar.zst"]
+    assert updater.install_command(updater.KIND_DEB, "/c/p.deb", which) == [
+        "pkexec", "apt-get", "install", "-y", "/c/p.deb"]
+    assert updater.install_command(updater.KIND_RPM, "/c/p.rpm", which,
+                                   exists=lambda p: p == "/usr/bin/dnf")[:3] == ["pkexec", "dnf", "install"]
+    assert updater.install_command(updater.KIND_RPM, "/c/p.rpm", which, exists=lambda p: False) is None
+    assert updater.install_command(updater.KIND_PACMAN, "/c/p", lambda name: None) is None
+    for kind in (updater.KIND_APPIMAGE, updater.KIND_FLATPAK, updater.KIND_GIT):
+        assert updater.install_command(kind, "/c/p", which) is None
+
+
+def test_the_checksum_must_match(tmp_path):
+    import hashlib
+    f = tmp_path / "p"
+    f.write_bytes(b"package")
+    updater.verify_digest(str(f), hashlib.sha256(b"package").hexdigest())
+    with pytest.raises(updater.UpdateError, match="match"):
+        updater.verify_digest(str(f), "0" * 64)
+    with pytest.raises(updater.UpdateError, match="no checksum"):
+        updater.verify_digest(str(f), None)
+
+
+def test_install_failures_are_explained():
+    class Done:
+        def __init__(self, code, out=""):
+            self.returncode, self.stdout = code, out
+
+    updater.install_package(["pkexec", "pacman"], run=lambda *a, **k: Done(0))
+    with pytest.raises(updater.UpdateError, match="cancelled"):
+        updater.install_package(["pkexec", "pacman"], run=lambda *a, **k: Done(126))
+    with pytest.raises(updater.UpdateError, match="conflicting files"):
+        updater.install_package(["pkexec", "pacman"],
+                                run=lambda *a, **k: Done(1, "checking...\nerror: conflicting files\n"))

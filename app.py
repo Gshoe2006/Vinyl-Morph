@@ -3,6 +3,8 @@ import io
 import json
 import os
 import random
+import shutil
+import subprocess
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -3116,9 +3118,18 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         kind = updater.install_kind()
         asset = updater.asset_for(release, kind)
         notes = updater.plain_notes(release.notes)
-        body = f"{updater.instructions(kind, release)}\n\n{notes}".strip()
+        installable = updater.can_install(kind, release)
+        if installable:
+            asset = updater.package_asset(release, kind)
+            how = (f"Vinyl-Morph can download {asset[0]}, check it, and install it. "
+                   "Your system asks for your password.")
+        else:
+            how = updater.instructions(kind, release)
+        body = f"{how}\n\n{notes}".strip()
         responses = [("later", "Later", None), ("notes", "Release Notes", None)]
-        if kind == updater.KIND_APPIMAGE and asset:
+        if installable:
+            responses.append(("install", "Install", "suggested"))
+        elif kind == updater.KIND_APPIMAGE and asset:
             responses.append(("install", "Download and Install", "suggested"))
         elif kind in (updater.KIND_DEB, updater.KIND_RPM, updater.KIND_FLATPAK) and asset:
             responses.append(("download", "Download", "suggested"))
@@ -3126,12 +3137,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         def chosen(response: str):
             if response == "notes" and release.page_url:
                 self._open_uri(release.page_url)
-            elif response in ("install", "download"):
-                self._start_update_download(kind, release, asset)
+            elif response in ("install", "download") and asset:
+                self._start_update_download(kind, release, asset, install=installable)
 
         present_choice(self, f"Update to Vinyl-Morph {release.version}", body, responses, chosen)
 
-    def _start_update_download(self, kind: str, release: updater.Release, asset):
+    def _start_update_download(self, kind: str, release: updater.Release, asset, install: bool = False):
         name, url = asset
         if kind == updater.KIND_FLATPAK:
             # The sandbox can't write to Downloads: let the browser fetch the bundle.
@@ -3151,6 +3162,10 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._downloading_update = True
         if kind == updater.KIND_APPIMAGE:
             dest = appimage + ".new"  # beside it, so the swap is one rename
+        elif install:  # installed from here, then removed: no need to keep it in Downloads
+            folder = os.path.join(GLib.get_user_cache_dir(), "vinyl-morph", "updates")
+            os.makedirs(folder, exist_ok=True)
+            dest = os.path.join(folder, name)
         else:
             dest = os.path.join(updater.download_folder(), name)
         self.status_label.set_label(f"Downloading Vinyl-Morph {release.version}...")
@@ -3168,22 +3183,37 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 updater.download(url, dest, progress)
                 if kind == updater.KIND_APPIMAGE:
                     updater.replace_appimage(dest, appimage)
+                elif install:
+                    try:
+                        updater.verify_digest(dest, release.digests.get(name))
+                        GLib.idle_add(self.status_label.set_label,
+                                      f"Installing Vinyl-Morph {release.version}...")
+                        updater.install_package(updater.install_command(kind, dest))
+                    finally:
+                        os.remove(dest)
                 error = None
             except updater.UpdateError as exc:
                 error = str(exc)
             except Exception as exc:  # anything unexpected must still reach the window
                 error = f"an unexpected error ({type(exc).__name__})"
-            GLib.idle_add(self._on_update_downloaded, kind, release, dest, error)
+            GLib.idle_add(self._on_update_downloaded, kind, release, dest, error, install)
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_update_downloaded(self, kind: str, release: updater.Release, dest: str,
-                              error: Optional[str]) -> bool:
+                              error: Optional[str], install: bool = False) -> bool:
         self._downloading_update = False
         if error:
             self.status_label.set_label(f"Couldn't update: {error}.")
             return False
-        if kind == updater.KIND_APPIMAGE:
+        if install:
+            self.available_release = None
+            self.update_banner.set_revealed(False)
+            self._save_settings()
+            self.status_label.set_label(
+                f"Updated to Vinyl-Morph {release.version}. Restart Vinyl-Morph to use it.")
+            self._offer_restart(release)
+        elif kind == updater.KIND_APPIMAGE:
             # Installed: no banner, now or after the restart.
             self.available_release = None
             self.update_banner.set_revealed(False)
@@ -3198,6 +3228,28 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
                 "in your software installer."
             )
         return False
+
+    def _offer_restart(self, release: updater.Release):
+        """After installing: restart into the new version now, unless a morph runs."""
+        launcher = shutil.which("vinyl-morph")
+        if self._working or not launcher:
+            return
+
+        def chosen(response: str):
+            if response != "restart" or self._working:
+                return
+            try:
+                subprocess.Popen([launcher], start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError as exc:
+                self.status_label.set_label(
+                    f"Couldn't restart ({exc.strerror or exc}). Start Vinyl-Morph again yourself.")
+                return
+            self.get_application().quit()
+
+        present_choice(self, f"Vinyl-Morph {release.version} is installed",
+                       "Restart now to use it? The current result isn't kept.",
+                       [("later", "Later", None), ("restart", "Restart Now", "suggested")], chosen)
 
     # ------------------------------------------------------- phone access
 

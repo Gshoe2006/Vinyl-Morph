@@ -49,8 +49,14 @@
 
     <!-- Updates -->
     <string name="update_title">Vinyl-Morph %1$s is out</string>
-    <string name="update_message">Download the new app and open it to update. Update Vinyl-Morph on your computer too, so the two match.</string>
-    <string name="update_download">Download</string>
+    <string name="update_message">The app downloads it, checks it, and asks Android to install it. Update Vinyl-Morph on your computer too, so the two match.</string>
+    <string name="update_install">Install</string>
+    <string name="share_label">Morph with Vinyl-Morph</string>
+    <string name="share_reading">Reading the shared photos…</string>
+    <string name="share_none">Couldn\'t read the shared photos. Choose them on the next page instead.</string>
+    <string name="update_allow">Allow Vinyl-Morph to install apps, then come back to update.</string>
+    <string name="update_downloading">Downloading Vinyl-Morph %1$s…</string>
+    <string name="update_failed">Couldn\'t update: %1$s</string>
     <string name="update_skip">Skip this version</string>
     <string name="update_later">Not now</string>
 </resources>

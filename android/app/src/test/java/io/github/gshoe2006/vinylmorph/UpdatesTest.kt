@@ -27,6 +27,16 @@ class UpdatesTest {
     }
 
     @Test
+    fun readsTheChecksumGitHubGives() {
+        val hash = "ab".repeat(32)
+        val json = """{"tag_name":"v0.7.3","assets":[
+            {"name":"Vinyl-Morph-0.7.3.apk","browser_download_url":"https://x/apk","digest":"sha256:$hash"}]}"""
+        assertEquals(Release("0.7.3", "https://x/apk", hash), Updates.parse(json))
+        val bad = json.replace("sha256:$hash", "md5:1234")
+        assertNull(Updates.parse(bad)!!.sha256)
+    }
+
+    @Test
     fun aReleaseWithoutAnApkIsIgnored() {
         assertNull(Updates.parse("""{"tag_name":"v0.6.6","assets":[{"name":"a.deb","browser_download_url":"u"}]}"""))
         assertNull(Updates.parse("""{"assets":[]}"""))

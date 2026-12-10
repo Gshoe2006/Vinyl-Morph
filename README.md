@@ -144,7 +144,8 @@ Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) do
 - Gloss, seams, Shape Guide, the valve design, Detail pass and your pooltoy LoRA come from the window's settings at the time of each morph, so phone results match the computer's. With **Other** as the subject type, so do Puffiness and Vinyl Strength. With `--serve`, give these as options (`--gloss 0.9 --lora toy.safetensors`, or `--from-png` to reuse a result's settings).
 - Under **Valve**, **Place by hand** lets you tap the photo where the valve goes (with a second valve on, a tap moves the nearer one). **Automatic** places it for you.
 - Morphs from the phone and from the window take turns: while one runs, the other waits.
-- **Make 3D model** under a result builds its 3D model (see *3D Model* above) and shows it turning. Save the video or the `.glb` model; on an iPhone or iPad, tap the picture below it to see the toy in your room (AR). The latest 4 results can be made 3D.
+- **Make 3D model** under a result builds its 3D model (see *3D Model* above) and shows it turning. Save the video or the `.glb` model; on an iPhone or iPad, tap the picture below it to see the toy in your room (AR). Android browsers offer the same through Google's AR viewer when the page is plain HTTP (with encryption on, use the Android app). The latest 4 results can be made 3D.
+- In an Android browser, the page mentions the Android app at the top. Tap × to hide it.
 - The phone page keeps your last choices, and lists the last 12 results until Vinyl-Morph is closed. Results are kept in memory only; nothing is saved on the computer.
 - A new PIN is made each time phone access is turned on. After 5 wrong PINs a device is locked out for 5 minutes.
 - The page is plain HTTP unless you turn on **Encrypt the connection (HTTPS)** (`--https` on the command line). Encrypted, the phone also offers a **Share** button. The certificate is this computer's own, so the phone's browser warns about it the first time: choose to continue (Chrome: *Advanced → Proceed*; Safari: *Show Details → visit this website*). It's kept in `~/.config/vinyl-morph`, so the warning doesn't come back unless the computer's address changes. HTTPS needs the `openssl` command, which most Linux systems have. Either way, use it on a network you trust (your home Wi-Fi).
@@ -162,6 +163,8 @@ The browser page above works on any phone. On Android there's also a small app (
 - With **Encrypt the connection** on, the app asks once whether to trust the computer's certificate and then accepts only that one (it warns if it changes).
 
 To install it, scan the **Android App** QR code in the Phone Access window with the phone, or download the APK from the [releases page](https://github.com/Gshoe2006/Vinyl-Morph/releases); Android asks once to allow installing from your browser. The app needs Android 10 or later. To build it, install Android Studio (or the Android SDK 37 and JDK 17) and run `./gradlew assembleRelease` in `android/`. Releases attach a signed APK when the signing key is set up in the repository's secrets.
+
+Releases are made by CI: when a push to `main` brings a version in `core.py` that has no tag yet, the Packages workflow builds everything, creates the `v<version>` tag and release with that version's notes from `CHANGELOG.md`, and attaches the packages. Pushing a `v*` tag by hand does the same.
 
 ## Updates
 Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it:

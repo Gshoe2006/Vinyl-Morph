@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 from PIL import Image, ImageOps
 
 from core import (
+    __version__,
     APP_ID,
     OUTPUT_SIZE_GENERATION,
     QUALITY_STEPS,
@@ -1073,6 +1074,11 @@ MANIFEST = {
     "icons": [{"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}],
 }
 
+def android_apk_url(version: str = __version__) -> str:
+    """The Android app matching this version, on its GitHub release."""
+    return f"https://github.com/Gshoe2006/Vinyl-Morph/releases/download/v{version}/Vinyl-Morph-{version}.apk"
+
+
 PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -1141,12 +1147,22 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .ar { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--accent);
       text-decoration: none; font-weight: 600; }
 .ar img { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
+.app-banner { display: flex; align-items: flex-start; gap: 10px; font-size: 15px; padding: 12px 14px; }
+.app-banner a { color: var(--accent); font-weight: 600; }
+.app-banner button { flex: 0 0 auto; background: transparent; color: var(--muted); padding: 0 4px;
+                     font-size: 22px; line-height: 1; border: 0; }
 [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
   <h1>Vinyl-Morph</h1>
+
+  <div id="get-app" class="card app-banner" hidden>
+    <span style="flex:1">On Android, the <a href="__APK_URL__">Vinyl-Morph app</a> finds this computer by
+      itself and saves results to your gallery.</span>
+    <button id="get-app-close" type="button" aria-label="Hide this">&times;</button>
+  </div>
 
   <section id="login" class="card" hidden>
     <form id="login-form">
@@ -1269,6 +1285,11 @@ async function api(path, init) {
 }
 
 function showLogin() { $("login").hidden = false; $("app").hidden = true; $("pin").focus(); }
+
+// An Android browser (not the app itself): mention the app, until it's hidden.
+const ANDROID = /Android/i.test(navigator.userAgent);
+$("get-app").hidden = !ANDROID || !!window.VinylMorphApp || store.get("hide_app", "") === "1";
+$("get-app-close").onclick = () => { $("get-app").hidden = true; store.set("hide_app", "1"); };
 
 async function start() {
   const s = await (await fetch("/api/session")).json();
@@ -1497,10 +1518,22 @@ function showModel(s) {
     $("save-video").setAttribute("download", "vinyl-morph-" + s.seed + "-turntable" + video);
     $("save-glb").href = base + ".glb?download=1";
     $("save-glb").setAttribute("download", "vinyl-morph-" + s.seed + ".glb");
-    $("ar-row").hidden = APP ? !m.ar : !(canAR && m.files.includes(".usdz"));
-    $("ar").href = APP ? "#" : base + ".usdz"; $("ar-img").src = "/api/jobs/" + s.id + "/thumb";
+    const quickLook = canAR && m.files.includes(".usdz");  // iPhone and iPad
+    // Android browsers open Google's AR viewer, which fetches the model itself:
+    // plain HTTP only, as it won't accept this computer's own certificate.
+    const sceneViewer = !APP && !quickLook && ANDROID && location.protocol === "http:" && !!m.ar;
+    $("ar-row").hidden = APP ? !m.ar : !(quickLook || sceneViewer);
+    $("ar").href = APP ? "#" : sceneViewer ? sceneViewerLink(absolute(m.ar)) : base + ".usdz";
+    $("ar-img").src = "/api/jobs/" + s.id + "/thumb";
     $("ar").onclick = APP ? (ev) => { ev.preventDefault(); APP.viewInRoom(absolute(m.ar)); } : null;
   }
+}
+
+function sceneViewerLink(model) {
+  return "intent://arvr.google.com/scene-viewer/1.0?file=" + encodeURIComponent(model) +
+    "&mode=ar_preferred&title=Vinyl-Morph#Intent;scheme=https;" +
+    "package=com.google.android.googlequicksearchbox;action=android.intent.action.VIEW;" +
+    "S.browser_fallback_url=" + encodeURIComponent(location.href) + ";end;";
 }
 
 async function pollModel() {
@@ -1550,7 +1583,7 @@ start().catch((e) => showError("login-error", e.message));
 </script>
 </body>
 </html>
-"""
+""".replace("__APK_URL__", android_apk_url())
 
 
 def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",

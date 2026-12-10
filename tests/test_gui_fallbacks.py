@@ -271,7 +271,7 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         assert not address_row.get_visible()
         # The Android app's download code shows even with access off.
         assert win._phone_apk_qr.get_visible() and win._phone_apk_qr.get_parent() is not None
-        assert vm.android_apk_url("0.7.1") == (
+        assert webui.android_apk_url("0.7.1") == (
             "https://github.com/Gshoe2006/Vinyl-Morph/releases/download/v0.7.1/Vinyl-Morph-0.7.1.apk")
         switch.set_active(True)
         assert win.phone_server is not None

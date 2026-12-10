@@ -138,11 +138,6 @@ def draw_qr(cr, width: int, height: int, text: str):
     cr.fill()
 
 
-def android_apk_url(version: str = __version__) -> str:
-    """The Android app matching this version, on its GitHub release."""
-    return f"https://github.com/Gshoe2006/Vinyl-Morph/releases/download/v{version}/Vinyl-Morph-{version}.apk"
-
-
 def rgba_surface(rgba: np.ndarray) -> cairo.ImageSurface:
     """An RGBA array (height x width x 4, uint8) as a cairo surface to draw:
     cairo's ARGB32 is premultiplied B, G, R, A bytes on little-endian machines."""
@@ -3366,7 +3361,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self._phone_qr_group = qr_group
 
         # The Android app: one scan downloads it. Shown whether or not access is on.
-        apk_url = android_apk_url()
+        apk_url = webui.android_apk_url()
         apk_group = Adw.PreferencesGroup(
             title="Android App",
             description="Scan this with an Android phone to download the app. It finds this "

@@ -36,6 +36,8 @@ class MainActivity : ComponentActivity() {
     private var found: List<Computer> = emptyList()
     private var searching = false
     private var connecting = false
+    /** A connection error on screen, kept there by the search it starts. */
+    private var error: String? = null
     /** Photos shared into the app, copied to its cache, for the page. */
     private var shared: List<String> = emptyList()
 
@@ -56,7 +58,7 @@ class MainActivity : ComponentActivity() {
             insets
         }
 
-        searchAgain.setOnClickListener { search() }
+        searchAgain.setOnClickListener { error = null; search() }
         findViewById<Button>(R.id.scan).setOnClickListener { scan() }
         findViewById<Button>(R.id.enter).setOnClickListener { askAddress() }
 
@@ -101,7 +103,7 @@ class MainActivity : ComponentActivity() {
         searching = true
         spinner.visibility = View.VISIBLE
         searchAgain.isEnabled = false
-        if (!connecting) status.setText(R.string.searching)
+        if (!connecting && error == null) status.setText(R.string.searching)
         thread(name = "discovery") {
             val result = try {
                 Discovery.search(this)
@@ -114,7 +116,7 @@ class MainActivity : ComponentActivity() {
                 spinner.visibility = View.INVISIBLE
                 searchAgain.isEnabled = true
                 showComputers()
-                if (!connecting) {
+                if (!connecting && error == null) {
                     status.visibility = if (result.isEmpty()) View.VISIBLE else View.GONE
                     if (result.isEmpty()) status.setText(R.string.none_found)
                 }
@@ -218,6 +220,7 @@ class MainActivity : ComponentActivity() {
     private fun connect(computer: Computer) {
         if (connecting) return
         connecting = true
+        error = null
         status.visibility = View.VISIBLE
         status.text = getString(R.string.connecting, computer.name)
         val stored = computers.trusted(computer.url)
@@ -277,6 +280,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun failed(text: String) {
+        error = text
         status.visibility = View.VISIBLE
         status.text = text
         if (found.isEmpty() && !searching) search()

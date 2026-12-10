@@ -872,6 +872,15 @@ class PhoneServer:
             sock, self.discovery = self.discovery, None
             sock.close()
 
+    def new_pin(self) -> str:
+        """Makes a new PIN and logs every phone out, so they need the new one."""
+        old = self.pin
+        while self.pin == old:
+            self.pin = f"{secrets.randbelow(10**6):06d}"
+        self.sessions.clear()
+        self.failures.clear()
+        return self.pin
+
     def check_pin(self, address: str, pin: str) -> Optional[str]:
         """A new session id for a right PIN; None for a wrong one. Raises
         PermissionError while the address is locked out."""
@@ -1033,6 +1042,11 @@ class PhoneServer:
                     return self._json(200, {"ok": True}, {
                         "Set-Cookie": f"{server.cookie_name}={session}; Path=/; HttpOnly; SameSite=Strict"
                                       + ("; Secure" if server.https else "")})
+                if path == "/api/logout":
+                    server.sessions.discard(self._session())
+                    return self._json(200, {"ok": True}, {
+                        "Set-Cookie": f"{server.cookie_name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+                                      + ("; Secure" if server.https else "")})
                 if not self._session():
                     return self._json(401, {"error": "enter the PIN shown on the computer"})
                 if path == "/api/morph":
@@ -1156,6 +1170,16 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
                      font-size: 22px; line-height: 1; border: 0; }
 .more { position: absolute; right: 8px; bottom: 8px; background: rgba(0,0,0,.65); color: #fff;
         border-radius: 999px; padding: 4px 10px; font-size: 14px; font-weight: 600; }
+.strip-row { display: flex; gap: 8px; overflow-x: auto; padding: 10px 0 2px; }
+.strip-row button { flex: 0 0 64px; height: 64px; padding: 0; border: 2px solid var(--line);
+                    border-radius: 10px; overflow: hidden; background: var(--bg); position: relative; }
+.strip-row button[aria-pressed=true] { border-color: var(--accent); }
+.strip-row img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.strip-row .mark { position: absolute; right: 3px; bottom: 3px; width: 18px; height: 18px; border-radius: 50%;
+                   font: 700 12px/18px system-ui, sans-serif; color: #fff; text-align: center; }
+.strip-row .mark.ok { background: #2e8b57; }
+.strip-row .mark.bad { background: var(--danger); }
+.overall { margin: 10px 0 0; }
 [hidden] { display: none !important; }
 </style>
 </head>
@@ -1191,6 +1215,7 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
         <span id="more-photos" class="more" hidden></span>
       </div>
       <input id="file" type="file" accept="image/*" multiple hidden>
+      <div id="photo-strip" class="strip-row" role="group" aria-label="Your photos" hidden></div>
       <p id="photos-hint" class="hint" hidden></p>
 
       <div id="valve-section" hidden>
@@ -1226,12 +1251,17 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
 
       <p id="look-hint" class="hint">Gloss, seams and the other look settings come from Vinyl-Morph on the computer.</p>
       <p id="form-error" class="error" hidden></p>
+      <p id="retry-row" hidden><button id="retry" type="button" class="secondary" style="width:100%"></button></p>
       <p><button id="morph" class="primary" disabled>Morph!</button></p>
     </section>
 
     <section id="progress-card" class="card" hidden>
       <p id="progress-text" style="margin-top:0">Uploading...</p>
       <progress id="progress-bar" max="1" value="0"></progress>
+      <div id="overall" class="overall" hidden>
+        <p id="overall-text" class="hint" style="margin:0 0 4px"></p>
+        <progress id="overall-bar" max="1" value="0"></progress>
+      </div>
       <p><button id="cancel" class="secondary" style="width:100%">Cancel</button></p>
     </section>
 
@@ -1268,6 +1298,7 @@ progress { width: 100%; height: 10px; accent-color: var(--accent); }
       <label style="margin-top:0">Earlier results</label>
       <div id="recent" class="strip"></div>
     </section>
+    <p><button id="logout" type="button" class="secondary" style="width:100%">Log out</button></p>
   </div>
 </main>
 <script>
@@ -1280,6 +1311,10 @@ const store = {
 // photo: the first (or only) photo chosen; photos/photoUrls: all of them, morphed in order
 let photo = null, photoUrl = null, photos = [], photoUrls = [], job = null, opts = null,
     subjectType = store.get("subject_type", "custom"), stopBatch = false;
+// With several photos, each keeps its own subject type, description and
+// valve positions; `current` is the one shown and edited. `outcome` is
+// "done" or "failed" once a batch has morphed it.
+let items = [], current = 0;
 // Valves placed by hand: positions on the photo, 0..1 (the desktop's defaults to start)
 const VALVE_START = [[0.72, 0.75], [0.32, 0.36]];
 let valveMode = store.get("valve_mode", "auto"), valves = VALVE_START.map((p) => p.slice());
@@ -1316,7 +1351,7 @@ async function start() {
   for (const [key, label] of opts.subject_types) {
     const b = document.createElement("button");
     b.type = "button"; b.textContent = label; b.dataset.key = key;
-    b.onclick = () => { subjectType = key; store.set("subject_type", key); markSegments(); };
+    b.onclick = () => { subjectType = key; if (photos.length <= 1) store.set("subject_type", key); markSegments(); };
     seg.appendChild(b);
   }
   if (opts.lora) $("look-hint").textContent = "Gloss, seams and the other look settings come from " +
@@ -1344,7 +1379,7 @@ function takeShared() {
 window.vinylMorphShared = takeShared;  // the app calls it when more photos are shared
 
 function valveCount() { return opts ? opts.valves : 0; }
-function placing() { return valveMode === "hand" && valveCount() > 0 && photos.length === 1; }
+function placing() { return valveMode === "hand" && valveCount() > 0 && !!photo; }
 
 // Where the photo is drawn inside the picker (object-fit: contain leaves bars).
 function photoBox() {
@@ -1366,7 +1401,7 @@ function syncValves() {
   const hint = $("valve-hint");
   hint.hidden = valveMode !== "hand" || n === 0;
   hint.textContent = !photo ? "Choose a photo, then tap it where the valve should go."
-    : photos.length > 1 ? "With several photos, the valve is placed on each one automatically."
+    : photos.length > 1 ? "Tap the photo where the valve should go. Each photo keeps its own; choose one below to place its valve."
     : n === 2 ? "Tap the photo to move the nearer valve. The computer's settings use two."
     : "Tap the photo where the valve should go.";
   const box = hand ? photoBox() : null;
@@ -1427,6 +1462,11 @@ $("login-form").onsubmit = async (ev) => {
 
 $("picker").onclick = (ev) => { if (placing()) placeValve(ev); else $("file").click(); };
 $("change-photo").onclick = () => $("file").click();
+// Forgets this phone's login, so a new PIN can be entered.
+$("logout").onclick = async () => {
+  try { await fetch("/api/logout", { method: "POST", credentials: "same-origin" }); } catch (e) {}
+  $("pin").value = ""; showLogin();
+};
 $("preview").onload = () => syncValves();
 window.addEventListener("resize", () => syncValves());
 $("picker").onkeydown = (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); $("file").click(); } };
@@ -1435,16 +1475,55 @@ $("file").onchange = () => { if ($("file").files.length) setPhotos([...$("file")
 function setPhotos(files) {
   photoUrls.forEach((u) => URL.revokeObjectURL(u));
   photos = files; photoUrls = files.map((f) => URL.createObjectURL(f));
-  photo = photos[0]; photoUrl = photoUrls[0];
-  $("preview").src = photoUrl; $("preview").hidden = false; $("picker-text").hidden = true;
+  const subject = $("subject").value;
+  items = photos.map((f, i) => ({ file: f, url: photoUrls[i], type: subjectType, subject: subject,
+                                  valves: VALVE_START.map((p) => p.slice()), outcome: "" }));
+  current = 0;
   const more = photos.length - 1;
-  $("more-photos").hidden = more === 0; $("more-photos").textContent = "+" + more + " more";
   $("photos-hint").hidden = more === 0;
-  $("photos-hint").textContent = photos.length + " photos: each is morphed in turn with the same settings.";
+  $("photos-hint").textContent = photos.length + " photos, morphed in turn. Each keeps its own subject " +
+    "and valve: tap a photo below to change its own. The other settings are shared.";
+  $("more-photos").hidden = true;
   $("morph").textContent = more ? "Morph " + photos.length + " photos" : "Morph!";
-  $("morph").disabled = false; showError("form-error", "");
-  valves = VALVE_START.map((p) => p.slice());  // a new photo starts from the usual places
-  syncValves();
+  $("morph").disabled = false; showError("form-error", ""); $("retry-row").hidden = true;
+  showPhoto(0);
+}
+
+// Keeps the shown photo's own choices, then shows photo i with its own.
+function saveCurrent() {
+  const it = items[current];
+  if (!it) return;
+  it.type = subjectType; it.subject = $("subject").value; it.valves = valves.map((p) => p.slice());
+}
+function showPhoto(i) {
+  if (items.length) saveCurrent();
+  current = i;
+  const it = items[i];
+  photo = it.file; photoUrl = it.url;
+  subjectType = it.type; $("subject").value = it.subject; valves = it.valves.map((p) => p.slice());
+  $("preview").src = photoUrl; $("preview").hidden = false; $("picker-text").hidden = true;
+  markSegments(); drawStrip(); syncValves();
+}
+function drawStrip() {
+  const strip = $("photo-strip");
+  strip.hidden = items.length < 2;
+  strip.textContent = "";
+  if (items.length < 2) return;
+  items.forEach((it, i) => {
+    const b = document.createElement("button");
+    b.type = "button"; b.setAttribute("aria-pressed", String(i === current));
+    b.setAttribute("aria-label", "Photo " + (i + 1) + (it.outcome === "failed" ? ", failed" : it.outcome === "done" ? ", done" : ""));
+    const img = document.createElement("img"); img.src = it.url; img.alt = "";
+    b.appendChild(img);
+    if (it.outcome) {
+      const m = document.createElement("span");
+      m.className = "mark " + (it.outcome === "done" ? "ok" : "bad");
+      m.textContent = it.outcome === "done" ? "\u2713" : "!";
+      b.appendChild(m);
+    }
+    b.onclick = () => showPhoto(i);
+    strip.appendChild(b);
+  });
 }
 $("subject").onchange = () => store.set("subject", $("subject").value);
 $("tint").onchange = () => store.set("tint", $("tint").value);
@@ -1452,42 +1531,77 @@ $("tint").onchange = () => store.set("tint", $("tint").value);
 $("morph").onclick = () => morph();
 $("again").onclick = () => morph();
 
-async function morph() {
+$("retry").onclick = () => morph(items.filter((it) => it.outcome === "failed"));
+
+// Morphs the given photos in turn (all of them by default), each with its own
+// subject and valve and the shared settings.
+async function morph(list) {
   if (!photo) return;
-  showError("form-error", "");
-  const q = new URLSearchParams({
-    subject_type: subjectType, subject: $("subject").value.trim(), finish: $("finish").value,
-    quality: $("quality").value, variations: $("variations").value, background: $("background").value,
-  });
-  if (!$("tint").hidden) q.set("tint", $("tint").value);
-  if (placing()) {
-    const fmt = (p) => p[0].toFixed(4) + "," + p[1].toFixed(4);
-    q.set("valve", fmt(valves[0]));
-    if (valveCount() === 2) q.set("valve2", fmt(valves[1]));
-  }
-  const list = photos.slice(), urls = photoUrls.slice();
+  saveCurrent();
+  if (!list || !list.length) list = items.slice();
+  showError("form-error", ""); $("retry-row").hidden = true;
+  const shared = { finish: $("finish").value, quality: $("quality").value,
+                   variations: $("variations").value, background: $("background").value };
+  if (!$("tint").hidden) shared.tint = $("tint").value;
+  const fmt = (p) => p[0].toFixed(4) + "," + p[1].toFixed(4);
   stopBatch = false;
+  batch = list.length > 1 ? { total: list.length, done: 0, started: Date.now(), current: 0 } : null;
   let last = null, lastUrl = "", failures = [];
   for (let i = 0; i < list.length && !stopBatch; i++) {
-    batchPrefix = list.length > 1 ? "Photo " + (i + 1) + " of " + list.length + ": " : "";
+    const it = list[i];
+    const q = new URLSearchParams(Object.assign({ subject_type: it.type, subject: it.subject.trim() }, shared));
+    if (valveMode === "hand" && valveCount() > 0) {
+      q.set("valve", fmt(it.valves[0]));
+      if (valveCount() === 2) q.set("valve2", fmt(it.valves[1]));
+    }
+    batchPrefix = batch ? "Photo " + (items.indexOf(it) + 1) + " of " + items.length + ": " : "";
+    if (batch) { batch.current = Date.now(); syncOverall(0); }
     setBusy(true, batchPrefix + "Uploading the photo...");
     let s;
     try {
-      job = await api("/api/morph?" + q, { method: "POST", body: list[i],
-        headers: { "Content-Type": list[i].type || "application/octet-stream" } });
+      job = await api("/api/morph?" + q, { method: "POST", body: it.file,
+        headers: { "Content-Type": it.file.type || "application/octet-stream" } });
       s = await waitForJob();
-    } catch (e) { setBusy(false); showError("form-error", batchPrefix + e.message); return; }
+    } catch (e) {
+      it.outcome = "failed"; failures.push(batchPrefix + e.message);
+      if (!batch) break;  // a single photo: show the error
+      batch.done++;
+      continue;
+    }
+    if (batch) batch.done++;
     if (s.state === "done") {
-      last = s; lastUrl = urls[i];
-      if (list.length > 1) loadRecent();  // finished ones show up below as they come
+      it.outcome = "done"; last = s; lastUrl = it.url;
+      if (batch) loadRecent();  // finished ones show up below as they come
     } else if (s.state === "failed") {
-      failures.push(batchPrefix + s.message);
+      it.outcome = "failed"; failures.push(batchPrefix + s.message);
     } else break;  // cancelled: the rest are skipped too
+    drawStrip();
   }
-  batchPrefix = "";
-  setBusy(false);
+  batchPrefix = ""; batch = null;
+  setBusy(false); drawStrip();
   showError("form-error", failures.join("\n"));
+  const failed = items.filter((it) => it.outcome === "failed").length;
+  $("retry-row").hidden = items.length < 2 || failed === 0;
+  $("retry").textContent = failed === 1 ? "Retry the failed photo" : "Retry the " + failed + " failed photos";
   if (last) showResult(last, lastUrl);
+}
+
+// Overall progress through a batch: photos done plus the current one's share,
+// and the time left, from how long the finished ones took.
+let batch = null;
+function syncOverall(fraction) {
+  $("overall").hidden = !batch;
+  if (!batch) return;
+  const doneish = batch.done + Math.min(Math.max(fraction, 0), 1);
+  $("overall-bar").max = batch.total; $("overall-bar").value = doneish;
+  let text = batch.done + " of " + batch.total + " done";
+  if (batch.done > 0) {
+    const per = (batch.current - batch.started) / batch.done;  // the finished ones' average
+    const left = Math.max(0, per * (batch.total - batch.done) - (Date.now() - batch.current));
+    const min = Math.round(left / 60000);
+    text += left < 45000 ? ", almost finished" : min <= 1 ? ", about a minute left" : ", about " + min + " minutes left";
+  }
+  $("overall-text").textContent = text;
 }
 
 let batchPrefix = "";
@@ -1506,6 +1620,7 @@ async function waitForJob() {
       $("progress-text").textContent = batchPrefix + s.message;
       if (s.download > 0) { $("progress-bar").max = 1; $("progress-bar").value = s.download; }
       else if (s.steps) { $("progress-bar").max = s.steps * s.count; $("progress-bar").value = (s.result - 1) * s.steps + s.step; }
+      if (batch && s.steps) syncOverall(((s.result - 1) * s.steps + s.step) / (s.steps * s.count));
     } else {
       job = null;
       return s;
@@ -1517,6 +1632,7 @@ async function waitForJob() {
 function setBusy(busy, text) {
   $("morph").disabled = busy || !photo; $("again").disabled = busy;
   $("progress-card").hidden = !busy;
+  if (!busy) $("overall").hidden = true;
   if (text) $("progress-text").textContent = text;
   $("progress-bar").removeAttribute("value");
   $("cancel").disabled = false;

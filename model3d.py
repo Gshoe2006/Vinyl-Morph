@@ -41,6 +41,8 @@ SEAM_SMOOTHING = 12         # rounds of averaging the shading along the seam wit
 EDGE_HALF = 3.0             # the band's half height, in cells: the front sits this far forward
 EDGE_START = 45.0           # degrees round the band's curve where it leaves the front
 EDGE_RINGS = 8              # rows of vertices across the band (even: the colours change at the middle)
+EDGE_RELAX = 6              # cells in from the outline whose heights are evened out
+EDGE_RELAX_ROUNDS = 6       # rounds of averaging them with their neighbours
 EDGE_SOFTEN = 4             # cells in from the outline whose shading is smoothed into the band's
 EDGE_SOFTEN_ROUNDS = 12     # rounds of averaging that shading with its neighbours
 EDGE_COLOUR_INSET = 4.0     # cells in from the outline the side's colours are taken from
@@ -440,8 +442,15 @@ def relief_mesh(relief: ToyRelief) -> ReliefMesh:
         gy[rim] += step * g[:, 1] / np.maximum(g_len, 1e-3)
     x = (gx - (w - 1) / 2.0) / h
     y = ((h - 1) / 2.0 - gy) / h
-    z_front = (np.where(inner[iy, ix], relief.front[iy, ix], 0.0) + EDGE_HALF) / h
-    z_back = -(np.where(inner[iy, ix], relief.back[iy, ix], 0.0) + EDGE_HALF) / h
+    front_h, back_h = relief.front, relief.back
+    if EDGE_RELAX_ROUNDS > 0:
+        # The heights rise steeply from the outline, over its pixel steps, and
+        # rippled across it there: even them out with their neighbours, a few
+        # cells in (the outline itself stays put).
+        front_h = _relax_near_rim(front_h, inner, touch)
+        back_h = _relax_near_rim(back_h, inner, touch)
+    z_front = (np.where(inner[iy, ix], front_h[iy, ix], 0.0) + EDGE_HALF) / h
+    z_back = -(np.where(inner[iy, ix], back_h[iy, ix], 0.0) + EDGE_HALF) / h
     positions = np.concatenate([
         np.stack([x, y, z_front], axis=1),
         np.stack([x, y, z_back], axis=1),
@@ -507,6 +516,29 @@ def relief_mesh(relief: ToyRelief) -> ReliefMesh:
     normals = _soften(normals, triangles, near_v, EDGE_SOFTEN_ROUNDS)
     return ReliefMesh(positions=positions, uvs=uvs, quads=quads,
                       triangles=triangles, atlas=relief.atlas, normals=normals)
+
+
+def _relax_near_rim(height: np.ndarray, inner: np.ndarray, touch: np.ndarray) -> np.ndarray:
+    """height, averaged with its neighbours over the inner cells within
+    EDGE_RELAX cells of the outline (rim cells keep their own)."""
+    rim = touch & ~inner
+    near = rim.copy()
+    for _ in range(EDGE_RELAX):
+        p = np.pad(near, 1)
+        near = (p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]) & touch
+    which = near & inner
+    if not which.any():
+        return height
+    hgt = np.where(inner, height, 0.0).astype(np.float64)
+    weight = inner.astype(np.float64)
+    for _ in range(EDGE_RELAX_ROUNDS):
+        hp, wp = np.pad(hgt * weight, 1), np.pad(weight, 1)
+        total = (hp[1:-1, 1:-1] + hp[:-2, 1:-1] + hp[2:, 1:-1] + hp[1:-1, :-2] + hp[1:-1, 2:]
+                 + hp[:-2, :-2] + hp[:-2, 2:] + hp[2:, :-2] + hp[2:, 2:])
+        count = (wp[1:-1, 1:-1] + wp[:-2, 1:-1] + wp[2:, 1:-1] + wp[1:-1, :-2] + wp[1:-1, 2:]
+                 + wp[:-2, :-2] + wp[:-2, 2:] + wp[2:, :-2] + wp[2:, 2:])
+        hgt = np.where(which, total / np.maximum(count, 1.0), hgt)
+    return np.where(inner, hgt, height)
 
 
 def _soften(normals: np.ndarray, triangles: np.ndarray, which: np.ndarray, rounds: int) -> np.ndarray:

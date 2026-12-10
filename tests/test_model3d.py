@@ -438,3 +438,28 @@ def test_viewer_helpers(monkeypatch):
     assert viewer3d.video_name().endswith(".webp")
     monkeypatch.setattr(model3d, "ffmpeg_path", lambda: "/usr/bin/ffmpeg")
     assert viewer3d.video_name().endswith(".mp4")
+
+
+def test_heights_near_the_outline_are_evened_out():
+    # A staircase outline ripples the steep heights next to it: a few rounds
+    # of averaging smooth them there, and leave the outline and the middle be.
+    mask = np.zeros((60, 60), bool)
+    for y in range(8, 52):
+        mask[y, 8:30 + (y // 3) % 2 * 3] = True  # steps on the right
+    touch = mask.copy()
+    inner = mask.copy()
+    inner[:, :-1] &= mask[:, 1:]
+    inner[:, 1:] &= mask[:, :-1]
+    inner[:-1] &= mask[1:]
+    inner[1:] &= mask[:-1]
+    rng = np.random.default_rng(0)
+    height = np.where(inner, 10.0 + rng.normal(0, 1, mask.shape), 0.0)
+    relaxed = model3d._relax_near_rim(height, inner, touch)
+    rim = touch & ~inner
+    assert np.array_equal(relaxed[rim], height[rim])
+    near = inner & ~np.pad(inner, 1)[2:, 1:-1] | inner & ~np.pad(inner, 1)[:-2, 1:-1]
+    assert relaxed[near].std() < height[near].std() * 0.7
+    far = np.zeros_like(mask)
+    far[25:35, 16:20] = True  # deeper than EDGE_RELAX from every edge
+    far &= inner
+    assert np.array_equal(relaxed[far], height[far])

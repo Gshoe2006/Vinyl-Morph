@@ -137,7 +137,7 @@ Take a photo on your phone and get the toy back on it, with this computer doing 
 
 1. In Vinyl-Morph, open the menu → **Phone Access** and turn on **Allow phone access**. It shows a QR code, an address such as `http://192.168.1.20:8765`, and a 6-digit PIN.
 2. On a phone on the same Wi-Fi network, scan the QR code with the camera (or type the address into the browser) and enter the PIN.
-3. Tap to take or choose a photo (or choose several: each is morphed in turn with the same settings, and every result lands under *Earlier results*), pick what's in it, the finish, quality and background, and tap **Morph!**. Save the result to the phone when it's done.
+3. Tap to take or choose a photo (or choose several: each is morphed in turn and every result lands under *Earlier results*. Tap a photo's thumbnail to give it its own subject type, description and valve; finish, quality and background are shared. A bar shows how far the whole batch has got and about how long is left, and **Retry the failed photos** redoes only the ones that failed), pick what's in it, the finish, quality and background, and tap **Morph!**. Save the result to the phone when it's done.
 
 Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) does the same from a terminal and prints the QR code, address and PIN; `--port` picks another port.
 
@@ -147,7 +147,8 @@ Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) do
 - **Make 3D model** under a result builds its 3D model (see *3D Model* above) and shows it turning. Save the video or the `.glb` model; on an iPhone or iPad, tap the picture below it to see the toy in your room (AR). Android browsers offer the same through Google's AR viewer when the page is plain HTTP (with encryption on, use the Android app). The latest 4 results can be made 3D.
 - In an Android browser, the page mentions the Android app at the top. Tap × to hide it.
 - The phone page keeps your last choices, and lists the last 12 results until Vinyl-Morph is closed. Results are kept in memory only; nothing is saved on the computer.
-- A new PIN is made each time phone access is turned on. After 5 wrong PINs a device is locked out for 5 minutes.
+- A new PIN is made each time phone access is turned on, or when you click the refresh button beside the PIN in the Phone Access window. A new PIN logs every phone out. After 5 wrong PINs a device is locked out for 5 minutes.
+- **Log out** at the bottom of the phone page forgets that phone's login, so it asks for the PIN again.
 - The page is plain HTTP unless you turn on **Encrypt the connection (HTTPS)** (`--https` on the command line). Encrypted, the phone also offers a **Share** button. The certificate is this computer's own, so the phone's browser warns about it the first time: choose to continue (Chrome: *Advanced → Proceed*; Safari: *Show Details → visit this website*). It's kept in `~/.config/vinyl-morph`, so the warning doesn't come back unless the computer's address changes. HTTPS needs the `openssl` command, which most Linux systems have. Either way, use it on a network you trust (your home Wi-Fi).
 - If the phone can't reach the address, a firewall on the computer is probably blocking port 8765. With ufw (CachyOS's default): `sudo ufw allow 8765/tcp`; with firewalld (Fedora): `sudo firewall-cmd --add-port=8765/tcp`. The Android app also finds the computer by itself on UDP port 8766; if that's blocked too, allow it the same way (`sudo ufw allow 8766/udp`), or scan the QR code instead.
 

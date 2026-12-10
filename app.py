@@ -3349,6 +3349,14 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             state_row.set_subtitle(
                 "Morphing a photo from a phone..." if self.phone_morphing else "Waiting for a photo")
 
+    def new_phone_pin(self):
+        """A new Phone Access PIN; phones logged in with the old one are logged out."""
+        if self.phone_server is None:
+            return
+        self.phone_server.new_pin()
+        self._sync_phone_rows()
+        self.status_label.set_label("Made a new phone PIN. Phones need to enter it.")
+
     def open_phone_access(self):
         if self._phone_rows is not None:
             return  # already open
@@ -3373,6 +3381,12 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         address_row.add_suffix(copy_btn)
         pin_row = Adw.ActionRow(title="PIN")
         pin_row.set_subtitle_selectable(True)
+        new_pin_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
+        new_pin_btn.set_valign(Gtk.Align.CENTER)
+        new_pin_btn.set_tooltip_text("Make a new PIN (phones then need to enter it)")
+        new_pin_btn.add_css_class("flat")
+        new_pin_btn.connect("clicked", lambda _b: self.new_phone_pin())
+        pin_row.add_suffix(new_pin_btn)
         state_row = Adw.ActionRow(title="Status")
         https_row, https_switch = make_switch_row(
             "Encrypt the connection (HTTPS)",

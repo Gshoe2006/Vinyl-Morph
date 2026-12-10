@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-10
+
+### Added
+- Phone page: in a batch, each photo keeps its own subject type, description and valve; tap its thumbnail to change them.
+- Phone page: a bar shows how far a batch has got and about how long is left.
+- Phone page: **Retry the failed photos** redoes only the photos in a batch that failed.
+- Phone page: **Log out** forgets the phone's login, so a PIN can be entered again (in the Android app too).
+- Phone Access: a button beside the PIN makes a new one and logs every phone out.
+
+### Fixed
+- Android app: **Scan QR code** crashed the app. The release build's shrinking broke the scanner.
+- Android app: when a typed address didn't answer, the real error was replaced by "No computer answered" from the search.
+- 3D models: the slight ripples just inside the edge are smoothed out.
+
 ## [0.7.3] - 2026-12-10
 
 ### Added

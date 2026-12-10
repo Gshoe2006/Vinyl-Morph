@@ -2,6 +2,10 @@ package io.github.gshoe2006.vinylmorph
 
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
@@ -15,6 +19,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
@@ -40,6 +45,13 @@ class MainActivity : ComponentActivity() {
     private var error: String? = null
     /** Photos shared into the app, copied to its cache, for the page. */
     private var shared: List<String> = emptyList()
+    /** What to do once Android allows reaching the local network. */
+    private var afterLocalNetwork: (() -> Unit)? = null
+    private val askLocalNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val then = afterLocalNetwork
+        afterLocalNetwork = null
+        if (granted) then?.invoke() else localNetworkRefused()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -82,7 +94,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Android 17 and later keep apps off the local network (where the
+     *  computer is) until they're allowed: asks first, then runs `then`. */
+    private fun withLocalNetwork(then: () -> Unit) {
+        if (Build.VERSION.SDK_INT < 37 ||
+            checkSelfPermission(LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED) {
+            then()
+            return
+        }
+        afterLocalNetwork = then
+        askLocalNetwork.launch(LOCAL_NETWORK)
+    }
+
+    private fun localNetworkRefused() {
+        status.visibility = View.VISIBLE
+        status.setText(R.string.local_network_needed)
+        AlertDialog.Builder(this)
+            .setTitle(R.string.local_network_title)
+            .setMessage(R.string.local_network_needed)
+            .setPositiveButton(R.string.open_settings) { _, _ ->
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            }
+            .setNegativeButton(R.string.update_later, null)
+            .show()
+    }
+
     private fun begin(savedInstanceState: Bundle?) {
+        if (Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            withLocalNetwork { begin(savedInstanceState) }
+            return
+        }
         val last = computers.last()
         if (savedInstanceState == null && !intent.getBooleanExtra(EXTRA_CHOOSE, false) && last != null) {
             connect(last)
@@ -100,6 +142,11 @@ class MainActivity : ComponentActivity() {
 
     private fun search() {
         if (searching) return
+        if (Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            withLocalNetwork { search() }
+            return
+        }
         searching = true
         spinner.visibility = View.VISIBLE
         searchAgain.isEnabled = false
@@ -219,6 +266,11 @@ class MainActivity : ComponentActivity() {
      *  asks before trusting a certificate the app hasn't seen. */
     private fun connect(computer: Computer) {
         if (connecting) return
+        if (Build.VERSION.SDK_INT >= 37 &&
+            checkSelfPermission(LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED) {
+            withLocalNetwork { connect(computer) }
+            return
+        }
         connecting = true
         error = null
         status.visibility = View.VISIBLE
@@ -310,6 +362,7 @@ class MainActivity : ComponentActivity() {
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     companion object {
+        private const val LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK"
         /** Show the list instead of reopening the last computer. */
         const val EXTRA_CHOOSE = "choose"
     }

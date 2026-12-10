@@ -1702,6 +1702,10 @@ function showModel(s) {
     $("ar").href = APP ? "#" : sceneViewer ? sceneViewerLink(absolute(m.ar)) : base + ".usdz";
     $("ar-img").src = "/api/jobs/" + s.id + "/thumb";
     $("ar").onclick = APP ? (ev) => { ev.preventDefault(); APP.viewInRoom(absolute(m.ar)); } : null;
+    // The turning model opens AR too: it's the picture people tap.
+    const toRoom = $("ar-row").hidden ? null : () => $("ar").click();
+    $("turntable").onclick = toRoom; $("turntable-img").onclick = toRoom;
+    $("turntable").style.cursor = $("turntable-img").style.cursor = toRoom ? "pointer" : "";
   }
 }
 

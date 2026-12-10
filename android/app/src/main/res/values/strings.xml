@@ -59,4 +59,9 @@
     <string name="update_failed">Couldn\'t update: %1$s</string>
     <string name="update_skip">Skip this version</string>
     <string name="update_later">Not now</string>
+    <string name="local_network_title">Allow local network access</string>
+    <string name="local_network_needed">Vinyl-Morph needs local network access to reach your computer on this Wi-Fi. Allow it in Settings, under Permissions.</string>
+    <string name="open_settings">Open Settings</string>
+    <string name="ar_closed_title">The AR viewer closed</string>
+    <string name="ar_closed">Google\'s AR viewer closed straight away. Update the Google app and Google Play Services for AR in the Play Store, then try again. You can also save the 3D model and open it in another app.</string>
 </resources>

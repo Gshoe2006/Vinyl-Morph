@@ -156,6 +156,7 @@ Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) do
 The browser page above works on any phone. On Android there's also a small app (`android/`), which wraps the same page:
 
 - It finds the computer on the Wi-Fi by itself (or scan the QR code, or type the address), remembers it, and opens it straight away next time. The PIN is asked once per Phone Access session.
+- On Android 17 and later, the app asks for local network access the first time (Android lists it under nearby devices). It needs it to reach the computer.
 - **Take a photo** opens the camera; **Choose a photo** opens Android's photo picker.
 - From the gallery or camera app, **Share → Vinyl-Morph** opens the page with those photos already chosen (up to 20).
 - **Save** puts results in the phone's Pictures, Movies (turntable videos) or Download (3D models) folder, under `Vinyl-Morph`; **Share** opens Android's share menu.

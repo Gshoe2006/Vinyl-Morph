@@ -36,4 +36,33 @@ class DiscoveryTest {
         assertEquals("a.glb", Http.fileName("inline; filename=a.glb"))
         assertNull(Http.fileName(null))
     }
+
+    private fun ip(a: Int, b: Int, c: Int, d: Int) = (a shl 24) or (b shl 16) or (c shl 8) or d
+
+    @Test
+    fun theNetworksBroadcastAddress() {
+        assertEquals(ip(192, 168, 50, 255), Discovery.broadcastOf(ip(192, 168, 50, 146), 24))
+        assertEquals(ip(10, 0, 3, 255), Discovery.broadcastOf(ip(10, 0, 1, 7), 22))
+    }
+
+    @Test
+    fun aSmallNetworkIsAskedAddressByAddress() {
+        // Routers often drop broadcasts from Wi-Fi to a computer on a cable.
+        val hosts = Discovery.subnetHosts(ip(192, 168, 50, 146), 24)
+        assertEquals(253, hosts.size)  // .1 to .254, without this phone
+        assertEquals(ip(192, 168, 50, 1), hosts.first())
+        assertEquals(ip(192, 168, 50, 254), hosts.last())
+        assert(ip(192, 168, 50, 175) in hosts && ip(192, 168, 50, 146) !in hosts)
+        assertEquals(1021, Discovery.subnetHosts(ip(10, 0, 1, 7), 22).size)
+    }
+
+    @Test
+    fun aLargeNetworkIsNot() {
+        assertEquals(emptyList<Int>(), Discovery.subnetHosts(ip(10, 1, 2, 3), 16))
+    }
+
+    @Test
+    fun addressesAsBytes() {
+        assertEquals(listOf(192, 168, 50, 175), Discovery.toBytes(ip(192, 168, 50, 175)).map { it.toInt() and 0xff })
+    }
 }

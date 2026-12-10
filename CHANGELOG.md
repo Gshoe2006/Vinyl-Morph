@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- Android app: on Android 17 it couldn't reach the computer at all. It now asks for Android's new local network access permission.
+- Android app: when the Wi-Fi doesn't pass its search on to the computer (a computer on a cable often misses it), the app asks each address on the network in turn.
+- Phone page: tapping the turning 3D model opens AR too, not only the small picture under it.
+- Android app: if Google's AR viewer closes straight away, the app says so instead of doing nothing.
+
 ## [0.7.4] - 2026-12-10
 
 ### Added

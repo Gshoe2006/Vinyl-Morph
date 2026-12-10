@@ -3137,7 +3137,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         def chosen(response: str):
             if response == "notes" and release.page_url:
                 self._open_uri(release.page_url)
-            elif response in ("install", "download"):
+            elif response in ("install", "download") and asset:
                 self._start_update_download(kind, release, asset, install=installable)
 
         present_choice(self, f"Update to Vinyl-Morph {release.version}", body, responses, chosen)

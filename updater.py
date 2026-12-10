@@ -316,10 +316,12 @@ def package_asset(release: Release, kind: str) -> Optional[Tuple[str, str]]:
     return asset_for(release, kind) if kind in _PACKAGE_SUFFIX else None
 
 
-def install_command(kind: str, path: str, which: Callable[[str], Optional[str]] = shutil.which,
-                    exists: Callable[[str], bool] = os.path.exists) -> Optional[list]:
+def install_command(kind: str, path: str, which: Optional[Callable[[str], Optional[str]]] = None,
+                    exists: Optional[Callable[[str], bool]] = None) -> Optional[list]:
     """The command that installs the downloaded package, or None if this
     system can't do it from the app (no pkexec, or no known installer)."""
+    which = which or shutil.which  # looked up now, so tests can patch it
+    exists = exists or os.path.exists
     if kind not in _PACKAGE_SUFFIX or not which("pkexec"):
         return None
     path = os.path.abspath(path)

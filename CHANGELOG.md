@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-10
+
 ### Added
 - Phone page: in an Android browser, a note at the top links to the Android app (tap × to hide it).
 - Phone page: Android browsers can see 3D models in your room through Google's AR viewer, when Phone Access is plain HTTP.

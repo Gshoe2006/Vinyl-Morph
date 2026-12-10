@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.4" date="2026-12-10">
+      <description>
+        <p>Phone batches let each photo have its own settings and retry failed ones, the PIN can be changed and phones can log out, the Android app's QR scanner no longer crashes, and 3D model edges are smoother.</p>
+      </description>
+    </release>
     <release version="0.7.3" date="2026-12-10">
       <description>
         <p>Updates can be installed from inside the app, the Android app accepts shared photos, the phone page morphs several photos in turn, and 3D models no longer show a line where the front meets the back.</p>

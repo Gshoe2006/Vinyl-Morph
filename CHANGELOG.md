@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-10
+
 ### Added
 - Phone page: in a batch, each photo keeps its own subject type, description and valve; tap its thumbnail to change them.
 - Phone page: a bar shows how far a batch has got and about how long is left.

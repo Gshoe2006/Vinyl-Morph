@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.5" date="2026-12-10">
+      <description>
+        <p>The Android app works on Android 17, finds the computer more reliably, and tapping the turning 3D model opens AR.</p>
+      </description>
+    </release>
     <release version="0.7.4" date="2026-12-10">
       <description>
         <p>Phone batches let each photo have its own settings and retry failed ones, the PIN can be changed and phones can log out, the Android app's QR scanner no longer crashes, and 3D model edges are smoother.</p>

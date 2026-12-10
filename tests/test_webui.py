@@ -763,3 +763,12 @@ def test_the_discovery_answer_carries_the_certificate_fingerprint(tmp_path):
 def test_the_page_lets_the_android_app_share_and_open_ar():
     assert "window.VinylMorphApp" in webui.PAGE
     assert "APP.share(" in webui.PAGE and "APP.viewInRoom(" in webui.PAGE
+
+
+def test_android_browsers_are_offered_the_app_and_ar():
+    url = webui.android_apk_url()
+    assert url.endswith(f"/v{webui.__version__}/Vinyl-Morph-{webui.__version__}.apk")
+    assert f'href="{url}"' in webui.PAGE and "__APK_URL__" not in webui.PAGE
+    # Google's AR viewer, from Chrome on Android, over plain HTTP only
+    assert "intent://arvr.google.com/scene-viewer/1.0?file=" in webui.PAGE
+    assert 'location.protocol === "http:"' in webui.PAGE

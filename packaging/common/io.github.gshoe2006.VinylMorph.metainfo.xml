@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.2" date="2026-12-10">
+      <description>
+        <p>The phone page links Android browsers to the Android app and lets them see 3D models in your room, and releases are now made automatically.</p>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-12-10">
       <description>
         <p>Place the valve by hand from the phone, AR with an encrypted connection in the Android app, an Android App QR code in Phone Access, update checks in the app, and a smoother seam on 3D models.</p>

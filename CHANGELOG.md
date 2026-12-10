@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-10
+
+### Added
+- Phone page: in an Android browser, a note at the top links to the Android app (tap × to hide it).
+- Phone page: Android browsers can see 3D models in your room through Google's AR viewer, when Phone Access is plain HTTP.
+- Releases: merging a new version into `main` creates the tag and release automatically, with notes from this changelog.
+
+### Changed
+- Android app: the Gradle wrapper scripts are regenerated for Gradle 9.9.3.
+
 ## [0.7.1] - 2026-12-10
 
 ### Added

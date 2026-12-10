@@ -277,6 +277,9 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         assert win.phone_server is not None
         assert address_row.get_visible() and address_row.get_subtitle().startswith("http://")
         assert pin_row.get_subtitle() == win.phone_server.pin
+        old_pin = win.phone_server.pin
+        win.new_phone_pin()
+        assert win.phone_server.pin != old_pin and pin_row.get_subtitle() == win.phone_server.pin
         assert win.phone_server.service.engine is win.engine
         # The QR code shows the address.
         assert win._phone_qr_group.get_visible()

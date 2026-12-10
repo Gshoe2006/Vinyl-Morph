@@ -370,6 +370,27 @@ def test_login_sets_an_httponly_cookie(server):
     assert resp.status == 200 and json.loads(body)["variations"] == [1, 2, 4]
 
 
+def test_log_out_forgets_the_login(server):
+    _, cookie = login(server)
+    resp, _ = request(server, "POST", "/api/logout", b"", cookie=cookie)
+    assert resp.status == 200 and "Max-Age=0" in resp.getheader("Set-Cookie")
+    resp, body = request(server, "GET", "/api/session", cookie=cookie)
+    assert json.loads(body) == {"authorized": False}
+    resp, _ = request(server, "POST", "/api/logout", b"")  # logged out already: fine
+    assert resp.status == 200
+
+
+def test_a_new_pin_logs_phones_out(server):
+    _, cookie = login(server)
+    old = server.pin
+    new = server.new_pin()
+    assert new != old and server.pin == new and len(new) == 6 and new.isdigit()
+    resp, _ = request(server, "GET", "/api/options", cookie=cookie)
+    assert resp.status == 401
+    assert login(server, old)[0].status == 403
+    assert login(server, new)[0].status == 200
+
+
 def test_wrong_pins_lock_the_address_out(server):
     for _ in range(webui.PIN_TRIES):
         resp, cookie = login(server, "000000")

@@ -33,11 +33,19 @@ BACK_SHAPE = 0.6           # how much of the front's broad shape the back mirror
                             # (a pooltoy is about as round behind as in front; faces don't show)
 PUFF_REACH = 0.8            # how far in from the outline the balloon keeps rising
 SEAM_SLOPE = 2.0            # steepest rise from the seam, in cells per cell (about 63 degrees)
+SEAM_BLUR = 3.0             # cells the distance is smoothed over for the seam's taper
 SEAM_SMOOTHING = 12         # rounds of averaging the shading along the seam with its neighbours
 
-# How much of each side's own direction the seam normals keep (0 = fully
-# rounded, which lit the seam as a bright ridge; 1 = a hard crease).
-SEAM_CREASE = 0.5
+# The front and back don't meet at a pinched edge: a rounded band joins them,
+# so the side is a smooth curve with nothing to catch the light as a line.
+EDGE_HALF = 3.0             # the band's half height, in cells: the front sits this far forward
+EDGE_START = 45.0           # degrees round the band's curve where it leaves the front
+EDGE_RINGS = 8              # rows of vertices across the band (even: the colours change at the middle)
+EDGE_SOFTEN = 4             # cells in from the outline whose shading is smoothed into the band's
+EDGE_SOFTEN_ROUNDS = 12     # rounds of averaging that shading with its neighbours
+EDGE_COLOUR_INSET = 4.0     # cells in from the outline the side's colours are taken from
+EDGE_COLOUR_SPAN = 8        # cells over which that eases back to each cell's own colour
+BACKFACE_SLACK = 0.25       # how far past side-on a point may face and still be drawn
 MOTION_SPIN = "spin"        # one full turn
 MOTION_SWAY = "sway"        # rock side to side, keeping the guessed back out of view
 MOTIONS = (MOTION_SPIN, MOTION_SWAY)
@@ -73,6 +81,11 @@ class ReliefMesh:
     quads: np.ndarray       # (Q, 4) int: top-left, top-right, bottom-left, bottom-right
     triangles: np.ndarray   # (T, 3) uint32, counter-clockwise from outside
     atlas: Image.Image
+    normals: Optional[np.ndarray] = None  # (V, 3) float32; worked out from the shape if None
+
+
+def mesh_normals(mesh: ReliefMesh) -> np.ndarray:
+    return mesh.normals if mesh.normals is not None else vertex_normals(mesh.positions, mesh.triangles)
 
 
 # ---------------------------------------------------------------- helpers
@@ -336,7 +349,13 @@ def build_relief(
     seam = SEAM_SLOPE * dist
     pillow = np.minimum(pillow, seam) - np.log1p(np.exp(-np.abs(pillow - seam)))
     pillow = np.maximum(pillow, 0.0)
-    pillow = _blur(pillow, max(0.6, reach * 0.08)) * mask
+    pillow = _blur(pillow, max(0.6, reach * 0.08))
+    # The blur carries the middle's height out to the outline, where it ended
+    # in a wall about ten cells high: taper it to the seam again, by a
+    # smoothed distance (the distance steps from cell to cell, and wrinkled it).
+    seam = SEAM_SLOPE * _blur(dist, SEAM_BLUR) * mask
+    pillow = np.minimum(pillow, seam) - np.log1p(np.exp(-np.abs(pillow - seam)))
+    pillow = np.maximum(pillow, 0.0) * mask
 
     front = pillow.copy()
     if depth is not None and detail > 0:
@@ -421,16 +440,30 @@ def relief_mesh(relief: ToyRelief) -> ReliefMesh:
         gy[rim] += step * g[:, 1] / np.maximum(g_len, 1e-3)
     x = (gx - (w - 1) / 2.0) / h
     y = ((h - 1) / 2.0 - gy) / h
-    z_front = np.where(inner[iy, ix], relief.front[iy, ix], 0.0) / h
-    z_back = -np.where(inner[iy, ix], relief.back[iy, ix], 0.0) / h
+    z_front = (np.where(inner[iy, ix], relief.front[iy, ix], 0.0) + EDGE_HALF) / h
+    z_back = -(np.where(inner[iy, ix], relief.back[iy, ix], 0.0) + EDGE_HALF) / h
     positions = np.concatenate([
         np.stack([x, y, z_front], axis=1),
         np.stack([x, y, z_back], axis=1),
     ]).astype(np.float32)
     # Sample the colour where the vertex now sits (the outline is slid to
     # smooth its steps), not at its grid cell, so the seam isn't ticked.
-    u = (np.clip(gx, 0, w - 1) + 0.5) / w * 0.5
-    v = (np.clip(gy, 0, h - 1) + 0.5) / h
+    # The result's outline is drawn darker (its edge shading and seams): on
+    # the model the side band would stretch that into a dark line. The
+    # outermost cells take their colours from a little further in instead.
+    ring_dist = np.where(touch, float(EDGE_COLOUR_SPAN), -1.0)  # rising inwards, also from outside
+    front_cells = (touch & ~inner).copy()
+    for d in range(EDGE_COLOUR_SPAN):
+        ring_dist[front_cells & (ring_dist == EDGE_COLOUR_SPAN)] = d
+        p = np.pad(front_cells, 1)
+        front_cells = (p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]) & touch
+    in_y, in_x = np.gradient(_blur(ring_dist, 1.5))
+    in_len = np.maximum(np.hypot(in_x, in_y), 1e-6)
+    shift = EDGE_COLOUR_INSET * np.clip(1 - ring_dist[iy, ix] / EDGE_COLOUR_SPAN, 0, 1)
+    sx = gx + shift * in_x[iy, ix] / in_len[iy, ix]
+    sy = gy + shift * in_y[iy, ix] / in_len[iy, ix]
+    u = (np.clip(sx, 0, w - 1) + 0.5) / w * 0.5
+    v = (np.clip(sy, 0, h - 1) + 0.5) / h
     uvs = np.concatenate([np.stack([u, v], 1), np.stack([u + 0.5, v], 1)]).astype(np.float32)
 
     qy, qx = np.nonzero(q)
@@ -451,9 +484,131 @@ def relief_mesh(relief: ToyRelief) -> ReliefMesh:
     front_2 = np.where(across_bc, np.stack([fb, fc, fd], 1), np.stack([fa, fc, fd], 1))
     back_1 = np.where(across_bc, np.stack([ba, bb, bc], 1), np.stack([ba, bb, bd], 1))
     back_2 = np.where(across_bc, np.stack([bb, bd, bc], 1), np.stack([ba, bd, bc], 1))
-    triangles = np.concatenate([front_1, front_2, back_1, back_2]).astype(np.uint32)  # ±z
+    front_tris = np.concatenate([front_1, front_2])
+    band = _edge_band(positions, uvs, front_tris, n, h)
+    positions = np.concatenate([positions, band[0]]).astype(np.float32)
+    uvs = np.concatenate([uvs, band[1]]).astype(np.float32)
+    quads = np.concatenate([quads, band[2]])
+    triangles = np.concatenate([front_tris, back_1, back_2, band[3]]).astype(np.uint32)  # outwards
+    normals = vertex_normals(positions, triangles)
+    # The band's curve is known: its own normals are smooth along the outline,
+    # where the triangles' tilt with every step of it.
+    normals[band[4]] = band[5]
+    # Near the outline the surface rises steeply over the outline's steps, and
+    # each step tilted its triangles and showed as a dash: smooth the shading
+    # there with its neighbours, leading into the band's.
+    rim_cells = touch & ~inner
+    near = rim_cells.copy()
+    for _ in range(EDGE_SOFTEN):
+        p = np.pad(near, 1)
+        near = (p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]) & touch
+    near_v = np.concatenate([near[iy, ix], near[iy, ix], np.zeros(len(positions) - 2 * n, bool)])
+    near_v[band[4]] = False  # the band's own are exact
+    normals = _soften(normals, triangles, near_v, EDGE_SOFTEN_ROUNDS)
     return ReliefMesh(positions=positions, uvs=uvs, quads=quads,
-                      triangles=triangles, atlas=relief.atlas)
+                      triangles=triangles, atlas=relief.atlas, normals=normals)
+
+
+def _soften(normals: np.ndarray, triangles: np.ndarray, which: np.ndarray, rounds: int) -> np.ndarray:
+    """normals, with those in `which` averaged with their neighbours'."""
+    if rounds <= 0 or not which.any():
+        return normals
+    t = triangles.astype(np.int64)
+    edges = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
+    edges = edges[which[edges[:, 0]] | which[edges[:, 1]]]
+    unit = normals.astype(np.float64)
+    for _ in range(rounds):
+        total = unit.copy()
+        np.add.at(total, edges[:, 0], unit[edges[:, 1]])
+        np.add.at(total, edges[:, 1], unit[edges[:, 0]])
+        total /= np.maximum(np.linalg.norm(total, axis=1, keepdims=True), 1e-12)
+        unit = np.where(which[:, None], total, unit)
+    return unit.astype(np.float32)
+
+
+def _edge_band(positions: np.ndarray, uvs: np.ndarray, front_tris: np.ndarray, n: int, h: int):
+    """The rounded band round the toy's side, from the front's outline (vertex
+    i) to the back's (vertex i + n). Its curve leaves the front at about the
+    front's own slope, bulges a little outwards and meets the back the same
+    way. Returns its new vertices' positions and uvs, and its quads and
+    triangles (indices continuing after the 2n surface vertices)."""
+    tri = front_tris.astype(np.int64)
+    directed = np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]])
+    key = np.sort(directed, axis=1)
+    _, inverse, count = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+    outline = directed[count[inverse.ravel()] == 1]  # a→b with the front on its left
+    rim = np.unique(outline)
+    slot = np.full(n, -1, dtype=np.int64)
+    slot[rim] = np.arange(len(rim))
+
+    # Outwards from each outline vertex: to the right of its edges, smoothed
+    # along the outline so the band doesn't zig-zag with its steps.
+    step = positions[outline[:, 1], :2].astype(np.float64) - positions[outline[:, 0], :2]
+    right = np.stack([step[:, 1], -step[:, 0]], 1)
+    out = np.zeros((len(rim), 2))
+    np.add.at(out, slot[outline[:, 0]], right)
+    np.add.at(out, slot[outline[:, 1]], right)
+    for _ in range(4):
+        smooth = out.copy()
+        np.add.at(smooth, slot[outline[:, 0]], out[slot[outline[:, 1]]])
+        np.add.at(smooth, slot[outline[:, 1]], out[slot[outline[:, 0]]])
+        out = smooth / np.maximum(np.linalg.norm(smooth, axis=1, keepdims=True), 1e-12)
+
+    # The curve: θ from start to 180 - start round an ellipse whose ends sit on
+    # the front and back outlines and whose slope there matches the seam's rise.
+    start = math.radians(EDGE_START)
+    tall = EDGE_HALF / math.cos(start)
+    wide = tall * math.tan(start) / SEAM_SLOPE
+    rings = EDGE_RINGS
+    half = rings // 2
+    base = positions[rim].astype(np.float64)
+    m = len(rim)
+    new_p, new_uv, ring_ids = [], [], {}
+    count_v = 2 * n
+
+    def normal_at(theta: float) -> np.ndarray:
+        nz = wide * math.cos(theta)
+        ns = tall * math.sin(theta)
+        v = np.concatenate([out * ns, np.full((m, 1), nz)], 1)
+        return v / np.linalg.norm(v, axis=1, keepdims=True)
+
+    known_i = [rim, rim + n]
+    known_n = [normal_at(start), normal_at(math.pi - start)]
+    for k in range(1, rings):
+        theta = start + (math.pi - 2 * start) * k / rings
+        reach = wide * (math.sin(theta) - math.sin(start)) / h
+        p = np.empty((m, 3))
+        p[:, :2] = base[:, :2] + out * reach
+        p[:, 2] = tall * math.cos(theta) / h
+        sides = ("front", "back") if k == half else (("front",) if k < half else ("back",))
+        for side in sides:  # the middle row twice: the front's colours, then the back's
+            uv = uvs[rim] + (0.5 if side == "back" else 0.0) * np.array([1.0, 0.0])
+            new_p.append(p)
+            new_uv.append(uv)
+            ring_ids[(k, side)] = count_v + np.arange(m)
+            known_i.append(ring_ids[(k, side)])
+            known_n.append(normal_at(theta))
+            count_v += m
+
+    def ring(k: int, side: str) -> np.ndarray:  # vertex index for each outline slot
+        if k == 0:
+            return rim
+        if k == rings:
+            return rim + n
+        return ring_ids.get((k, side), ring_ids.get((k, "front" if k < half else "back")))
+
+    a_slot, b_slot = slot[outline[:, 0]], slot[outline[:, 1]]
+    quads, tris = [], []
+    for k in range(rings):
+        side = "front" if k < half else "back"
+        lo, hi = ring(k, side), ring(k + 1, side)
+        a0, b0, a1, b1 = lo[a_slot], lo[b_slot], hi[a_slot], hi[b_slot]
+        quads.append(np.stack([a0, b0, a1, b1], 1))
+        tris.append(np.stack([b0, a0, a1], 1))
+        tris.append(np.stack([b0, a1, b1], 1))
+    return (np.concatenate(new_p), np.concatenate(new_uv),
+            np.concatenate(quads), np.concatenate(tris),
+            np.concatenate(known_i), np.concatenate(known_n).astype(np.float32))
 
 
 def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
@@ -469,18 +624,6 @@ def vertex_normals(positions: np.ndarray, triangles: np.ndarray) -> np.ndarray:
         np.add.at(welded, weld[triangles[:, k]], face)
     welded = _smooth_seam(welded, weld, triangles)
     normals = welded[weld]
-    # Fully shared normals face sideways and catch the rim and highlight as a
-    # bright line; keep part of each side's own direction to soften it.
-    own = np.zeros((len(positions), 3), dtype=np.float64)
-    for k in range(3):
-        np.add.at(own, triangles[:, k], face)
-    # Only which way each side faces (front or back): the steep triangles'
-    # own directions zig-zag with the outline's steps and would tick the seam.
-    facing = np.zeros_like(own)
-    facing[:, 2] = np.where(own[:, 2] >= 0, 1.0, -1.0)
-    shared = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
-    seam = (np.bincount(weld)[weld] >= 2)[:, None]
-    normals = np.where(seam, shared * (1 - SEAM_CREASE) + facing * SEAM_CREASE, shared)
     length = np.linalg.norm(normals, axis=1, keepdims=True)
     normals = np.where(length > 1e-12, normals / np.maximum(length, 1e-12), [0.0, 0.0, 1.0])
     return normals.astype(np.float32)
@@ -518,7 +661,7 @@ def glb_bytes(mesh: ReliefMesh, height_m: float = GLB_HEIGHT_M) -> bytes:
     pos = mesh.positions.astype(np.float64) * height_m
     pos[:, 1] -= pos[:, 1].min()
     pos = pos.astype(np.float32)
-    normals = vertex_normals(mesh.positions, mesh.triangles)
+    normals = mesh_normals(mesh)
     uvs = mesh.uvs.astype(np.float32)
     indices = mesh.triangles.astype(np.uint32).ravel()
     png = io.BytesIO()
@@ -600,7 +743,7 @@ def usdz_bytes(mesh: ReliefMesh, height_m: float = GLB_HEIGHT_M) -> bytes:
     standing on the ground, textured, as a text USD layer and a PNG."""
     pos = mesh.positions.astype(np.float64) * height_m
     pos[:, 1] -= pos[:, 1].min()
-    normals = vertex_normals(mesh.positions, mesh.triangles)
+    normals = mesh_normals(mesh)
     st = np.stack([mesh.uvs[:, 0], 1.0 - mesh.uvs[:, 1]], axis=1)  # USD's origin is bottom-left
     tri = mesh.triangles
     lo, hi = pos.min(axis=0), pos.max(axis=0)
@@ -726,7 +869,7 @@ class TurntableRenderer:
         lo, hi = pos.min(axis=0), pos.max(axis=0)
         self._centre = (lo + hi) / 2
         self._radius = float(np.linalg.norm(pos - self._centre, axis=1).max())
-        self._normals = vertex_normals(mesh.positions, mesh.triangles)
+        self._normals = mesh_normals(mesh)
         self._atlas = np.asarray(mesh.atlas.convert("RGB"), dtype=np.float32)
         self._samples: Dict[int, Tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
@@ -793,6 +936,10 @@ class TurntableRenderer:
         px = np.round(big / 2 + pr[:, 0] * scale).astype(np.int64)
         py = np.round(big / 2 - pr[:, 1] * scale).astype(np.int64)
         ok = (px >= 0) & (px < big) & (py >= 0) & (py < big)
+        # Points facing away are hidden on a closed toy, but where the nearer
+        # side's points are sparse they won the depth test and showed through
+        # as dashes; a little slack keeps the outline whole.
+        ok &= nr[:, 2] > -BACKFACE_SLACK
         px, py, depth = px[ok], py[ok], pr[ok, 2]
         pix = py * big + px
         nearest = np.full(big * big, -np.inf, dtype=np.float32)

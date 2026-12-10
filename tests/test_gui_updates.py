@@ -111,3 +111,88 @@ def test_a_missing_appimage_path_is_reported_not_a_crash(monkeypatch, tmp_path):
 
     r = run_in_app(monkeypatch, tmp_path, check)
     assert r["status"] == "Couldn't find this AppImage's file to update it." and not r["busy"]
+
+
+def test_a_package_install_downloads_checks_installs_and_offers_a_restart(monkeypatch, tmp_path):
+    import hashlib
+    payload = b"pretend package"
+    release = updater.Release(
+        version="9.0.0", notes="", page_url="https://example.invalid/r",
+        assets={"vinyl-morph-9.0.0-1-any.pkg.tar.zst": "https://example.invalid/p"},
+        digests={"vinyl-morph-9.0.0-1-any.pkg.tar.zst": hashlib.sha256(payload).hexdigest()})
+    monkeypatch.setattr(updater, "install_kind", lambda *a, **k: updater.KIND_PACMAN)
+    monkeypatch.setattr(updater.shutil, "which", lambda name: "/usr/bin/" + name)
+    ran = {}
+
+    def fake_download(url, dest, progress=None, **kw):
+        with open(dest, "wb") as f:
+            f.write(payload)
+        return dest
+
+    def fake_install(command, run=None):
+        ran["command"] = command
+        ran["existed"] = os.path.exists(command[-1])
+
+    monkeypatch.setattr(updater, "download", fake_download)
+    monkeypatch.setattr(updater, "install_package", fake_install)
+    dialogs = []
+    monkeypatch.setattr(vm, "present_choice", lambda parent, heading, body, responses, cb: dialogs.append(
+        (heading, body, [r[0] for r in responses], cb)))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    def check(win, result):
+        from gi.repository import GLib
+        context = GLib.MainContext.default()
+        for _ in range(2000):  # no restart is offered while start-up checks run
+            if not win._working:
+                break
+            context.iteration(False)
+            GLib.usleep(5000)
+        win._on_update_checked(release, None, manual=False)
+        win.open_update_dialog()
+        dialogs[0][3]("install")
+        context = GLib.MainContext.default()
+        for _ in range(400):
+            if not win._downloading_update:
+                break
+            context.iteration(False)
+            GLib.usleep(5000)
+        result["status"] = win.status_label.get_label()
+        result["banner"] = win.update_banner.get_revealed()
+
+    r = run_in_app(monkeypatch, tmp_path, check)
+    heading, body, ids, _ = dialogs[0]
+    assert ids == ["later", "notes", "install"] and "asks for your password" in body
+    assert ran["command"][:4] == ["pkexec", "pacman", "-U", "--noconfirm"] and ran["existed"]
+    assert not os.path.exists(ran["command"][-1])  # removed after installing
+    assert r["status"] == "Updated to Vinyl-Morph 9.0.0. Restart Vinyl-Morph to use it."
+    assert not r["banner"]
+    assert dialogs[-1][0] == "Vinyl-Morph 9.0.0 is installed" and dialogs[-1][2] == ["later", "restart"]
+
+
+def test_a_package_that_fails_its_checksum_is_not_installed(monkeypatch, tmp_path):
+    release = updater.Release(
+        version="9.0.0", notes="", page_url="https://example.invalid/r",
+        assets={"vinyl-morph-9.0.0-1-any.pkg.tar.zst": "https://example.invalid/p"},
+        digests={"vinyl-morph-9.0.0-1-any.pkg.tar.zst": "0" * 64})
+    monkeypatch.setattr(updater.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(updater, "download", lambda url, dest, progress=None, **kw: open(dest, "wb").write(b"x") and dest)
+    installed = []
+    monkeypatch.setattr(updater, "install_package", lambda command, run=None: installed.append(command))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+    def check(win, result):
+        from gi.repository import GLib
+        asset = updater.package_asset(release, updater.KIND_PACMAN)
+        win._start_update_download(updater.KIND_PACMAN, release, asset, install=True)
+        context = GLib.MainContext.default()
+        for _ in range(400):
+            if not win._downloading_update:
+                break
+            context.iteration(False)
+            GLib.usleep(5000)
+        result["status"] = win.status_label.get_label()
+
+    r = run_in_app(monkeypatch, tmp_path, check)
+    assert not installed
+    assert r["status"] == "Couldn't update: the downloaded file doesn't match its checksum."

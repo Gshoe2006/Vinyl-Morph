@@ -36,6 +36,8 @@ class MainActivity : ComponentActivity() {
     private var found: List<Computer> = emptyList()
     private var searching = false
     private var connecting = false
+    /** Photos shared into the app, copied to its cache, for the page. */
+    private var shared: List<String> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -59,6 +61,26 @@ class MainActivity : ComponentActivity() {
         findViewById<Button>(R.id.enter).setOnClickListener { askAddress() }
 
         showComputers()
+        val sharing = savedInstanceState == null && SharedPhotos.isShare(intent)
+        if (sharing) {
+            // Copy the photos first: the permission to read them ends with this screen
+            status.visibility = View.VISIBLE
+            status.setText(R.string.share_reading)
+            val incoming = intent
+            thread(name = "shared") {
+                val files = SharedPhotos.copy(this, incoming)
+                runOnUiThread {
+                    shared = files
+                    if (files.isEmpty()) status.setText(R.string.share_none) else status.visibility = View.GONE
+                    begin(null)
+                }
+            }
+        } else {
+            begin(savedInstanceState)
+        }
+    }
+
+    private fun begin(savedInstanceState: Bundle?) {
         val last = computers.last()
         if (savedInstanceState == null && !intent.getBooleanExtra(EXTRA_CHOOSE, false) && last != null) {
             connect(last)
@@ -66,6 +88,12 @@ class MainActivity : ComponentActivity() {
             search()
             if (savedInstanceState == null) Updates.check(this)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Back from allowing installs in Settings: carry on with the update
+        Updates.resumePending(this)
     }
 
     private fun search() {
@@ -229,7 +257,23 @@ class MainActivity : ComponentActivity() {
         computers.remember(Computer(computer.name, computer.url))
         status.visibility = View.GONE
         showComputers()
-        startActivity(Intent(this, PageActivity::class.java).putExtra(PageActivity.EXTRA_URL, computer.url))
+        val page = Intent(this, PageActivity::class.java).putExtra(PageActivity.EXTRA_URL, computer.url)
+        if (shared.isNotEmpty()) {
+            page.putStringArrayListExtra(PageActivity.EXTRA_SHARED, ArrayList(shared))
+            shared = emptyList()
+        }
+        val ownTask = SharedPhotos.isShare(intent) && intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0
+        if (ownTask) {
+            // Shared into the app's own task, not the gallery's. Open the page in
+            // a new task and remove this one: a task that began with a share is
+            // just brought forward by the next share, without its photos.
+            page.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        }
+        startActivity(page)
+        when {
+            ownTask -> finishAndRemoveTask()
+            SharedPhotos.isShare(intent) -> finish()  // back from the page returns to the gallery
+        }
     }
 
     private fun failed(text: String) {

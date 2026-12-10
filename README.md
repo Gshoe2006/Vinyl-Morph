@@ -137,7 +137,7 @@ Take a photo on your phone and get the toy back on it, with this computer doing 
 
 1. In Vinyl-Morph, open the menu → **Phone Access** and turn on **Allow phone access**. It shows a QR code, an address such as `http://192.168.1.20:8765`, and a 6-digit PIN.
 2. On a phone on the same Wi-Fi network, scan the QR code with the camera (or type the address into the browser) and enter the PIN.
-3. Tap to take or choose a photo, pick what's in it, the finish, quality and background, and tap **Morph!**. Save the result to the phone when it's done.
+3. Tap to take or choose a photo (or choose several: each is morphed in turn with the same settings, and every result lands under *Earlier results*), pick what's in it, the finish, quality and background, and tap **Morph!**. Save the result to the phone when it's done.
 
 Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) does the same from a terminal and prints the QR code, address and PIN; `--port` picks another port.
 
@@ -156,18 +156,19 @@ The browser page above works on any phone. On Android there's also a small app (
 
 - It finds the computer on the Wi-Fi by itself (or scan the QR code, or type the address), remembers it, and opens it straight away next time. The PIN is asked once per Phone Access session.
 - **Take a photo** opens the camera; **Choose a photo** opens Android's photo picker.
+- From the gallery or camera app, **Share → Vinyl-Morph** opens the page with those photos already chosen (up to 20).
 - **Save** puts results in the phone's Pictures, Movies (turntable videos) or Download (3D models) folder, under `Vinyl-Morph`; **Share** opens Android's share menu.
 - Tapping the picture under a 3D model opens it in Google's AR viewer, to see the toy in your room. This needs the Google app or Google Play Services for AR. With encryption on, the viewer won't accept the computer's own certificate, so the app fetches the model itself and hands it over from the phone.
 - If the computer goes to sleep or Phone Access is turned off while the app is in the background, the app says so when you come back to it.
-- Once a day the app checks GitHub for a newer release and offers to download it. Update Vinyl-Morph on the computer too, so the two match.
+- Once a day the app checks GitHub for a newer release and offers to install it: it downloads the APK, checks it against the checksum GitHub publishes, and hands it to Android's installer (Android asks once to let the app install updates). Update Vinyl-Morph on the computer too, so the two match.
 - With **Encrypt the connection** on, the app asks once whether to trust the computer's certificate and then accepts only that one (it warns if it changes).
 
 To install it, scan the **Android App** QR code in the Phone Access window with the phone, or download the APK from the [releases page](https://github.com/Gshoe2006/Vinyl-Morph/releases); Android asks once to allow installing from your browser. The app needs Android 10 or later. To build it, install Android Studio (or the Android SDK 37 and JDK 17) and run `./gradlew assembleRelease` in `android/`. Releases attach a signed APK when the signing key is set up in the repository's secrets.
 
-Releases are made by CI: when a push to `main` brings a version in `core.py` that has no tag yet, the Packages workflow builds everything, creates the `v<version>` tag and release with that version's notes from `CHANGELOG.md`, and attaches the packages. Pushing a `v*` tag by hand does the same.
+Releases are made by CI: when a push to `main` brings a version in `core.py` that has no tag yet, the Packages workflow builds everything, creates the `v<version>` tag and release with that version's notes from `CHANGELOG.md`, and attaches the packages. Pushing a `v*` tag by hand does the same. To publish each release to the AUR as well, add an SSH key to an AUR account and save the private key as the repository secret `AUR_SSH_KEY`; the workflow then pushes the new PKGBUILD to the `vinyl-morph` AUR package (the first push creates it). Without the secret it skips that step.
 
 ## Updates
-Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it:
+Once a day Vinyl-Morph asks GitHub for the latest release. Nothing about you, your photos or your settings is sent, though GitHub sees the request come from your address. Turn it off in **Preferences → Updates**, or use **Check for Updates** in the menu any time. When a newer version is out, a banner offers it. For the .deb, .rpm and Arch packages, **Install** downloads the package, checks it against the checksum GitHub publishes, and installs it after asking for your password (through `pkexec`, the system's standard password prompt); restart to use the new version. Otherwise:
 - **AppImage:** downloads the new AppImage and replaces this one; restart to use it.
 - **.deb / .rpm:** downloads the package to your Downloads folder and opens it in your software installer.
 - **Flatpak:** downloads the bundle in your browser and shows the `flatpak install` command.

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- Updates: for the .deb, .rpm and Arch packages, **Install** in the update banner downloads the package, checks its checksum and installs it, asking for your password once.
+- Android app: offers newer versions with **Install**, which downloads the APK, checks its checksum and hands it to Android's installer.
+- Android app: **Share → Vinyl-Morph** from the gallery or camera opens the page with those photos chosen.
+- Phone page: choose several photos at once; each is morphed in turn with the same settings.
+- Releases: each release can also be pushed to the AUR, once an `AUR_SSH_KEY` secret is set.
+
+### Fixed
+- 3D models: the dark line down the side, where the front meets the back, is gone. The edge now curves round to the back, and the turntable no longer shows the back through the front.
+- Phone page: logging in over plain HTTP failed silently on a phone that had used Phone Access with encryption on before. The page now also says so if the browser doesn't keep the login.
+
 ## [0.7.2] - 2026-12-10
 
 ### Added

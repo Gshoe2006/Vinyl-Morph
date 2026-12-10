@@ -2,18 +2,15 @@ package io.github.gshoe2006.vinylmorph
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
 import androidx.core.content.edit
-import androidx.core.net.toUri
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
 /** A release on GitHub with an APK attached. */
-data class Release(val version: String, val apkUrl: String)
+data class Release(val version: String, val apkUrl: String, val sha256: String? = null)
 
 /**
  * Checks GitHub once a day for a newer release and offers its APK. The app is
@@ -57,16 +54,31 @@ object Updates {
         }
     }
 
+    /** Back from allowing Vinyl-Morph to install apps: carry on with the update. */
+    fun resumePending(activity: Activity) {
+        val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
+        val version = prefs.getString("pending_version", null) ?: return
+        if (!activity.packageManager.canRequestPackageInstalls()) return
+        val release = Release(version, prefs.getString("pending_url", null) ?: return,
+            prefs.getString("pending_sha256", null))
+        prefs.edit { remove("pending_version"); remove("pending_url"); remove("pending_sha256") }
+        Installer.install(activity, release)
+    }
+
     private fun offer(activity: Activity, release: Release, prefs: android.content.SharedPreferences) {
         AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.update_title, release.version))
             .setMessage(R.string.update_message)
-            .setPositiveButton(R.string.update_download) { _, _ ->
-                try {
-                    activity.startActivity(Intent(Intent.ACTION_VIEW, release.apkUrl.toUri()))
-                } catch (e: ActivityNotFoundException) {
-                    // no browser
+            .setPositiveButton(R.string.update_install) { _, _ ->
+                if (!activity.packageManager.canRequestPackageInstalls()) {
+                    // Picked up again in resumePending() once installing is allowed
+                    prefs.edit {
+                        putString("pending_version", release.version)
+                        putString("pending_url", release.apkUrl)
+                        putString("pending_sha256", release.sha256)
+                    }
                 }
+                Installer.install(activity, release)
             }
             .setNeutralButton(R.string.update_skip) { _, _ -> prefs.edit { putString("skipped", release.version) } }
             .setNegativeButton(R.string.update_later, null)
@@ -82,7 +94,9 @@ object Updates {
             val asset = assets.getJSONObject(i)
             val name = asset.optString("name")
             if (name.endsWith(".apk") && !name.endsWith("-test-key.apk")) {
-                return Release(version, asset.optString("browser_download_url"))
+                val digest = asset.optString("digest").removePrefix("sha256:")
+                return Release(version, asset.optString("browser_download_url"),
+                    digest.takeIf { Regex("[0-9a-f]{64}").matches(it) })
             }
         }
         return null

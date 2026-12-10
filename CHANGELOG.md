@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-10
+
 ### Added
 - Updates: for the .deb, .rpm and Arch packages, **Install** in the update banner downloads the package, checks its checksum and installs it, asking for your password once.
 - Android app: offers newer versions with **Install**, which downloads the APK, checks its checksum and hands it to Android's installer.

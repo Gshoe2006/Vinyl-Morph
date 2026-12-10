@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.3" date="2026-12-10">
+      <description>
+        <p>Updates can be installed from inside the app, the Android app accepts shared photos, the phone page morphs several photos in turn, and 3D models no longer show a line where the front meets the back.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-10">
       <description>
         <p>The phone page links Android browsers to the Android app and lets them see 3D models in your room, and releases are now made automatically.</p>

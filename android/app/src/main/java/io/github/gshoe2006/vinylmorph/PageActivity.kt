@@ -176,14 +176,28 @@ class PageActivity : ComponentActivity() {
         if (!isOwnUrl(url)) return
         Toast.makeText(this, R.string.saving, Toast.LENGTH_SHORT).show()
         thread(name = "save") {
-            val text = try {
+            try {
                 val file = Files.fetch(url, pinned(), Http.fileName(disposition), mime)
-                getString(R.string.saved_to, Files.save(this, file))
+                val saved = Files.save(this, file)
+                runOnUiThread {
+                    if (file.mime.startsWith("model/")) savedModel(saved) else
+                        Toast.makeText(this, getString(R.string.saved_to, saved.folder), Toast.LENGTH_LONG).show()
+                }
             } catch (e: Exception) {
-                getString(R.string.save_failed, e.message ?: e.javaClass.simpleName)
+                val text = getString(R.string.save_failed, e.message ?: e.javaClass.simpleName)
+                runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
             }
-            runOnUiThread { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
         }
+    }
+
+    /** A saved 3D model can be opened in another app straight away. */
+    private fun savedModel(saved: Saved) {
+        if (isFinishing) return
+        AlertDialog.Builder(this)
+            .setMessage(getString(R.string.saved_to, saved.folder))
+            .setPositiveButton(R.string.open) { _, _ -> OpenWith.view(this, saved.uri, saved.mime) }
+            .setNegativeButton(android.R.string.ok, null)
+            .show()
     }
 
     fun share(url: String, filename: String?) {
@@ -207,18 +221,23 @@ class PageActivity : ComponentActivity() {
         }
     }
 
-    /** Google's Scene Viewer fetches the model itself, from a link that
-     *  needs no session (webui's /ar/<token>.glb). Over HTTPS it would refuse
-     *  the computer's own certificate, so the app fetches the model and hands
-     *  it over from this phone instead. */
+    /** Shows the model in your room: in the app's own AR viewer where the
+     *  phone has ARCore, else in Google's viewer. The app fetches the model
+     *  itself, with the page's login and the pinned certificate. */
     fun viewInRoom(url: String) {
-        if (!Addresses.isHttps(url)) return openViewer(url)
         Toast.makeText(this, R.string.ar_preparing, Toast.LENGTH_SHORT).show()
         thread(name = "ar") {
             try {
-                val model = Files.fetch(url, pinned(), "model.glb", "model/gltf-binary")
-                val local = LocalModel.serve(model.bytes)
-                runOnUiThread { openViewer(local) }
+                val model = Files.fetch(url, pinned(), "model.glb", OpenWith.GLB)
+                if (ArActivity.supported(this)) {
+                    val file = OpenWith.cacheFile(this).apply { writeBytes(model.bytes) }
+                    runOnUiThread { ArActivity.open(this, file) }
+                } else {
+                    // Google's viewer fetches the model itself. Over HTTPS it would
+                    // refuse the computer's own certificate, so serve it from here.
+                    val link = if (Addresses.isHttps(url)) LocalModel.serve(model.bytes) else url
+                    runOnUiThread { openViewer(link) }
+                }
             } catch (e: Exception) {
                 runOnUiThread {
                     Toast.makeText(this, getString(R.string.ar_failed, e.message ?: e.javaClass.simpleName),

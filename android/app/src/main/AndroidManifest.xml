@@ -16,7 +16,16 @@
         </intent>
         <package android:name="com.google.android.googlequicksearchbox" />
         <package android:name="com.google.ar.core" />
+        <!-- Apps that can open a saved 3D model -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="model/*" />
+        </intent>
     </queries>
+
+    <!-- AR is optional: phones without ARCore still get the rest of the app -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
 
     <application
         android:allowBackup="true"
@@ -49,6 +58,12 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".ArActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false"
+            android:theme="@style/Theme.VinylMorph.Ar" />
 
         <receiver
             android:name=".InstallResult"

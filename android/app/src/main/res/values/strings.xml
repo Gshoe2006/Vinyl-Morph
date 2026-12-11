@@ -37,8 +37,14 @@
     <string name="share_failed">Couldn\'t share it: %1$s</string>
     <string name="saving">Saving…</string>
     <string name="ar_preparing">Opening the AR viewer…</string>
+    <string name="ar_close">Close</string>
+    <string name="ar_open_with">Open in another app</string>
+    <string name="ar_hint_placed">Tap to move it. Pinch to resize, twist to turn.</string>
+    <string name="open_model_with">Open the 3D model with</string>
+    <string name="open">Open</string>
+    <string name="no_model_app">No app on this phone opens 3D models. Install a 3D viewer from the Play Store, or open the saved model on your computer.</string>
     <string name="ar_failed">Couldn\'t get the 3D model: %1$s</string>
-    <string name="no_ar">To see it in your room, install the Google app or Google Play Services for AR.</string>
+    <string name="no_ar">This phone can\'t show 3D models in your room. Save the 3D model to open it in another app.</string>
 
     <!-- Certificates -->
     <string name="trust_title">Trust this computer?</string>

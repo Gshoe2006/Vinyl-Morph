@@ -12,6 +12,9 @@ import java.io.File
 /** A file fetched from the computer. */
 class Fetched(val name: String, val mime: String, val bytes: ByteArray)
 
+/** A file saved on the phone: the folder, for the message, and where it is. */
+class Saved(val folder: String, val uri: Uri, val mime: String)
+
 object Files {
     /** Downloads `url` from the computer (with the page's cookie and the
      *  pinned certificate). Blocks. */
@@ -31,8 +34,8 @@ object Files {
     }
 
     /** Saves to the phone's Pictures, Movies or Download folder, in
-     *  "Vinyl-Morph". Returns where, for the message. */
-    fun save(context: Context, file: Fetched): String {
+     *  "Vinyl-Morph". */
+    fun save(context: Context, file: Fetched): Saved {
         val (collection, folder) = when {
             file.mime.startsWith("image/") ->
                 MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_PICTURES
@@ -57,7 +60,7 @@ object Files {
             resolver.delete(uri, null, null)
             throw e
         }
-        return path
+        return Saved(path, uri, file.mime)
     }
 
     /** `name`, or "name (2).ext" and so on if the folder already has it.

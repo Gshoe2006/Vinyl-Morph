@@ -160,7 +160,8 @@ The browser page above works on any phone. On Android there's also a small app (
 - **Take a photo** opens the camera; **Choose a photo** opens Android's photo picker.
 - From the gallery or camera app, **Share → Vinyl-Morph** opens the page with those photos already chosen (up to 20).
 - **Save** puts results in the phone's Pictures, Movies (turntable videos) or Download (3D models) folder, under `Vinyl-Morph`; **Share** opens Android's share menu.
-- Tapping the picture under a 3D model opens it in Google's AR viewer, to see the toy in your room. This needs the Google app or Google Play Services for AR. With encryption on, the viewer won't accept the computer's own certificate, so the app fetches the model itself and hands it over from the phone.
+- Tapping a 3D model (the turning model or the picture under it) opens the app's own AR viewer, to see the toy in your room, with encryption on or off. Point the phone at the floor or a table, tap to place the toy, tap again to move it, and pinch or twist to resize or turn it. It needs Google Play Services for AR (ARCore), which the viewer offers to install; phones without ARCore get Google's AR viewer instead.
+- **Open in another app** in the AR viewer, or **Open** after saving a 3D model, opens the `.glb` in a 3D viewer on the phone.
 - If the computer goes to sleep or Phone Access is turned off while the app is in the background, the app says so when you come back to it.
 - Once a day the app checks GitHub for a newer release and offers to install it: it downloads the APK, checks it against the checksum GitHub publishes, and hands it to Android's installer (Android asks once to let the app install updates). Update Vinyl-Morph on the computer too, so the two match.
 - With **Encrypt the connection** on, the app asks once whether to trust the computer's certificate and then accepts only that one (it warns if it changes).

@@ -1,0 +1,148 @@
+package io.github.gshoe2006.vinylmorph
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.google.ar.core.Anchor
+import com.google.ar.core.ArCoreApk
+import io.github.sceneview.ar.PlacementController
+import io.github.sceneview.ar.PlacementScene
+import io.github.sceneview.math.Position
+import io.github.sceneview.rememberEngine
+import io.github.sceneview.rememberModelLoader
+import java.io.File
+
+/**
+ * Shows a 3D model in your room with ARCore, inside the app. Google's AR
+ * viewer closes itself on some phones (seen on Android 17), so the app no
+ * longer depends on it. Tap a surface to place the toy, tap again to move it;
+ * pinch and twist to resize and turn it.
+ */
+class ArActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val model = intent.getStringExtra(EXTRA_MODEL)?.let(::File)?.takeIf { it.isFile } ?: return finish()
+        setContent {
+            Viewer(
+                model = model,
+                onClose = { finish() },
+                onOpenWith = { OpenWith.model(this, model) },
+            )
+        }
+    }
+
+    companion object {
+        private const val EXTRA_MODEL = "model"
+
+        /** Whether this phone can run ARCore (it may still need installing,
+         *  which the viewer offers). False when unsure, so the caller falls back. */
+        fun supported(context: Context): Boolean = try {
+            val availability = ArCoreApk.getInstance().checkAvailability(context)
+            availability.isSupported ||
+                availability == ArCoreApk.Availability.UNKNOWN_CHECKING
+        } catch (e: Exception) {
+            false
+        }
+
+        fun open(context: Context, model: File) {
+            context.startActivity(Intent(context, ArActivity::class.java).putExtra(EXTRA_MODEL, model.path))
+        }
+    }
+}
+
+@Composable
+private fun Viewer(model: File, onClose: () -> Unit, onOpenWith: () -> Unit) {
+    val engine = rememberEngine()
+    val modelLoader = rememberModelLoader(engine)
+    var controller by remember { mutableStateOf<PlacementController?>(null) }
+    var placed by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize()) {
+        PlacementScene(
+            modifier = Modifier.fillMaxSize(),
+            engine = engine,
+            modelLoader = modelLoader,
+            coaching = true,
+            onPlaced = { anchor: Anchor ->
+                placed = true
+                // Each tap makes a new anchor; only the newest shows the toy,
+                // so tapping again moves it.
+                if (controller?.anchors?.lastOrNull() == anchor) {
+                    val instance = remember(anchor) { modelLoader.createModelInstance(model) }
+                    AnchorNode(anchor = anchor) {
+                        ModelNode(
+                            modelInstance = instance,
+                            centerOrigin = Position(0f, -1f, 0f),  // stand on the surface
+                            isEditable = true,
+                        )
+                    }
+                }
+            },
+            content = { controller = it },
+        )
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .safeDrawingPadding()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Chip(stringResource(R.string.ar_close), onClose)
+            Spacer(Modifier.weight(1f))
+            Chip(stringResource(R.string.ar_open_with), onOpenWith)
+        }
+
+        if (placed) {
+            BasicText(
+                stringResource(R.string.ar_hint_placed),
+                style = TextStyle(color = Color.White, fontSize = 14.sp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .safeDrawingPadding()
+                    .padding(bottom = 24.dp)
+                    .background(Color(0x99000000), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Chip(label: String, onClick: () -> Unit) {
+    BasicText(
+        label,
+        style = TextStyle(color = Color.White, fontSize = 15.sp),
+        modifier = Modifier
+            .background(Color(0x99000000), RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+}

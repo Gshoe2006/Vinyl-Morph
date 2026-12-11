@@ -3,4 +3,6 @@
     <!-- Photos taken with the camera, and files being shared -->
     <cache-path name="camera" path="camera/" />
     <cache-path name="shared" path="shared/" />
+    <!-- The 3D model in the AR viewer, for "Open in another app" -->
+    <cache-path name="models" path="models/" />
 </paths>

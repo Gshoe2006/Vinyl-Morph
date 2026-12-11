@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-11
+
+### Added
+- The Android app has its own AR viewer, built on ARCore, for seeing a 3D model in your room. Google's AR viewer closes straight away on some phones (seen on Android 17), so the app no longer depends on it. Tap to place the toy, tap again to move it, and pinch or twist to resize or turn it. It works with encryption on or off.
+- **Open in another app** in the AR viewer, and **Open** after saving a 3D model, open the `.glb` in a 3D viewer on the phone.
+
+### Changed
+- The Android app is now about 17 MB, up from about 1 MB, for the AR viewer's 3D renderer.
+
 ## [0.7.5] - 2026-12-10
 
 ### Fixed

@@ -152,6 +152,15 @@ Without the window, `vinyl-morph --cli --serve` (or `./run.sh --cli --serve`) do
 - The page is plain HTTP unless you turn on **Encrypt the connection (HTTPS)** (`--https` on the command line). Encrypted, the phone also offers a **Share** button. The certificate is this computer's own, so the phone's browser warns about it the first time: choose to continue (Chrome: *Advanced → Proceed*; Safari: *Show Details → visit this website*). It's kept in `~/.config/vinyl-morph`, so the warning doesn't come back unless the computer's address changes. HTTPS needs the `openssl` command, which most Linux systems have. Either way, use it on a network you trust (your home Wi-Fi).
 - If the phone can't reach the address, a firewall on the computer is probably blocking port 8765. With ufw (CachyOS's default): `sudo ufw allow 8765/tcp`; with firewalld (Fedora): `sudo firewall-cmd --add-port=8765/tcp`. The Android app also finds the computer by itself on UDP port 8766; if that's blocked too, allow it the same way (`sudo ufw allow 8766/udp`), or scan the QR code instead.
 
+### Away from home
+Phone Access is meant for your home network, but with [Tailscale](https://tailscale.com) (a free private network between your own devices) the phone can reach the computer from anywhere:
+
+1. Install Tailscale on the computer and on the phone, and sign in to the same account on both.
+2. Turn on Phone Access. The window shows a second address, **Away from home (Tailscale)**, such as `http://100.101.7.42:8765` (the command line prints it too).
+3. On the phone, with Tailscale on, open that address in the browser, or in the Android app tap **Enter address** and type it. The app remembers it next to the home address.
+
+The PIN still keeps others out, and only your own devices can reach a Tailscale address. The computer has to be on and awake, with Vinyl-Morph open. With **Encrypt the connection** on, the browser warns about the certificate at the new address too.
+
 ### Android app
 The browser page above works on any phone. On Android there's also a small app (`android/`), which wraps the same page:
 
@@ -159,14 +168,15 @@ The browser page above works on any phone. On Android there's also a small app (
 - On Android 17 and later, the app asks for local network access the first time (Android lists it under nearby devices). It needs it to reach the computer.
 - **Take a photo** opens the camera; **Choose a photo** opens Android's photo picker.
 - From the gallery or camera app, **Share → Vinyl-Morph** opens the page with those photos already chosen (up to 20).
+- If the computer can't be reached (it's off, or you're out), shared photos are kept for later, and **Choose photos for later** on the first screen adds more. They open on the page, ready to morph, the next time the app finds the computer.
 - **Save** puts results in the phone's Pictures, Movies (turntable videos) or Download (3D models) folder, under `Vinyl-Morph`; **Share** opens Android's share menu.
-- Tapping a 3D model (the turning model or the picture under it) opens the app's own AR viewer, to see the toy in your room, with encryption on or off. Point the phone at the floor or a table, tap to place the toy, tap again to move it, and pinch or twist to resize or turn it. It needs Google Play Services for AR (ARCore), which the viewer offers to install; phones without ARCore get Google's AR viewer instead.
+- Tapping a 3D model (the turning model or the picture under it) opens the app's own AR viewer, to see the toy in your room, with encryption on or off. Point the phone at the floor or a table, tap to place the toy, tap again to move it, and pinch or twist to resize or turn it. It needs Google Play Services for AR (ARCore), which the viewer offers to install; phones without ARCore get Google's AR viewer instead. Once the toy is placed, the round shutter button saves a photo of it in the room to Pictures/Vinyl-Morph, and offers to share it.
 - **Open in another app** in the AR viewer, or **Open** after saving a 3D model, opens the `.glb` in a 3D viewer on the phone.
 - If the computer goes to sleep or Phone Access is turned off while the app is in the background, the app says so when you come back to it.
 - Once a day the app checks GitHub for a newer release and offers to install it: it downloads the APK, checks it against the checksum GitHub publishes, and hands it to Android's installer (Android asks once to let the app install updates). Update Vinyl-Morph on the computer too, so the two match.
 - With **Encrypt the connection** on, the app asks once whether to trust the computer's certificate and then accepts only that one (it warns if it changes).
 
-To install it, scan the **Android App** QR code in the Phone Access window with the phone, or download the APK from the [releases page](https://github.com/Gshoe2006/Vinyl-Morph/releases); Android asks once to allow installing from your browser. The app needs Android 10 or later. To build it, install Android Studio (or the Android SDK 37 and JDK 17) and run `./gradlew assembleRelease` in `android/`. Releases attach a signed APK when the signing key is set up in the repository's secrets.
+To install it, scan the **Android App** QR code in the Phone Access window with the phone, or download the APK from the [releases page](https://github.com/Gshoe2006/Vinyl-Morph/releases); Android asks once to allow installing from your browser. `Vinyl-Morph-<version>.apk` works on any phone; the ones named for a chip type are about 10 MB instead of 17 (`arm64-v8a` suits nearly every phone from the last several years), and the app's own updates pick the right one. The app needs Android 10 or later. To build it, install Android Studio (or the Android SDK 37 and JDK 17) and run `./gradlew assembleRelease` in `android/`. Releases attach a signed APK when the signing key is set up in the repository's secrets.
 
 Releases are made by CI: when a push to `main` brings a version in `core.py` that has no tag yet, the Packages workflow builds everything, creates the `v<version>` tag and release with that version's notes from `CHANGELOG.md`, and attaches the packages. Pushing a `v*` tag by hand does the same. To publish each release to the AUR as well, add an SSH key to an AUR account and save the private key as the repository secret `AUR_SSH_KEY`; the workflow then pushes the new PKGBUILD to the `vinyl-morph` AUR package (the first push creates it). Without the secret it skips that step.
 

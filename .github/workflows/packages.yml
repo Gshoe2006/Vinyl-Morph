@@ -197,10 +197,21 @@ jobs:
           else
             SUFFIX="-test-key"
           fi
+          # Fetch the build's plugins and libraries first, with retries: a download
+          # that fails now and then shouldn't fail the build.
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon --quiet :app:dependencies --configuration releaseRuntimeClasspath >/dev/null && break
+            [ "$attempt" = 3 ] && exit 1
+            echo "Fetching the dependencies failed; trying again"; sleep 30
+          done
           ./gradlew --no-daemon testDebugUnitTest lint assembleRelease
           VERSION="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' ../core.py)"
           mkdir -p ../dist
-          cp app/build/outputs/apk/release/app-release.apk "../dist/Vinyl-Morph-$VERSION$SUFFIX.apk"
+          # One APK with every chip type, and one per chip type (about half the size)
+          cp app/build/outputs/apk/release/app-universal-release.apk "../dist/Vinyl-Morph-$VERSION$SUFFIX.apk"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "app/build/outputs/apk/release/app-$abi-release.apk" "../dist/Vinyl-Morph-$VERSION-$abi$SUFFIX.apk"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
@@ -233,6 +244,13 @@ jobs:
                  --title "Vinyl-Morph ${TAG#v}" --notes-file notes.md
           # An APK signed with a throwaway key can't be updated later: keep it off the release.
           rm -f dist/*-test-key.apk
+          # The APK with every chip type goes up first: the app before 0.7.7 updates
+          # to the first APK a release lists, which has to work on any phone.
+          all="dist/Vinyl-Morph-${TAG#v}.apk"
+          if [ -f "$all" ]; then
+            gh release upload "$TAG" "$all" --repo "$GITHUB_REPOSITORY" --clobber
+            rm "$all"
+          fi
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
 
   aur:

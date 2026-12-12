@@ -632,6 +632,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.phone_server: Optional[webui.PhoneServer] = None
         self.phone_morphing = False  # a photo from a phone is being morphed
         self._phone_rows = None  # rows of an open Phone Access dialog
+        self._phone_away_row = None  # its Tailscale address, when this computer has one
         self._phone_problem: Optional[str] = None  # why phone access couldn't start
 
         # Mask for the loaded photo: rembg's, and whether the user painted it.
@@ -3343,6 +3344,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         state_row.set_visible(on or bool(self._phone_problem))
         if not on and self._phone_problem:
             state_row.set_subtitle(self._phone_problem)
+        away = self.phone_server.away_url() if on else None
+        if self._phone_away_row is not None:
+            self._phone_away_row.set_visible(away is not None)
+            if away:
+                self._phone_away_row.set_subtitle(away)
         if on:
             address_row.set_subtitle(self.phone_server.url())
             pin_row.set_subtitle(self.phone_server.pin)
@@ -3379,6 +3385,16 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         copy_btn.add_css_class("flat")
         copy_btn.connect("clicked", lambda _b: self.get_clipboard().set(address_row.get_subtitle()))
         address_row.add_suffix(copy_btn)
+        away_row = Adw.ActionRow(title="Away from home (Tailscale)")
+        away_row.set_subtitle_selectable(True)
+        away_row.set_tooltip_text("A phone on your Tailscale network can open this address from anywhere")
+        away_copy = Gtk.Button.new_from_icon_name("edit-copy-symbolic")
+        away_copy.set_valign(Gtk.Align.CENTER)
+        away_copy.set_tooltip_text("Copy the address")
+        away_copy.add_css_class("flat")
+        away_copy.connect("clicked", lambda _b: self.get_clipboard().set(away_row.get_subtitle()))
+        away_row.add_suffix(away_copy)
+        away_row.set_visible(False)
         pin_row = Adw.ActionRow(title="PIN")
         pin_row.set_subtitle_selectable(True)
         new_pin_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic")
@@ -3393,10 +3409,11 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             "Lets the phone share results. Its browser warns about this computer's own "
             "certificate the first time: choose to continue.",
             self.phone_https)
-        for row in (switch_row, address_row, pin_row, state_row, https_row):
+        for row in (switch_row, address_row, away_row, pin_row, state_row, https_row):
             group.add(row)
         page.add(group)
         self._phone_rows = (switch, address_row, pin_row, state_row)
+        self._phone_away_row = away_row
         self._phone_https_switch = https_switch
 
         def https_toggled(*_args):
@@ -3459,6 +3476,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         def forget_rows(*_args):
             self._phone_rows = None
+            self._phone_away_row = None
             return False
 
         if hasattr(Adw, "PreferencesDialog"):  # libadwaita 1.5+

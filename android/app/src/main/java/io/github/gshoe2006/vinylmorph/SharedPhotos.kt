@@ -28,12 +28,18 @@ object SharedPhotos {
         } else {
             listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
         }
-        val dir = File(context.cacheDir, "shared")
-        dir.deleteRecursively()  // photos shared earlier have been taken, or abandoned
+        return copy(context, uris, intent.type, "shared")
+    }
+
+    /** Copies photos the app may read only for now (shared, or picked) into
+     *  the cache folder `folder`, emptied first; returns their paths. */
+    fun copy(context: Context, uris: List<Uri>, fallbackType: String?, folder: String): List<String> {
+        val dir = File(context.cacheDir, folder)
+        dir.deleteRecursively()  // photos copied earlier have been taken, or abandoned
         dir.mkdirs()
         val out = ArrayList<String>()
         for ((i, uri) in uris.take(MAX_PHOTOS).withIndex()) {
-            val type = context.contentResolver.getType(uri) ?: intent.type ?: "image/jpeg"
+            val type = context.contentResolver.getType(uri) ?: fallbackType ?: "image/jpeg"
             if (!type.startsWith("image/")) continue
             val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: "jpg"
             val file = File(dir, "photo-${i + 1}.$ext")

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+- The Android app's AR viewer has a shutter button: it saves a photo of the toy in your room to Pictures/Vinyl-Morph and offers to share it.
+- Photos for later: when the Android app can't reach the computer, shared photos are kept, and **Choose photos for later** adds more. They open on the page the next time the computer is found.
+- Away from home: with Tailscale on the computer and the phone, the Phone Access window (and `--serve`) shows the computer's Tailscale address, which the phone can open from anywhere. The README explains how.
+- Releases also attach an Android APK per chip type, about 10 MB instead of 17; the app's updates pick the one for the phone.
+
+### Changed
+- CI fetches the Android build's dependencies with retries, so a download that fails now and then doesn't fail the build.
+
 ## [0.7.6] - 2026-12-11
 
 ### Added

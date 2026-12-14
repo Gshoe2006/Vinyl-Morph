@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.9" date="2026-12-14">
+      <description>
+        <p>The Android app films the toy in your room, sizes and resets it, says when your toys are ready, and keeps them on the phone.</p>
+      </description>
+    </release>
     <release version="0.7.8" date="2026-12-14">
       <description>
         <p>Android fixes: older versions of the app update to the APK that works on any phone, and photos kept for later no longer replace one another.</p>

@@ -1586,6 +1586,7 @@ async function morph(list) {
   const fmt = (p) => p[0].toFixed(4) + "," + p[1].toFixed(4);
   stopBatch = false;
   batch = list.length > 1 ? { total: list.length, done: 0, started: Date.now(), current: 0 } : null;
+  const total = list.length;
   let last = null, lastUrl = "", failures = [];
   for (let i = 0; i < list.length && !stopBatch; i++) {
     const it = list[i];
@@ -1596,6 +1597,7 @@ async function morph(list) {
     }
     batchPrefix = batch ? "Photo " + (items.indexOf(it) + 1) + " of " + items.length + ": " : "";
     if (batch) { batch.current = Date.now(); syncOverall(0); }
+    appBusy(total > 1 ? "Morphing photo " + (i + 1) + " of " + total : "Morphing your photo");
     setBusy(true, batchPrefix + "Uploading the photo...");
     let s;
     try {
@@ -1611,6 +1613,7 @@ async function morph(list) {
     if (batch) batch.done++;
     if (s.state === "done") {
       it.outcome = "done"; last = s; lastUrl = it.url;
+      appKeep(s);
       if (batch) loadRecent();  // finished ones show up below as they come
     } else if (s.state === "failed") {
       it.outcome = "failed"; failures.push(batchPrefix + s.message);
@@ -1619,11 +1622,44 @@ async function morph(list) {
   }
   batchPrefix = ""; batch = null;
   setBusy(false); drawStrip();
+  appFinished(list, failures, total);
   showError("form-error", failures.join("\n"));
   const failed = items.filter((it) => it.outcome === "failed").length;
   $("retry-row").hidden = items.length < 2 || failed === 0;
   $("retry").textContent = failed === 1 ? "Retry the failed photo" : "Retry the " + failed + " failed photos";
   if (last) showResult(last, lastUrl);
+}
+
+// The Android app keeps itself awake while photos are morphed (or Android
+// would pause the page, and a batch with it) and says when they're done.
+function appBusy(text) {
+  const app = window.VinylMorphApp;
+  if (app && typeof app.busy === "function") app.busy(text);
+}
+
+// The app keeps its own copy of each toy, for when this computer has forgotten it
+function appKeep(s) {
+  const app = window.VinylMorphApp;
+  if (app && typeof app.keep === "function")
+    app.keep(location.origin + "/api/jobs/" + s.id + "/result", "vinyl-morph-" + s.seed + ".png");
+}
+
+function appFinished(list, failures, total) {
+  const app = window.VinylMorphApp;
+  if (!app || typeof app.finished !== "function") return;
+  const done = list.filter((it) => it.outcome === "done").length;
+  const failed = list.filter((it) => it.outcome === "failed").length;
+  let title = "", text = "";
+  if (done === 0 && failed === 0) {
+    // cancelled: nothing to say
+  } else if (total === 1) {
+    title = done ? "Your toy is ready" : "The morph didn't work";
+    text = done ? "Tap to see it." : (failures[0] || "Tap to try again.");
+  } else {
+    title = done === 1 ? "1 of " + total + " toys is ready" : done + " of " + total + " toys are ready";
+    text = failed ? failed + " didn't work. Tap to see them." : "Tap to see them.";
+  }
+  app.finished(title, text);
 }
 
 // Overall progress through a batch: photos done plus the current one's share,

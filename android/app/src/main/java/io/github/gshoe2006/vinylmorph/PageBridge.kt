@@ -15,6 +15,24 @@ class PageBridge(private val page: PageActivity) {
         if (page.isOwnUrl(url)) page.runOnUiThread { page.viewInRoom(url) }
     }
 
+    /** A finished toy (its PNG on the computer), to keep on the phone. */
+    @JavascriptInterface
+    fun keep(url: String, name: String) {
+        if (page.isOwnUrl(url)) page.runOnUiThread { page.keep(url, name) }
+    }
+
+    /** Photos are being morphed: keep the app running, with this text showing. */
+    @JavascriptInterface
+    fun busy(text: String) {
+        page.runOnUiThread { page.busy(text) }
+    }
+
+    /** The morphing is over; `title` empty when there's nothing to say (cancelled). */
+    @JavascriptInterface
+    fun finished(title: String, text: String) {
+        page.runOnUiThread { page.finished(title, text) }
+    }
+
     /** Photos shared into the app, waiting for the page to take them. */
     @JavascriptInterface
     fun sharedCount(): Int = page.shared.size

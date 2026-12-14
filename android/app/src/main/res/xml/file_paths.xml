@@ -5,4 +5,6 @@
     <cache-path name="shared" path="shared/" />
     <!-- The 3D model in the AR viewer, for "Open in another app" -->
     <cache-path name="models" path="models/" />
+    <!-- Toys kept on the phone, for sharing -->
+    <files-path name="results" path="results/" />
 </paths>

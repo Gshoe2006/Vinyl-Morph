@@ -1,5 +1,6 @@
 package io.github.gshoe2006.vinylmorph
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -8,6 +9,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -25,6 +27,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -47,6 +50,10 @@ class PageActivity : ComponentActivity() {
     private val pickPhoto = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         deliver(uri)
     }
+    /** Asked the first time photos are morphed: for "your toy is ready". */
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    /** Whether the page is on screen: then a finished morph needs no notification. */
+    private var onScreen = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -104,6 +111,8 @@ class PageActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        onScreen = true
+        Notifications.clearDone(this)
         web.onResume()
         val opened = viewerOpenedAt
         viewerOpenedAt = 0L
@@ -141,12 +150,14 @@ class PageActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        onScreen = false
         web.onPause()
         CookieManager.getInstance().flush()  // keep the PIN session if Android closes the app
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (isFinishing) MorphService.stop(this)
         pendingFiles?.onReceiveValue(null)
         pendingFiles = null
         if (::web.isInitialized) web.destroy()
@@ -169,6 +180,36 @@ class PageActivity : ComponentActivity() {
     }
 
     private fun pinned() = computers.trusted(base)
+
+    // Morphing in the background ------------------------------------------
+
+    fun busy(text: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            val prefs = getSharedPreferences("app", MODE_PRIVATE)
+            if (!prefs.getBoolean("asked_notifications", false)) {
+                prefs.edit { putBoolean("asked_notifications", true) }
+                askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        MorphService.busy(this, text, base)
+    }
+
+    /** Keeps a copy of a finished toy, so it stays after the computer forgets it. */
+    fun keep(url: String, name: String) {
+        thread(name = "keep") {
+            try {
+                Kept.add(this, name, Files.fetch(url, pinned(), name, "image/png").bytes)
+            } catch (e: Exception) {
+                // the page still has it; nothing to tell
+            }
+        }
+    }
+
+    fun finished(title: String, text: String) {
+        MorphService.stop(this)
+        if (title.isNotEmpty() && !onScreen) Notifications.done(this, title, text, base)
+    }
 
     // Saving and sharing ---------------------------------------------------
 

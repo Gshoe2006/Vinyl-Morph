@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-12-14
+
+### Added
+- The Android app's AR viewer films too: hold the shutter button for a video of the toy in your room (up to a minute, saved to Movies/Vinyl-Morph); tap it for a photo as before.
+- AR **Size** (10 cm, 30 cm or 1 m tall) and **Reset** buttons.
+- The Android app keeps going while photos are morphed in the background, with an ongoing notification, and says when they're done ("Your toy is ready"). Batches carry on too.
+- **Your toys** in the Android app: the last 30 toys made from the phone, kept on it, to save, share or delete after the computer has forgotten them.
+
 ## [0.7.8] - 2026-12-14
 
 ### Fixed

@@ -89,6 +89,9 @@ class MainActivity : ComponentActivity() {
         findViewById<Button>(R.id.later).setOnClickListener {
             pickLater.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
+        findViewById<Button>(R.id.kept).setOnClickListener {
+            startActivity(Intent(this, ResultsActivity::class.java))
+        }
         showWaiting()
 
         showComputers()
@@ -159,6 +162,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun showWaiting() {
+        val kept = Kept.list(this).size
+        findViewById<Button>(R.id.kept).apply {
+            visibility = if (kept > 0) View.VISIBLE else View.GONE
+            text = getString(R.string.kept_open, kept)
+        }
         val count = Waiting.paths(this).size
         waiting.visibility = if (count > 0) View.VISIBLE else View.GONE
         if (count > 0) waiting.text = resources.getQuantityString(R.plurals.waiting_count, count, count)

@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Installing its own updates; Android asks the user to allow it once -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Staying awake while the computer morphs photos, and saying when they're done -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Opening the camera app and Google's AR viewer -->
     <queries>
@@ -64,6 +68,15 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:exported="false"
             android:theme="@style/Theme.VinylMorph.Ar" />
+
+        <activity
+            android:name=".ResultsActivity"
+            android:exported="false" />
+
+        <service
+            android:name=".MorphService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <receiver
             android:name=".InstallResult"

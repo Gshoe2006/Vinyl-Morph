@@ -795,6 +795,15 @@ def test_the_page_lets_the_android_app_share_and_open_ar():
     assert "APP.share(" in webui.PAGE and "APP.viewInRoom(" in webui.PAGE
 
 
+def test_the_page_tells_the_android_app_about_morphs():
+    # It keeps the app awake while morphing, says when it's done, and hands
+    # over each finished toy, and only calls what the installed app has.
+    for call in ("app.busy(", "app.finished(", "app.keep("):
+        assert call in webui.PAGE
+    for check in ("typeof app.busy ", "typeof app.finished ", "typeof app.keep "):
+        assert check in webui.PAGE
+
+
 def test_android_browsers_are_offered_the_app_and_ar():
     url = webui.android_apk_url()
     assert url.endswith(f"/v{webui.__version__}/Vinyl-Morph-{webui.__version__}.apk")

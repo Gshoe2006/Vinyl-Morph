@@ -35,11 +35,18 @@ object Files {
 
     /** Saves to the phone's Pictures, Movies or Download folder, in
      *  "Vinyl-Morph". */
-    fun save(context: Context, file: Fetched): Saved {
+    fun save(context: Context, file: Fetched): Saved =
+        save(context, file.name, file.mime) { it.write(file.bytes) }
+
+    /** The same, copying `source` without reading it all into memory (a video). */
+    fun save(context: Context, source: File, name: String, mime: String): Saved =
+        save(context, name, mime) { out -> source.inputStream().use { it.copyTo(out) } }
+
+    private fun save(context: Context, name: String, mime: String, write: (java.io.OutputStream) -> Unit): Saved {
         val (collection, folder) = when {
-            file.mime.startsWith("image/") ->
+            mime.startsWith("image/") ->
                 MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_PICTURES
-            file.mime.startsWith("video/") ->
+            mime.startsWith("video/") ->
                 MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MOVIES
             else ->
                 MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_DOWNLOADS
@@ -47,20 +54,20 @@ object Files {
         val path = "$folder/Vinyl-Morph"
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, freeName(context, collection, path, file.name))
-            put(MediaStore.MediaColumns.MIME_TYPE, file.mime)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, freeName(context, collection, path, name))
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
             put(MediaStore.MediaColumns.RELATIVE_PATH, path)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values) ?: throw java.io.IOException("the phone refused a new file")
         try {
-            resolver.openOutputStream(uri)!!.use { it.write(file.bytes) }
+            resolver.openOutputStream(uri)!!.use(write)
             resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
         } catch (e: Exception) {
             resolver.delete(uri, null, null)
             throw e
         }
-        return Saved(path, uri, file.mime)
+        return Saved(path, uri, mime)
     }
 
     /** `name`, or "name (2).ext" and so on if the folder already has it.

@@ -117,6 +117,15 @@
             android:layout_marginTop="10dp"
             android:text="@string/enter_address" />
 
+        <!-- Toys made from this phone, kept on it -->
+        <Button
+            android:id="@+id/kept"
+            style="@style/Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:visibility="gone" />
+
         <!-- Photos kept for when the computer is found again -->
         <TextView
             android:id="@+id/waiting"

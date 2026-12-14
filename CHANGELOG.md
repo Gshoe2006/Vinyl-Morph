@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-12-14
+
 ### Added
 - The Android app's AR viewer films too: hold the shutter button for a video of the toy in your room (up to a minute, saved to Movies/Vinyl-Morph); tap it for a photo as before.
 - AR **Size** (10 cm, 30 cm or 1 m tall) and **Reset** buttons.

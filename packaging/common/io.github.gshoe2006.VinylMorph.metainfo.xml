@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.8" date="2026-12-14">
+      <description>
+        <p>Android fixes: older versions of the app update to the APK that works on any phone, and photos kept for later no longer replace one another.</p>
+      </description>
+    </release>
     <release version="0.7.7" date="2026-12-14">
       <description>
         <p>Photos of the toy in your room from the Android AR viewer, photos kept for later when the computer is off, a Tailscale address for use away from home, and smaller per-chip Android APKs.</p>

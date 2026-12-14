@@ -3,6 +3,7 @@ package io.github.gshoe2006.vinylmorph
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.os.Build
 import androidx.core.content.edit
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -26,7 +27,7 @@ object Updates {
         val current = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: return
         thread(name = "updates", isDaemon = true) {
             val release = try {
-                parse(fetch())
+                parse(fetch(), Build.SUPPORTED_ABIS.toList())
             } catch (e: Exception) {
                 return@thread  // offline, or GitHub is busy: try again next time
             }
@@ -85,21 +86,27 @@ object Updates {
             .show()
     }
 
-    /** The latest release's version and its APK, or null if it has none. */
-    fun parse(json: String): Release? {
+    /** The chip types releases have an APK of their own for. */
+    private val SPLIT_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+
+    /** The latest release's version and its APK, or null if it has none:
+     *  the APK for this phone's chip type (`abis`, best first) if the release
+     *  has one, else the one with all of them. */
+    fun parse(json: String, abis: List<String> = emptyList()): Release? {
         val root = JSONObject(json)
         val version = root.optString("tag_name").removePrefix("v").takeIf { it.isNotBlank() } ?: return null
         val assets = root.optJSONArray("assets") ?: return null
-        for (i in 0 until assets.length()) {
-            val asset = assets.getJSONObject(i)
-            val name = asset.optString("name")
-            if (name.endsWith(".apk") && !name.endsWith("-test-key.apk")) {
-                val digest = asset.optString("digest").removePrefix("sha256:")
-                return Release(version, asset.optString("browser_download_url"),
-                    digest.takeIf { Regex("[0-9a-f]{64}").matches(it) })
-            }
+        val apks = (0 until assets.length()).map { assets.getJSONObject(it) }.filter {
+            val name = it.optString("name")
+            name.endsWith(".apk") && !name.endsWith("-test-key.apk")
         }
-        return null
+        val chosen = abis.firstNotNullOfOrNull { abi ->
+            apks.firstOrNull { it.optString("name").endsWith("-$abi.apk") }
+        } ?: apks.firstOrNull { apk -> SPLIT_ABIS.none { apk.optString("name").endsWith("-$it.apk") } }
+            ?: return null
+        val digest = chosen.optString("digest").removePrefix("sha256:")
+        return Release(version, chosen.optString("browser_download_url"),
+            digest.takeIf { Regex("[0-9a-f]{64}").matches(it) })
     }
 
     /** "0.7.10" is newer than "0.7.9"; missing parts count as 0. */

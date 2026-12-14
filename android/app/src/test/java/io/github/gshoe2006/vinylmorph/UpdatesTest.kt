@@ -37,6 +37,26 @@ class UpdatesTest {
     }
 
     @Test
+    fun picksTheApkForThisPhonesChip() {
+        val json = """{"tag_name":"v0.7.7","assets":[
+            {"name":"Vinyl-Morph-0.7.7.apk","browser_download_url":"https://x/all"},
+            {"name":"Vinyl-Morph-0.7.7-arm64-v8a.apk","browser_download_url":"https://x/arm64"},
+            {"name":"Vinyl-Morph-0.7.7-armeabi-v7a.apk","browser_download_url":"https://x/arm32"},
+            {"name":"Vinyl-Morph-0.7.7-x86_64.apk","browser_download_url":"https://x/x86_64"}]}"""
+        assertEquals("https://x/arm64", Updates.parse(json, listOf("arm64-v8a", "armeabi-v7a"))!!.apkUrl)
+        assertEquals("https://x/arm32", Updates.parse(json, listOf("armeabi-v7a"))!!.apkUrl)
+        // No APK for its chip type, or not known: the one with all of them
+        assertEquals("https://x/all", Updates.parse(json, listOf("riscv64"))!!.apkUrl)
+        assertEquals("https://x/all", Updates.parse(json)!!.apkUrl)
+        // Even when it isn't listed first
+        val allLast = """{"tag_name":"v0.7.7","assets":[
+            {"name":"Vinyl-Morph-0.7.7-arm64-v8a.apk","browser_download_url":"https://x/arm64"},
+            {"name":"Vinyl-Morph-0.7.7.apk","browser_download_url":"https://x/all"}]}"""
+        assertEquals("https://x/all", Updates.parse(allLast, listOf("riscv64"))!!.apkUrl)
+        assertEquals("https://x/arm64", Updates.parse(allLast, listOf("arm64-v8a"))!!.apkUrl)
+    }
+
+    @Test
     fun aReleaseWithoutAnApkIsIgnored() {
         assertNull(Updates.parse("""{"tag_name":"v0.6.6","assets":[{"name":"a.deb","browser_download_url":"u"}]}"""))
         assertNull(Updates.parse("""{"assets":[]}"""))

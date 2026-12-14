@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.7.7" date="2026-12-14">
+      <description>
+        <p>Photos of the toy in your room from the Android AR viewer, photos kept for later when the computer is off, a Tailscale address for use away from home, and smaller per-chip Android APKs.</p>
+      </description>
+    </release>
     <release version="0.7.6" date="2026-12-11">
       <description>
         <p>The Android app has its own AR viewer for seeing a 3D model in your room, and can open saved 3D models in another app.</p>

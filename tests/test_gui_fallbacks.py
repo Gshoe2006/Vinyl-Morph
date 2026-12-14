@@ -264,6 +264,7 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
     if old:
         monkeypatch.setattr(vm, "Adw", OldAdw())
     monkeypatch.setattr(webui, "DEFAULT_PORT", 0)  # any free port
+    monkeypatch.setattr(webui, "tailnet_address", lambda: "100.101.7.42")  # as if on Tailscale
 
     def check(win, result):
         win.open_phone_access()
@@ -277,6 +278,9 @@ def test_phone_access_shares_the_engine_with_the_window(monkeypatch, tmp_path, o
         assert win.phone_server is not None
         assert address_row.get_visible() and address_row.get_subtitle().startswith("http://")
         assert pin_row.get_subtitle() == win.phone_server.pin
+        win._sync_phone_rows()
+        assert win._phone_away_row.get_visible()
+        assert win._phone_away_row.get_subtitle() == f"http://100.101.7.42:{win.phone_server.port}"
         old_pin = win.phone_server.pin
         win.new_phone_pin()
         assert win.phone_server.pin != old_pin and pin_row.get_subtitle() == win.phone_server.pin

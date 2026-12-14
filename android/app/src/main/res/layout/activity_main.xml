@@ -116,5 +116,24 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:text="@string/enter_address" />
+
+        <!-- Photos kept for when the computer is found again -->
+        <TextView
+            android:id="@+id/waiting"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:lineSpacingMultiplier="1.15"
+            android:textColor="@color/muted"
+            android:textSize="15sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/later"
+            style="@style/Button.Secondary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="@string/choose_for_later" />
     </LinearLayout>
 </ScrollView>

@@ -18,13 +18,25 @@ android {
         targetSdk = 37
         versionName = desktopVersion
         versionCode = versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
-        // The AR viewer's native code: phones (ARM) and the emulator (x86_64).
-        // No ARCore phone is 32-bit Intel.
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
-    // Compress the native code in the APK, so the download stays small
-    packaging { jniLibs { useLegacyPackaging = true } }
+    // An APK per chip type (about half the size), plus one with all of them:
+    // phones (ARM) and the emulator (x86_64). No ARCore phone is 32-bit Intel.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            isUniversalApk = true
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true  // compress the native code, so downloads stay small
+            excludes += "lib/x86/**"  // keep 32-bit Intel out of the all-in-one APK too
+        }
+    }
 
     // Release builds are signed with the key in these environment variables
     // (CI keeps them as secrets); without them, a release build uses the debug key.
@@ -76,7 +88,7 @@ dependencies {
     // Seeing a 3D model in your room, without Google's AR viewer (ARCore + Filament)
     implementation("io.github.sceneview:arsceneview:4.79.0")
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))  // 2026.12 needs compileSdk 37.1
     implementation("androidx.compose.foundation:foundation")  // the AR viewer's buttons
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20260814")  // Android's own is a stub in unit tests

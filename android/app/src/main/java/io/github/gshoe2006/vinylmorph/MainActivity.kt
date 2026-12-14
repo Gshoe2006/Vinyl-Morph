@@ -19,6 +19,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -45,6 +46,17 @@ class MainActivity : ComponentActivity() {
     private var error: String? = null
     /** Photos shared into the app, copied to its cache, for the page. */
     private var shared: List<String> = emptyList()
+    private lateinit var waiting: TextView
+    /** Photos chosen to morph later, when the computer is found. */
+    private val pickLater = registerForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(SharedPhotos.MAX_PHOTOS)) { uris ->
+        if (uris.isEmpty()) return@registerForActivityResult
+        thread(name = "later") {
+            val files = SharedPhotos.copy(this, uris, null, "picked")
+            Waiting.keep(this, files)
+            runOnUiThread { showWaiting() }
+        }
+    }
     /** What to do once Android allows reaching the local network. */
     private var afterLocalNetwork: (() -> Unit)? = null
     private val askLocalNetwork = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -73,6 +85,11 @@ class MainActivity : ComponentActivity() {
         searchAgain.setOnClickListener { error = null; search() }
         findViewById<Button>(R.id.scan).setOnClickListener { scan() }
         findViewById<Button>(R.id.enter).setOnClickListener { askAddress() }
+        waiting = findViewById(R.id.waiting)
+        findViewById<Button>(R.id.later).setOnClickListener {
+            pickLater.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }
+        showWaiting()
 
         showComputers()
         val sharing = savedInstanceState == null && SharedPhotos.isShare(intent)
@@ -138,6 +155,13 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Back from allowing installs in Settings: carry on with the update
         Updates.resumePending(this)
+        showWaiting()  // the page may have taken them
+    }
+
+    private fun showWaiting() {
+        val count = Waiting.paths(this).size
+        waiting.visibility = if (count > 0) View.VISIBLE else View.GONE
+        if (count > 0) waiting.text = resources.getQuantityString(R.plurals.waiting_count, count, count)
     }
 
     private fun search() {
@@ -313,8 +337,10 @@ class MainActivity : ComponentActivity() {
         status.visibility = View.GONE
         showComputers()
         val page = Intent(this, PageActivity::class.java).putExtra(PageActivity.EXTRA_URL, computer.url)
-        if (shared.isNotEmpty()) {
-            page.putStringArrayListExtra(PageActivity.EXTRA_SHARED, ArrayList(shared))
+        // Photos waiting since the computer was last out of reach, then any just shared
+        val photos = (Waiting.paths(this) + shared).distinct().take(SharedPhotos.MAX_PHOTOS)
+        if (photos.isNotEmpty()) {
+            page.putStringArrayListExtra(PageActivity.EXTRA_SHARED, ArrayList(photos))
             shared = emptyList()
         }
         val ownTask = SharedPhotos.isShare(intent) && intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0
@@ -332,6 +358,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun failed(text: String) {
+        if (shared.isNotEmpty()) {
+            // Keep the shared photos for when the computer is found again
+            Waiting.keep(this, shared)
+            shared = emptyList()
+            showWaiting()
+        }
         error = text
         status.visibility = View.VISIBLE
         status.text = text

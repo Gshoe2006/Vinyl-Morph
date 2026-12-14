@@ -16,6 +16,7 @@ import random
 import re
 import secrets
 import socket
+import subprocess
 import threading
 import time
 from collections import OrderedDict
@@ -695,6 +696,40 @@ def local_address() -> str:
         sock.close()
 
 
+# Tailscale (and other private networks built on it) give each computer an
+# address in 100.64.0.0/10. A phone on the same private network can reach the
+# page there from anywhere, not only on the home Wi-Fi.
+_TAILNET = (100 << 24 | 64 << 16, 0xFFC00000)  # 100.64.0.0/10
+
+
+def _in_tailnet(address: str) -> bool:
+    try:
+        a, b, c, d = (int(part) for part in address.split("."))
+    except ValueError:
+        return False
+    if not all(0 <= n <= 255 for n in (a, b, c, d)):
+        return False
+    return (a << 24 | b << 16 | c << 8 | d) & _TAILNET[1] == _TAILNET[0]
+
+
+def tailnet_address(ip_output: Optional[str] = None) -> Optional[str]:
+    """This computer's Tailscale address (100.64.0.0/10), or None without one.
+    `ip_output` is what `ip -4 -o addr show` prints (read here when not given)."""
+    if ip_output is None:
+        try:
+            ip_output = subprocess.run(["ip", "-4", "-o", "addr", "show"], capture_output=True,
+                                       text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    for line in ip_output.splitlines():
+        parts = line.split()
+        if "inet" in parts[:-1]:
+            address = parts[parts.index("inet") + 1].split("/")[0]
+            if _in_tailnet(address):
+                return address
+    return None
+
+
 # ------------------------------------------------------------------- HTTPS
 # Optional: phones only offer Share (and some other features) on encrypted
 # pages. The certificate is self-signed, so the phone warns once; it is kept
@@ -818,6 +853,11 @@ class PhoneServer:
 
     def url(self) -> str:
         return f"{'https' if self.https else 'http'}://{local_address()}:{self.port}"
+
+    def away_url(self) -> Optional[str]:
+        """The address on Tailscale, for phones away from home, or None."""
+        address = tailnet_address()
+        return f"{'https' if self.https else 'http'}://{address}:{self.port}" if address else None
 
     def start(self):
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="phone-web", daemon=True)
@@ -1779,9 +1819,11 @@ def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
     note = ("\nThe phone warns about the certificate the first time: it is this computer's own. "
             "Choose to continue (Advanced → Proceed, or Show Details → visit this website)."
             if tls else "")
+    away = server.away_url()
+    away_note = f"\nAway from home, a phone on your Tailscale network can open {away}" if away else ""
     print_fn(f"Phone access is on. On a phone on the same network, scan this code or open\n\n"
              f"    {server.url()}\n\n{qr_text(server.url())}\n\n"
-             f"and enter the PIN {server.pin}. Press Ctrl+C to stop.{note}")
+             f"and enter the PIN {server.pin}. Press Ctrl+C to stop.{away_note}{note}")
     server.start_discovery()
     try:
         server.httpd.serve_forever()

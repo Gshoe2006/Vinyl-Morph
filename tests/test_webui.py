@@ -802,3 +802,30 @@ def test_android_browsers_are_offered_the_app_and_ar():
     # Google's AR viewer, from Chrome on Android, over plain HTTP only
     assert "intent://arvr.google.com/scene-viewer/1.0?file=" in webui.PAGE
     assert 'location.protocol === "http:"' in webui.PAGE
+
+
+IP_OUTPUT = """1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+2: enp14s0    inet 192.168.50.175/24 brd 192.168.50.255 scope global enp14s0\\       valid_lft forever
+4: tailscale0    inet 100.101.7.42/32 scope global tailscale0\\       valid_lft forever preferred_lft forever
+"""
+
+
+def test_the_tailscale_address_is_found():
+    assert webui.tailnet_address(IP_OUTPUT) == "100.101.7.42"
+    # Without Tailscale (and 100.x addresses outside its range): none
+    assert webui.tailnet_address(IP_OUTPUT.replace("100.101.7.42", "100.128.0.1")) is None
+    assert webui.tailnet_address("") is None
+    assert webui.tailnet_address("garbage inet\nmore") is None
+    assert webui._in_tailnet("100.64.0.1") and webui._in_tailnet("100.127.255.254")
+    assert not webui._in_tailnet("100.63.255.255") and not webui._in_tailnet("10.0.0.1")
+    assert not webui._in_tailnet("100.64.0.999") and not webui._in_tailnet("fd7a::1")
+
+
+def test_the_away_address_uses_the_servers_scheme_and_port(monkeypatch):
+    from types import SimpleNamespace
+    plain, encrypted = SimpleNamespace(https=False, port=8765), SimpleNamespace(https=True, port=9000)
+    monkeypatch.setattr(webui, "tailnet_address", lambda: None)
+    assert webui.PhoneServer.away_url(plain) is None
+    monkeypatch.setattr(webui, "tailnet_address", lambda: "100.101.7.42")
+    assert webui.PhoneServer.away_url(plain) == "http://100.101.7.42:8765"
+    assert webui.PhoneServer.away_url(encrypted) == "https://100.101.7.42:9000"

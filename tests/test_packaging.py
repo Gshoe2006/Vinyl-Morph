@@ -86,3 +86,14 @@ def test_the_flatpak_job_cannot_hang_a_release():
     workflow = read(".github", "workflows", "packages.yml")
     flatpak_job = workflow.split("  flatpak:", 1)[1].split("\n  release:", 1)[0]
     assert "timeout-minutes:" in flatpak_job and "timeout 600 flatpak install" in flatpak_job
+
+
+def test_per_chip_apks_sort_after_the_one_for_any_phone():
+    # GitHub lists a release's files by name, and the Android app before 0.7.7
+    # updates to the first APK listed, so that has to be the one for any phone.
+    workflow = read(".github", "workflows", "packages.yml")
+    assert '"../dist/Vinyl-Morph-$VERSION$SUFFIX.apk"' in workflow
+    assert '"../dist/Vinyl-Morph-$VERSION.$abi$SUFFIX.apk"' in workflow
+    names = ["Vinyl-Morph-0.7.8.apk"] + [f"Vinyl-Morph-0.7.8.{abi}.apk"
+                                          for abi in ("arm64-v8a", "armeabi-v7a", "x86_64")]
+    assert min(names, key=str.lower) == "Vinyl-Morph-0.7.8.apk"

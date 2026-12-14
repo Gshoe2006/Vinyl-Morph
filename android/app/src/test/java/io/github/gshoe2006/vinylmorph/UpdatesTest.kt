@@ -57,6 +57,28 @@ class UpdatesTest {
     }
 
     @Test
+    fun readsTheDottedChipNames() {
+        val json = """{"tag_name":"v0.7.8","assets":[
+            {"name":"Vinyl-Morph-0.7.8.apk","browser_download_url":"https://x/all"},
+            {"name":"Vinyl-Morph-0.7.8.arm64-v8a.apk","browser_download_url":"https://x/arm64"},
+            {"name":"Vinyl-Morph-0.7.8.x86_64.apk","browser_download_url":"https://x/x86_64"}]}"""
+        assertEquals("https://x/arm64", Updates.parse(json, listOf("arm64-v8a"))!!.apkUrl)
+        assertEquals("https://x/x86_64", Updates.parse(json, listOf("x86_64"))!!.apkUrl)
+        assertEquals("https://x/all", Updates.parse(json, listOf("riscv64"))!!.apkUrl)
+    }
+
+    @Test
+    fun theApkForAnyPhoneIsListedFirst() {
+        // GitHub lists a release's files by name, ignoring case, and the app
+        // before 0.7.7 updates to the first APK listed.
+        val names = listOf("Vinyl-Morph-0.7.8.x86_64.apk", "vinyl-morph_0.7.8_all.deb",
+            "Vinyl-Morph-0.7.8.armeabi-v7a.apk", "Vinyl-Morph-0.7.8.apk",
+            "Vinyl-Morph-0.7.8.arm64-v8a.apk", "vinyl-morph-0.7.8-1-any.pkg.tar.zst")
+        val firstApk = names.sortedBy { it.lowercase() }.first { it.endsWith(".apk") }
+        assertEquals("Vinyl-Morph-0.7.8.apk", firstApk)
+    }
+
+    @Test
     fun aReleaseWithoutAnApkIsIgnored() {
         assertNull(Updates.parse("""{"tag_name":"v0.6.6","assets":[{"name":"a.deb","browser_download_url":"u"}]}"""))
         assertNull(Updates.parse("""{"assets":[]}"""))

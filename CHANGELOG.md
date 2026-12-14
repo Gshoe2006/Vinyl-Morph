@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-14
+
 ### Added
 - History is kept between sessions: the desktop app's last 24 results and the phone page's last 12 are still there after Vinyl-Morph restarts (in `~/.local/share/vinyl-morph`). Results from an earlier session can be viewed and saved; changing the background or making 3D needs morphing again.
 - **Your toys** in the Android app keeps a toy's 3D model too, once made, so **See it in your room** works with the computer off.

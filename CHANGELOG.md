@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-14
+
 ### Added
 - The Android app's AR viewer has a shutter button: it saves a photo of the toy in your room to Pictures/Vinyl-Morph and offers to share it.
 - Photos for later: when the Android app can't reach the computer, shared photos are kept, and **Choose photos for later** adds more. They open on the page the next time the computer is found.

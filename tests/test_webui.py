@@ -838,3 +838,30 @@ def test_the_away_address_uses_the_servers_scheme_and_port(monkeypatch):
     monkeypatch.setattr(webui, "tailnet_address", lambda: "100.101.7.42")
     assert webui.PhoneServer.away_url(plain) == "http://100.101.7.42:8765"
     assert webui.PhoneServer.away_url(encrypted) == "https://100.101.7.42:9000"
+
+
+def test_finished_results_are_kept_for_after_a_restart(tmp_path):
+    import results_store
+    store = results_store.ResultStore(str(tmp_path / "phone"), webui.KEEP_JOBS)
+    service = webui.MorphService(FakeEngine(), store=store)
+    params, _ = webui.params_from_options({"subject": "corgi"})
+    job = service.submit(Image.new("RGB", (100, 80)), params, 1)
+    wait_for(service, job.id)
+    png = service.get(job.id).png
+    service.stop()
+
+    # Vinyl-Morph restarts: the result is listed again, viewable, not 3D-able
+    again = webui.MorphService(FakeEngine(), store=store)
+    try:
+        recent = again.recent()
+        assert len(recent) == 1
+        assert recent[0]["subject"] == "corgi" and recent[0]["seed"] == job.seed
+        assert recent[0]["model"]["possible"] is False
+        kept = again.get(recent[0]["id"])
+        assert kept.png == png and kept.thumb
+        # New results come after it
+        newer = again.submit(Image.new("RGB", (100, 80)), params, 1)
+        wait_for(again, newer.id)
+        assert [r["id"] for r in again.recent()] == [newer.id, recent[0]["id"]]
+    finally:
+        again.stop()

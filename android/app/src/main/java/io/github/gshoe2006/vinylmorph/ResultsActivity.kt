@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -89,13 +90,28 @@ class ResultsActivity : ComponentActivity() {
     }
 
     private fun open(file: File) {
-        val view = ImageView(this).apply {
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content.addView(ImageView(this).apply {
             adjustViewBounds = true
             setImageBitmap(decode(file, resources.displayMetrics.widthPixels))
             contentDescription = getString(R.string.kept_toy)
+        })
+        var dialog: AlertDialog? = null
+        val model = Kept.model(file)
+        if (model != null) {
+            // Its 3D model is kept too: AR works with the computer off
+            content.addView(Button(this).apply {
+                setText(R.string.kept_in_room)
+                setOnClickListener {
+                    dialog?.dismiss()
+                    if (ArActivity.supported(this@ResultsActivity)) ArActivity.open(this@ResultsActivity, model)
+                    else OpenWith.model(this@ResultsActivity, model)
+                }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { setMargins(dp(16), dp(12), dp(16), 0) })
         }
-        AlertDialog.Builder(this)
-            .setView(view)
+        dialog = AlertDialog.Builder(this)
+            .setView(content)
             .setPositiveButton(R.string.share) { _, _ -> share(file) }
             .setNeutralButton(R.string.delete) { _, _ -> confirmDelete(file) }
             .setNegativeButton(R.string.save) { _, _ -> save(file) }
@@ -126,7 +142,7 @@ class ResultsActivity : ComponentActivity() {
         AlertDialog.Builder(this)
             .setMessage(R.string.kept_delete)
             .setPositiveButton(R.string.delete) { _, _ ->
-                file.delete()
+                Kept.delete(file)
                 show()
             }
             .setNegativeButton(R.string.cancel, null)

@@ -37,6 +37,7 @@ from backend import (
 )
 import downloads
 import updater
+import results_store
 import webui
 from core import (
     APP_ID,
@@ -620,6 +621,9 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.variations: List[Variation] = []
         self.selected_variation = -1
         self.history: List[Tuple[Variation, Optional[Image.Image]]] = []  # (result, its photo)
+        # History is kept on disk too, so it's still there after a restart
+        self.history_store = results_store.ResultStore(
+            os.path.join(results_store.data_dir(), "history"), HISTORY_MAX)
         self._result_source: Optional[Image.Image] = None
         self._shown_made_with: Optional[dict] = None  # how the result on screen was made
         self._cancellable = False
@@ -959,6 +963,7 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.history_flow.set_margin_end(10)
         self.history_popover.set_child(self.history_flow)
         self.history_btn.set_popover(self.history_popover)
+        threading.Thread(target=self._load_saved_history, name="history", daemon=True).start()
         morph_title.set_start_widget(self.history_btn)
         title_rows.add_widget(morph_title)
         right_col.append(morph_title)
@@ -2570,6 +2575,52 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         if len(self.history) > HISTORY_MAX:
             self.history.pop(0)
         self._rebuild_history()
+        threading.Thread(target=self._save_history_entry, args=(variation, source),
+                         name="history-save", daemon=True).start()
+
+    def _save_history_entry(self, variation: Variation, source: Optional[Image.Image]):
+        """Keeps a History entry on disk: the result, a copy of its photo
+        (for Compare) and what it was made with."""
+        try:
+            png = io.BytesIO()
+            variation.image.save(png, format="PNG")
+            extra = {}
+            if source is not None:
+                photo = source.convert("RGB")
+                photo.thumbnail((1600, 1600))
+                jpg = io.BytesIO()
+                photo.save(jpg, format="JPEG", quality=90)
+                extra["-photo.jpg"] = jpg.getvalue()
+            self.history_store.add(png.getvalue(), {"seed": variation.seed, "made_with": variation.made_with},
+                                   extra)
+        except Exception:
+            pass  # History still works for this session
+
+    def _load_saved_history(self):
+        """Reads History kept from earlier sessions (oldest first), off the main thread."""
+        restored = []
+        for entry in self.history_store.entries():
+            try:
+                with Image.open(entry["png"]) as opened:
+                    image = opened.copy()
+                source = None
+                if "-photo.jpg" in entry["files"]:
+                    with Image.open(entry["files"]["-photo.jpg"]) as opened:
+                        source = opened.copy()
+                meta = entry["meta"]
+                seed = int(meta.get("seed") or 0)
+                made_with = meta.get("made_with") if isinstance(meta.get("made_with"), dict) else None
+                restored.append((Variation(image, None, seed, made_with), source))
+            except Exception:
+                continue
+        if restored:
+            GLib.idle_add(self._restore_history, restored)
+
+    def _restore_history(self, restored):
+        # Before anything made since starting, newest kept
+        self.history = (restored + self.history)[-HISTORY_MAX:]
+        self._rebuild_history()
+        return False
 
     def _rebuild_history(self):
         child = self.history_flow.get_first_child()
@@ -2607,9 +2658,16 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             self.output_canvas.set_compare_source(source)
         self.seed_spin.set_value(variation.seed)
         self.save_btn.set_sensitive(True)
-        self.status_label.set_label(
-            f"Showing an earlier result (seed {variation.seed}). Untick Random to reuse this seed."
-        )
+        if variation.cache is None:
+            # Kept from an earlier session: its layers are gone
+            self.status_label.set_label(
+                f"Showing a result from an earlier session (seed {variation.seed}). Save works; "
+                "to change its background or make it 3D, morph the photo again with this seed."
+            )
+        else:
+            self.status_label.set_label(
+                f"Showing an earlier result (seed {variation.seed}). Untick Random to reuse this seed."
+            )
 
     def _clear_variations(self):
         self.variations = []
@@ -3264,7 +3322,8 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
 
         service = webui.MorphService(
             self.engine, can_start=lambda: not (self.mask_loading or self.device_probing),
-            on_change=changed, engine_lock=self.engine_lock)
+            on_change=changed, engine_lock=self.engine_lock,
+            store=results_store.ResultStore(os.path.join(results_store.data_dir(), "phone"), webui.KEEP_JOBS))
         try:
             tls = webui.ensure_certificate(CONFIG_DIR, webui.local_address()) if self.phone_https else None
             self.phone_server = webui.PhoneServer(service, port=webui.DEFAULT_PORT,

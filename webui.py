@@ -227,18 +227,42 @@ class MorphService:
 
     def __init__(self, engine, can_start: Callable[[], bool] = lambda: True,
                  on_change: Callable[[Optional["Job"]], None] = lambda job: None,
-                 engine_lock: Optional[threading.Lock] = None):
+                 engine_lock: Optional[threading.Lock] = None, store=None):
         self.engine = engine
+        # Where finished results are kept (results_store.ResultStore), so
+        # Earlier results survive a restart; None keeps them in memory only.
+        self.store = store
         self.can_start = can_start
         self.on_change = on_change
         self.engine_lock = engine_lock or threading.Lock()
         self.jobs: "OrderedDict[str, Job]" = OrderedDict()
+        self._restore()
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.running: Optional[Job] = None
         self.stopped = False
         self.worker = threading.Thread(target=self._work, name="phone-morphs", daemon=True)
         self.worker.start()
+
+    def _restore(self):
+        """Earlier results kept from before a restart: shown and saved like
+        any other, but too old to make 3D (their layers aren't kept)."""
+        if self.store is None:
+            return
+        for entry in self.store.entries()[-KEEP_JOBS:]:
+            meta = entry["meta"]
+            try:
+                with open(entry["png"], "rb") as f:
+                    png = f.read()
+                with open(entry["files"]["-thumb.jpg"], "rb") as f:
+                    thumb = f.read()
+            except (OSError, KeyError):
+                continue
+            job = Job("k" + entry["stem"].replace("-", ""), None,
+                      MorphParams(subject=str(meta.get("subject") or "")), 1,
+                      created=float(meta.get("created") or time.time()), state=DONE, message="Done.",
+                      seed=meta.get("seed"), png=png, thumb=thumb)
+            self.jobs[job.id] = job
 
     @property
     def working(self) -> bool:
@@ -414,6 +438,9 @@ class MorphService:
         small = io.BytesIO()
         thumb.save(small, format="JPEG", quality=85)
         job.png, job.thumb = out.getvalue(), small.getvalue()
+        if self.store is not None:
+            self.store.add(job.png, {"seed": job.seed, "subject": job.params.subject, "created": job.created},
+                           {"-thumb.jpg": job.thumb})
         job.state, job.message = DONE, "Done."
 
 
@@ -1644,6 +1671,15 @@ function appKeep(s) {
     app.keep(location.origin + "/api/jobs/" + s.id + "/result", "vinyl-morph-" + s.seed + ".png");
 }
 
+// ...and its 3D model, once made, for AR with this computer off
+const modelsKept = new Set();
+function appKeepModel(s, path) {
+  const app = window.VinylMorphApp;
+  if (!app || typeof app.keepModel !== "function" || modelsKept.has(s.id)) return;
+  modelsKept.add(s.id);
+  app.keepModel(location.origin + path, "vinyl-morph-" + s.seed + ".png");
+}
+
 function appFinished(list, failures, total) {
   const app = window.VinylMorphApp;
   if (!app || typeof app.finished !== "function") return;
@@ -1769,6 +1805,7 @@ function showModel(s) {
     $("save-video").href = base + video + "?download=1";
     $("save-video").setAttribute("download", "vinyl-morph-" + s.seed + "-turntable" + video);
     $("save-glb").href = base + ".glb?download=1";
+    appKeepModel(s, base + ".glb");
     $("save-glb").setAttribute("download", "vinyl-morph-" + s.seed + ".glb");
     const quickLook = canAR && m.files.includes(".usdz");  // iPhone and iPad
     // Android browsers open Google's AR viewer, which fetches the model itself:
@@ -1850,7 +1887,9 @@ def serve(engine, port: int = DEFAULT_PORT, host: str = "0.0.0.0",
     HTTPS with a certificate kept there."""
     base = base or MorphParams()
     tls = ensure_certificate(cert_dir, local_address()) if cert_dir else None
-    server = PhoneServer(MorphService(engine), host=host, port=port, base_params=lambda: base, tls=tls,
+    import results_store
+    store = results_store.ResultStore(os.path.join(results_store.data_dir(), "phone"), KEEP_JOBS)
+    server = PhoneServer(MorphService(engine, store=store), host=host, port=port, base_params=lambda: base, tls=tls,
                          discovery_port=DISCOVERY_PORT)
     note = ("\nThe phone warns about the certificate the first time: it is this computer's own. "
             "Choose to continue (Advanced → Proceed, or Show Details → visit this website)."

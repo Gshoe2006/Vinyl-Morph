@@ -97,3 +97,27 @@ def test_per_chip_apks_sort_after_the_one_for_any_phone():
     names = ["Vinyl-Morph-0.7.8.apk"] + [f"Vinyl-Morph-0.7.8.{abi}.apk"
                                           for abi in ("arm64-v8a", "armeabi-v7a", "x86_64")]
     assert min(names, key=str.lower) == "Vinyl-Morph-0.7.8.apk"
+
+
+def test_every_module_the_app_imports_is_packaged():
+    # A module missing from a package makes the installed app fail to start.
+    import ast
+    import os as _os
+    root = _os.path.join(_os.path.dirname(__file__), "..")
+    local = {f[:-3] for f in _os.listdir(root) if f.endswith(".py")}
+    needed = set()
+    for entry in ("app.py", "cli.py", "webui.py", "backend.py", "core.py"):
+        tree = ast.parse(read(entry))
+        for node in ast.walk(tree):
+            names = ([a.name for a in node.names] if isinstance(node, ast.Import)
+                     else [node.module] if isinstance(node, ast.ImportFrom) and node.module else [])
+            needed.update(n.split(".")[0] for n in names if n.split(".")[0] in local)
+    assert "results_store" in needed and "webui" in needed
+    for path in (("packaging", "build-packages.sh"),
+                 ("packaging", "flatpak", "io.github.gshoe2006.VinylMorph.yml"),
+                 ("packaging", "appimage", "build-appimage.sh"),
+                 ("packaging", "cachyos", "PKGBUILD"),
+                 ("packaging", "aur", "vinyl-morph", "PKGBUILD")):
+        listed = read(*path)
+        missing = sorted(m for m in needed if f"{m}.py" not in listed)
+        assert not missing, (path, missing)

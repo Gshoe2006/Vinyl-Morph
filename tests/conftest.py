@@ -100,3 +100,10 @@ def no_picking_model_download(monkeypatch):
     yield
     del backend.InflatoEngine.real_download_scorer
     del backend.InflatoEngine.real_prefetch_scorer
+
+
+@pytest.fixture(autouse=True)
+def _keep_results_out_of_home(tmp_path, monkeypatch):
+    """Results the app keeps on disk (results_store) go to a test folder,
+    never the real ~/.local/share/vinyl-morph."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))

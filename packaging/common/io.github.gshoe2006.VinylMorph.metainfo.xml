@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.8.0" date="2026-12-14">
+      <description>
+        <p>History is kept between sessions, on the desktop and on the phone page, and the Android app keeps each toy's 3D model for AR with the computer off.</p>
+      </description>
+    </release>
     <release version="0.7.9" date="2026-12-14">
       <description>
         <p>The Android app films the toy in your room, sizes and resets it, says when your toys are ready, and keeps them on the phone.</p>

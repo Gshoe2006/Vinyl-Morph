@@ -74,6 +74,7 @@
     <string name="kept_title">Your toys</string>
     <string name="kept_none">Toys you make from this phone show up here, even when your computer is off.</string>
     <string name="kept_toy">A toy you made</string>
+    <string name="kept_in_room">See it in your room</string>
     <string name="kept_delete">Delete this toy from the phone?</string>
     <string name="kept_open">Your toys (%1$d)</string>
     <string name="save">Save</string>

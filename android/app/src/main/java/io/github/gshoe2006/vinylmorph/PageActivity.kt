@@ -206,6 +206,16 @@ class PageActivity : ComponentActivity() {
         }
     }
 
+    fun keepModel(url: String, name: String) {
+        thread(name = "keep-model") {
+            try {
+                Kept.addModel(this, name, Files.fetch(url, pinned(), "model.glb", OpenWith.GLB).bytes)
+            } catch (e: Exception) {
+                // the page still has it
+            }
+        }
+    }
+
     fun finished(title: String, text: String) {
         MorphService.stop(this)
         if (title.isNotEmpty() && !onScreen) Notifications.done(this, title, text, base)

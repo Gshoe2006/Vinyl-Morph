@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- The Android APKs for one chip type are named `Vinyl-Morph-<version>.<chip>.apk`, so GitHub lists the APK for any phone first. The app before 0.7.7 updates to the first APK listed, and could otherwise get one its phone can't install.
+- Photos kept for later in the Android app could replace one another when two were kept within the same millisecond.
+
 ## [0.7.7] - 2026-12-14
 
 ### Added

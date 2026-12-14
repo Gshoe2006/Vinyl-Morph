@@ -89,6 +89,10 @@ object Updates {
     /** The chip types releases have an APK of their own for. */
     private val SPLIT_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 
+    /** Whether `name` is the APK for chip type `abi`: "Vinyl-Morph-1.2.3.arm64-v8a.apk"
+     *  (0.7.7 itself was first published as "Vinyl-Morph-0.7.7-arm64-v8a.apk"). */
+    private fun isFor(name: String, abi: String) = name.endsWith(".$abi.apk") || name.endsWith("-$abi.apk")
+
     /** The latest release's version and its APK, or null if it has none:
      *  the APK for this phone's chip type (`abis`, best first) if the release
      *  has one, else the one with all of them. */
@@ -101,8 +105,8 @@ object Updates {
             name.endsWith(".apk") && !name.endsWith("-test-key.apk")
         }
         val chosen = abis.firstNotNullOfOrNull { abi ->
-            apks.firstOrNull { it.optString("name").endsWith("-$abi.apk") }
-        } ?: apks.firstOrNull { apk -> SPLIT_ABIS.none { apk.optString("name").endsWith("-$it.apk") } }
+            apks.firstOrNull { isFor(it.optString("name"), abi) }
+        } ?: apks.firstOrNull { apk -> SPLIT_ABIS.none { isFor(apk.optString("name"), it) } }
             ?: return null
         val digest = chosen.optString("digest").removePrefix("sha256:")
         return Release(version, chosen.optString("browser_download_url"),

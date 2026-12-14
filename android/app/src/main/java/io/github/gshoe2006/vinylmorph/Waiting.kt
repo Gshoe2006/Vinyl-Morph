@@ -27,7 +27,7 @@ object Waiting {
         dir.mkdirs()
         var count = paths(dir).size
         val stamp = System.currentTimeMillis()
-        for ((i, path) in photos.withIndex()) {
+        for (path in photos) {
             val source = File(path)
             if (!source.isFile) continue
             if (count >= SharedPhotos.MAX_PHOTOS || source.parentFile == dir) {
@@ -35,7 +35,11 @@ object Waiting {
                 continue
             }
             val ext = source.extension.ifEmpty { "jpg" }
-            val target = File(dir, "photo-$stamp-${"%02d".format(i)}.$ext")
+            // Named by when it was kept and its place in the queue, so the oldest
+            // sort first, and never the name of another one (whatever its extension)
+            var n = count
+            while (dir.listFiles { f -> f.name.startsWith("photo-$stamp-${"%03d".format(n)}.") }.orEmpty().isNotEmpty()) n++
+            val target = File(dir, "photo-$stamp-${"%03d".format(n)}.$ext")
             if (!source.renameTo(target)) {
                 source.copyTo(target, overwrite = true)
                 source.delete()

@@ -772,6 +772,15 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.update_banner.connect("button-clicked", lambda _b: self.open_update_dialog())
         toolbar_view.add_top_bar(self.update_banner)
 
+        # Shown with a History result from an earlier session, whose layers
+        # weren't kept: Morph Again makes it again, with its photo and seed.
+        self.earlier_banner = Adw.Banner(
+            title="From an earlier session: to change its background or make it 3D, morph it again.",
+            button_label="Morph Again")
+        self.earlier_banner.connect("button-clicked", lambda _b: self.morph_again())
+        toolbar_view.add_top_bar(self.earlier_banner)
+        self._earlier_entry = None  # (variation, photo) the banner is about
+
         open_btn = Gtk.Button(label="Open Photo")
         open_btn.add_css_class("suggested-action")
         open_btn.connect("clicked", self._on_open_clicked)
@@ -1816,7 +1825,49 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
             )
         return True
 
+    def _hide_earlier_banner(self):
+        self._earlier_entry = None
+        self.earlier_banner.set_revealed(False)
+
+    def morph_again(self):
+        """Makes a History result from an earlier session again: its photo (the
+        original file if it's still there, else the copy kept with History),
+        the settings it was made with and its seed, then morphs."""
+        entry = self._earlier_entry
+        if entry is None:
+            return
+        if self._working:
+            self._say_busy()
+            return
+        variation, kept_photo = entry
+        settings = variation.made_with or {}
+        path = settings.get("source_path")
+        if isinstance(path, str) and os.path.isfile(path):
+            try:
+                with Image.open(path) as opened:
+                    photo = opened.convert("RGB")
+                label = os.path.basename(path)
+            except (OSError, ValueError):
+                path, photo = None, None
+        else:
+            path, photo = None, None
+        if photo is None:
+            if kept_photo is None:
+                self.status_label.set_label("This result's photo wasn't kept. Open the photo to morph it again.")
+                return
+            photo, label = kept_photo.copy(), "the photo kept with History"
+        self._hide_earlier_banner()
+        self.source_path = path
+        self._set_source_image(photo, label)
+        if settings:
+            self._apply_settings(settings)
+        self.seed_random_check.set_active(False)  # the same seed makes the same toy
+        self.seed_spin.set_value(variation.seed)
+        self.status_label.set_label(f"Morphing it again with seed {variation.seed}...")
+        self._on_morph_clicked(self.morph_btn)
+
     def _set_source_image(self, image: Image.Image, label: str) -> bool:
+        self._hide_earlier_banner()
         self.source_image = image
         self._photo_token += 1
         self.auto_mask = None
@@ -2660,11 +2711,14 @@ class InflatoMorphWindow(Adw.ApplicationWindow):
         self.save_btn.set_sensitive(True)
         if variation.cache is None:
             # Kept from an earlier session: its layers are gone
+            self._earlier_entry = (variation, source)
+            self.earlier_banner.set_revealed(True)
             self.status_label.set_label(
                 f"Showing a result from an earlier session (seed {variation.seed}). Save works; "
-                "to change its background or make it 3D, morph the photo again with this seed."
+                "Morph Again makes it again to change its background or make it 3D."
             )
         else:
+            self._hide_earlier_banner()
             self.status_label.set_label(
                 f"Showing an earlier result (seed {variation.seed}). Untick Random to reuse this seed."
             )

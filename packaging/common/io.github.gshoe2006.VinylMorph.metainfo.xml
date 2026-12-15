@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.8.1" date="2026-12-15">
+      <description>
+        <p>Morph Again brings back a History result from an earlier session, so its background can be changed and it can be made 3D.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-14">
       <description>
         <p>History is kept between sessions, on the desktop and on the phone page, and the Android app keeps each toy's 3D model for AR with the computer off.</p>

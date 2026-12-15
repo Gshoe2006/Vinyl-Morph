@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-15
+
 ### Added
 - **Morph Again** for History results from an earlier session: it makes the result again from the same photo (the original file if it's still there, else the copy kept with History), settings and seed, so its background can be changed and it can be made 3D.
 

@@ -4,6 +4,7 @@ or AdwSwitchRow (1.4). Needs GTK, libadwaita, PyTorch and a display, so it is
 skipped in CI; run locally with:  xvfb-run -a python -m pytest tests/test_gui_fallbacks.py
 """
 import os
+import time
 
 import pytest
 
@@ -409,3 +410,45 @@ def test_3d_model_window_opens_from_the_export_menu(monkeypatch, tmp_path, old):
     assert all(label.endswith(("KB)", "MB)")) for label in result["labels"])
     assert result["stl"]  # the chosen format's extension, from the file already made
     assert result["unlocked"]
+
+
+def test_morph_again_brings_back_an_earlier_sessions_result(monkeypatch, tmp_path):
+    from PIL import Image as PILImage
+    original = tmp_path / "corgi.png"
+    PILImage.new("RGB", (80, 60), (200, 150, 90)).save(original)
+
+    def check(win, result):
+        # Morph Again waits for the app to be idle (its start-up GPU check)
+        end = time.time() + 30
+        while win._working and time.time() < end:
+            GLib.MainContext.default().iteration(False)
+            time.sleep(0.02)
+        assert not win._working
+        morphed = []
+        win._on_morph_clicked = lambda _btn: morphed.append(int(win.seed_spin.get_value()))
+        kept_photo = PILImage.new("RGB", (40, 30), (1, 2, 3))
+        # A result kept from an earlier session: no layers, made from corgi.png
+        earlier = vm.Variation(PILImage.new("RGBA", (40, 40)), None, 4321,
+                               {"seed": 4321, "source_path": str(original)})
+        win.history = [(earlier, kept_photo)]
+        win._rebuild_history()
+        win._on_history_clicked(None, 0)
+        assert win.earlier_banner.get_revealed()
+        win.morph_again()
+        assert not win.earlier_banner.get_revealed()
+        assert win.source_path == str(original) and win.source_image.size == (80, 60)
+        assert not win.seed_random_check.get_active() and morphed == [4321]
+        # Its photo was moved or deleted since: the copy kept with History
+        original.unlink()
+        win.history = [(earlier, kept_photo)]
+        win._on_history_clicked(None, 0)
+        win.morph_again()
+        assert win.source_path is None and win.source_image.size == (40, 30)
+        assert morphed == [4321, 4321]
+        # Opening another photo puts the banner away
+        win._on_history_clicked(None, 0)
+        assert win.earlier_banner.get_revealed()
+        win._set_source_image(PILImage.new("RGB", (30, 30)), "another photo")
+        assert not win.earlier_banner.get_revealed()
+
+    run_in_app(monkeypatch, tmp_path, check)

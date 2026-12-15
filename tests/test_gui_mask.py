@@ -4,6 +4,8 @@ display, so it is skipped in CI; run locally with:
 """
 import os
 
+import time
+
 import pytest
 
 if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
@@ -24,6 +26,9 @@ def test_keyboard_painting(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setattr(vm, "SETTINGS_PATH", str(tmp_path / "config" / "settings.json"))
+    # Automatic would probe this machine's real GPUs, which takes seconds and
+    # locks the brush meanwhile (as on a computer with a graphics card).
+    monkeypatch.setattr(vm, "resolve_device", lambda d: "cpu" if d == "auto" else d)
     photo = tmp_path / "photo.png"
     Image.new("RGB", (200, 300), (90, 120, 150)).save(photo)
     application = vm.InflatoMorphApp()
@@ -35,6 +40,13 @@ def test_keyboard_painting(monkeypatch, tmp_path):
         try:
             win = application.props.active_window
             win._load_source_photo(str(photo))
+            # The photo's cut-out runs in the background and locks the brush
+            # until it's done (seconds where the cut-out models are installed)
+            end = time.time() + 60
+            while win._working and time.time() < end:
+                GLib.MainContext.default().iteration(False)
+                time.sleep(0.02)
+            result["idle"] = not win._working
             canvas = win.input_canvas
             canvas.set_mask(Image.new("L", (200, 300), 0))
             win.auto_mask = canvas.mask.copy()
@@ -75,6 +87,7 @@ def test_keyboard_painting(monkeypatch, tmp_path):
     application.run(None)
     if "error" in result:
         raise result["error"]
+    assert result["idle"]
     assert result["focusable"]
     assert result["moved"][0] and result["moved"][1] == pytest.approx(0.08)
     assert result["painted"] == 255 and result["edited"]

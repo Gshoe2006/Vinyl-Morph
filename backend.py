@@ -1258,7 +1258,7 @@ class InflatoEngine:
     @staticmethod
     def _edge_map(image: Image.Image, mask: Optional[Image.Image], sigma: float = 1.0) -> Image.Image:
         """Canny edges of the subject (its outline, face and hair) for the edge ControlNet."""
-        from skimage.feature import canny  # a rembg dependency
+        from skimage.feature import canny
 
         gray = np.asarray(image.convert("L"), dtype=np.float64) / 255.0
         # sigma 1 matches OpenCV's Canny(60, 140) after a 5x5 blur, which the

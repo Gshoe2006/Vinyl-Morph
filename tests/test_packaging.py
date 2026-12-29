@@ -121,3 +121,15 @@ def test_every_module_the_app_imports_is_packaged():
         listed = read(*path)
         missing = sorted(m for m in needed if f"{m}.py" not in listed)
         assert not missing, (path, missing)
+
+
+def test_rembg_is_installed_with_its_requirements():
+    # Newer rembg needs fastjsonschema; --no-deps left it out and setup failed.
+    launcher = read("packaging", "cachyos", "vinyl-morph.sh")
+    assert "--no-deps" not in launcher and '-r "$REQ"' in launcher
+    assert "rembg" in read("packaging", "cachyos", "requirements-pip.txt").splitlines()
+
+
+def test_requirements_name_scikit_image():
+    # backend.py imports it, and rembg no longer brings it.
+    assert "scikit-image" in read("requirements.txt").splitlines()

@@ -5,3 +5,6 @@ diffusers>=0.29.0
 accelerate
 peft
 pymatting
+# Without the [cpu] extra: onnxruntime comes from pacman. Never --no-deps, as
+# rembg's requirements change between releases.
+rembg

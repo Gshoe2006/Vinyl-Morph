@@ -47,10 +47,6 @@ install_steps() {
 
     "$VENV/bin/pip" install --disable-pip-version-check --no-input \
         --constraint "$constraints" -r "$REQ" || return 1
-    # rembg's own requirements are all satisfied from pacman (opencv,
-    # onnxruntime, scikit-image, ...). --no-deps stops pip from pulling
-    # opencv-python-headless and onnxruntime wheels from PyPI as well.
-    "$VENV/bin/pip" install --disable-pip-version-check --no-input --no-deps rembg || return 1
     "$VENV/bin/python" -c 'import diffusers, accelerate, peft, rembg' || return 1
     set +x
 }

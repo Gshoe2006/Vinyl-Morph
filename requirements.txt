@@ -8,4 +8,5 @@ peft
 Pillow
 numpy
 rembg
+scikit-image
 onnxruntime

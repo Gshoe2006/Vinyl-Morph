@@ -35,7 +35,7 @@ depends=(
   'python-numpy'
   'python-psutil'
   'python-yaml'
-  # rembg runtime dependencies (rembg itself is installed with --no-deps)
+  # used by the app and rembg (pip adds whatever else rembg needs)
   'python-onnxruntime'
   'python-opencv'
   'python-scipy'

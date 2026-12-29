@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-29
+
 ### Fixed
 - First-run setup on Arch and CachyOS failed with `No module named 'fastjsonschema'`: newer rembg versions need it, and setup skipped rembg's own requirements. They are now installed with it.
 - scikit-image is now installed by the app's own requirements: newer rembg versions no longer bring it, and morphing needs it.

@@ -34,6 +34,11 @@
     <internet>first-run</internet>
   </requires>
   <releases>
+    <release version="0.8.2" date="2026-12-29">
+      <description>
+        <p>First-run setup works again with newer versions of rembg, the photo cut-out library.</p>
+      </description>
+    </release>
     <release version="0.8.1" date="2026-12-15">
       <description>
         <p>Morph Again brings back a History result from an earlier session, so its background can be changed and it can be made 3D.</p>
